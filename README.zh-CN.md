@@ -59,6 +59,13 @@ docker compose up -d
 
 代理、WARP 与 Resin 的配置细节不放在 README，见[代理管理与账号出口](docs/guides/proxy-management.md)和[账号导入](docs/guides/account-import.md)。
 
+<a href="https://www.ipwo.net/?ref=githubTelegramPanel"><img src="docs/images/ipwo-banner.png" alt="IPWO 住宅代理" width="100%" /></a>
+
+[IPWO 住宅代理](https://www.ipwo.net/?ref=githubTelegramPanel)提供动态住宅代理、静态住宅代理及无限住宅代理，拥有 195+ 地区住宅 IP 资源。支持 HTTP(S)、SOCKS5 协议及国家、城市级定位，满足 AI 开发、数据采集和跨境业务中的不同网络需求。静态住宅代理低至 9.9 元/月/条，动态住宅代理支持 2GB 免费测试。
+
+- 🎁 专属优惠码：`0200`
+- 🔗 官方入口：[立即访问 IPWO 官网](https://www.ipwo.net/?ref=githubTelegramPanel)
+
 ## 下载与更新
 
 - Docker 镜像：`ghcr.io/moeacgx/telegram-panel:latest`

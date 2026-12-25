@@ -55,6 +55,13 @@ Proxy, WARP, and Resin setup details live in
 [Proxy management and account egress](docs/guides/proxy-management.md) and
 [Account import](docs/guides/account-import.md), not in this README.
 
+<a href="https://www.ipwo.net/?ref=githubTelegramPanel"><img src="docs/images/ipwo-banner.png" alt="IPWO 住宅代理" width="100%" /></a>
+
+[IPWO 住宅代理](https://www.ipwo.net/?ref=githubTelegramPanel)提供动态住宅代理、静态住宅代理及无限住宅代理，拥有 195+ 地区住宅 IP 资源。支持 HTTP(S)、SOCKS5 协议及国家、城市级定位，满足 AI 开发、数据采集和跨境业务中的不同网络需求。静态住宅代理低至 9.9 元/月/条，动态住宅代理支持 2GB 免费测试。
+
+- 🎁 专属优惠码：`0200`
+- 🔗 官方入口：[立即访问 IPWO 官网](https://www.ipwo.net/?ref=githubTelegramPanel)
+
 ## Download and update
 
 - Docker image: `ghcr.io/moeacgx/telegram-panel:latest`
