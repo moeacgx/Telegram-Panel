@@ -38,6 +38,13 @@ Telegram Panel 用于在单个 Web 面板中统一管理和运营多个 Telegram
 - 🤖 **自动化**：支持立即 / 定时任务、暂停、编辑、重跑、数据字典、模板变量，以及可选的 OpenAI 兼容验证辅助。
 - 🧩 **模块与 API**：支持安装 `.tpm` / `.zip` 扩展任务、API 和管理页面，并保留旧 Razor 页面兼容入口。
 
+<a href="https://www.ipwo.net/?ref=githubTelegramPanel"><img src="docs/images/ipwo-banner.png" alt="IPWO 住宅代理" width="100%" /></a>
+
+[IPWO 住宅代理](https://www.ipwo.net/?ref=githubTelegramPanel)提供动态住宅代理、静态住宅代理及无限住宅代理，拥有 195+ 地区住宅 IP 资源。支持 HTTP(S)、SOCKS5 协议及国家、城市级定位，满足 AI 开发、数据采集和跨境业务中的不同网络需求。静态住宅代理低至 9.9 元/月/条，动态住宅代理支持 2GB 免费测试。
+
+- 🎁 专属优惠码：`0200`
+- 🔗 官方入口：[立即访问 IPWO 官网](https://www.ipwo.net/?ref=githubTelegramPanel)
+
 ## 🐳 Docker 安装
 
 环境要求：Docker Engine，或 Windows 上的 Docker Desktop + WSL2。
@@ -58,13 +65,6 @@ docker compose up -d
 首次登录后请修改初始密码。持久化数据位于 `./docker-data`，升级或迁移前请备份该目录。
 
 代理、WARP 与 Resin 的配置细节不放在 README，见[代理管理与账号出口](docs/guides/proxy-management.md)和[账号导入](docs/guides/account-import.md)。
-
-<a href="https://www.ipwo.net/?ref=githubTelegramPanel"><img src="docs/images/ipwo-banner.png" alt="IPWO 住宅代理" width="100%" /></a>
-
-[IPWO 住宅代理](https://www.ipwo.net/?ref=githubTelegramPanel)提供动态住宅代理、静态住宅代理及无限住宅代理，拥有 195+ 地区住宅 IP 资源。支持 HTTP(S)、SOCKS5 协议及国家、城市级定位，满足 AI 开发、数据采集和跨境业务中的不同网络需求。静态住宅代理低至 9.9 元/月/条，动态住宅代理支持 2GB 免费测试。
-
-- 🎁 专属优惠码：`0200`
-- 🔗 官方入口：[立即访问 IPWO 官网](https://www.ipwo.net/?ref=githubTelegramPanel)
 
 ## 下载与更新
 
