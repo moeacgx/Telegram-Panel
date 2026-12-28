@@ -6886,7 +6886,9 @@ public static class PanelAdminApiEndpoints
             channel.Category?.Name,
             channel.ChannelStatusOk,
             channel.ChannelStatusCheckedAtUtc,
-            channel.ChannelStatusError,
+            channel.StatusDescription,
+            channel.PublicLinkLost,
+            channel.DirectLink,
             channel.CreatedAt,
             channel.SyncedAt,
             (boundBots ?? Array.Empty<Bot>())
@@ -9173,6 +9175,8 @@ public sealed record BotChannelListItemDto(
     bool? ChannelStatusOk,
     DateTime? ChannelStatusCheckedAtUtc,
     string? ChannelStatusError,
+    bool PublicLinkLost,
+    string? DirectLink,
     DateTime? CreatedAt,
     DateTime SyncedAt,
     IReadOnlyList<BotBindingDto> BoundBots);
