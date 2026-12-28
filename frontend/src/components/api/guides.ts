@@ -83,24 +83,26 @@ export const guides = [
   {
     id: 'cli',
     label: '命令行',
-    title: '使用 tgpanel 命令行',
+    title: '使用 telegrampanel 命令行',
     description: '在终端查看账号、查询任务，也可以将命令放进自己的运维脚本。',
     addressLabel: '面板根地址',
     address: origin,
     addressHint: '将此地址保存为环境变量 TGPANEL_URL。',
-    hint: '需要 Python 3.8 或更高版本。命令从当前环境读取 TGPANEL_TOKEN。',
-    verify: '运行 tgpanel accounts --json，核对返回的账号列表。',
+    hint: '首次安装需要 Git、Python 3.8 或更高版本和 pip。已安装的用户可从设置面板地址开始。',
+    verify: '运行 telegrampanel accounts --json，核对返回的账号列表。',
     clients: ['Bash', 'PowerShell'].map(label => ({
       label,
       file: label,
       title: '安装与首次调用',
-      step: '在项目根目录运行安装命令，然后设置面板地址。',
+      step: '克隆 dev 分支，进入 tools/telegrampanel 目录，安装命令行工具。',
       code: [
-        'pip install ./tools/tgpanel',
-        label === 'Bash' ? `export TGPANEL_URL="${origin}"` : `$env:TGPANEL_URL = "${origin}"`,
+        'git clone --branch dev --depth 1 https://github.com/moeacgx/Telegram-Panel.git',
+        'cd Telegram-Panel/tools/telegrampanel',
+        label === 'Bash' ? 'python3 -m pip install .' : 'python -m pip install .',
         '',
-        'tgpanel context --json',
-        'tgpanel accounts --json',
+        label === 'Bash' ? `export TGPANEL_URL="${origin}"` : `$env:TGPANEL_URL = "${origin}"`,
+        'telegrampanel context --json',
+        'telegrampanel accounts --json',
       ].join('\n'),
     })),
   },
@@ -118,7 +120,9 @@ export const rules = [
 export function guideSteps(guide: ApiGuide, client: GuideClient) {
   return [
     '为需要使用的账号创建访问令牌，选择操作权限。',
-    `将令牌保存到本机环境变量 TGPANEL_TOKEN。${client.step}`,
+    ...(guide.id === 'cli'
+      ? [client.step, '将令牌保存到本机环境变量 TGPANEL_TOKEN，并设置面板地址 TGPANEL_URL。']
+      : [`将令牌保存到本机环境变量 TGPANEL_TOKEN。${client.step}`]),
     guide.verify,
   ]
 }
@@ -143,20 +147,20 @@ export interface RequestExample {
 export const examples: RequestExample[] = [
   {
     name: 'telegram_accounts', title: '查看授权账号', args: {},
-    cli: 'tgpanel accounts --json',
+    cli: 'telegrampanel accounts --json',
     result: '从返回的账号列表选择稳定的 id，后续请求使用该值。',
   },
   {
     name: 'telegram_send', title: '发送私聊',
     args: { account: 128, chat: '@demo_user', text: '你好', request_id: 'welcome-01' },
-    cli: 'tgpanel send @demo_user 你好 --account 128 --request-id welcome-01',
+    cli: 'telegrampanel send @demo_user 你好 --account 128 --request-id welcome-01',
     result: '成功后返回 message_id。请把账号、接收人和请求编号替换为实际值。',
   },
   {
     name: 'telegram_new_channel', title: '定时创建频道',
     args: { account: 128, title: '每周动态', at: '2030-01-01T09:00:00+08:00', request_id: 'weekly-01' },
     cli: [
-      'tgpanel new-channel 每周动态 --account 128',
+      'telegrampanel new-channel 每周动态 --account 128',
       '  --at 2030-01-01T09:00:00+08:00',
       '  --request-id weekly-01',
     ].join(commandSeparator),
@@ -164,7 +168,7 @@ export const examples: RequestExample[] = [
   },
   {
     name: 'telegram_task_status', title: '查询任务结果', args: { task_id: '42' },
-    cli: 'tgpanel task-status 42',
+    cli: 'telegrampanel task-status 42',
     result: '使用提交任务的令牌和实际 task_id。状态为 succeeded 且包含 channel_id 表示频道创建成功。',
   },
 ]

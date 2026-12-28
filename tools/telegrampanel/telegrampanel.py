@@ -138,7 +138,7 @@ def command_name(name):
 
 
 def make_parser(operations):
-    parser = Parser(prog='tgpanel', description='通过 TGPANEL_URL 和 TGPANEL_TOKEN 访问 Telegram Panel',
+    parser = Parser(prog='telegrampanel', description='通过 TGPANEL_URL 和 TGPANEL_TOKEN 访问 Telegram Panel',
                     allow_abbrev=False)
     parser.add_argument('--json', action='store_true', help='输出 JSON')
     parser.add_argument('--account', type=int, help='账号 ID')
@@ -180,7 +180,7 @@ def make_parser(operations):
 def run(argv):
     if not argv or argv in (['-h'], ['--help']):
         if not os.getenv('TGPANEL_URL') or not os.getenv('TGPANEL_TOKEN'):
-            print('用法  tgpanel <命令> [参数] [--json]\n'
+            print('用法  telegrampanel <命令> [参数] [--json]\n'
                   '常用命令  context, accounts, me, chats, hist, send, reply, new-channel, tasks, task-status\n'
                   '设置 TGPANEL_URL 和 TGPANEL_TOKEN 后使用 --help 查看已授权命令和参数。')
             return

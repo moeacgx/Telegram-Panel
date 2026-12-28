@@ -131,7 +131,7 @@ const sample = shallowRef(examples[0])
 const operation = computed(() => operations.value.find(op => op.name === sample.value.name))
 const sampleCode = computed(() => operation.value ? requestCode(sample.value, operation.value, format.value) : '')
 const sampleTitle = computed(() => {
-  if (format.value === 'cli') return 'tgpanel · Bash'
+  if (format.value === 'cli') return 'telegrampanel · Bash'
   if (format.value === 'mcp') return sample.value.name
   return `${operation.value?.method} ${operation.value?.path}`
 })

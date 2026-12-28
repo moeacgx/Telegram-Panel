@@ -1,17 +1,34 @@
-# tgpanel
+# telegrampanel
 
-Telegram Panel 开放接口的命令行工具。仅使用 Python 3 标准库，无运行依赖。单文件 `tgpanel.py` 可直接运行，也可通过 `pyproject.toml` 安装 `tgpanel` 命令。
+Telegram Panel 开放接口的命令行工具。运行时通过 Python 标准库请求面板接口。
 
 ## 运行与安装
 
+从 `dev` 分支安装需要 Git、Python 3.8 或更高版本和 pip。首次安装时，在存放项目的目录打开终端。
+
+如果在同一个 Python 环境中安装过旧版 `tgpanel` 包，先用 `python -m pip uninstall tgpanel` 卸载旧包。
+新包同时提供 `telegrampanel` 和 `tgpanel` 两个命令，已有脚本可以沿用旧命令。
+
+**Bash**
+
 ```bash
-python tools/tgpanel/tgpanel.py --help
-# 或安装 console_scripts 入口
-pip install ./tools/tgpanel
-tgpanel --help
+git clone --branch dev --depth 1 https://github.com/moeacgx/Telegram-Panel.git
+cd Telegram-Panel/tools/telegrampanel
+python3 -m pip install .
+telegrampanel --help
 ```
 
-要求 Python 3.8+。运行时只请求面板接口，不直接操作 Telegram。
+**PowerShell**
+
+```powershell
+git clone --branch dev --depth 1 https://github.com/moeacgx/Telegram-Panel.git
+cd Telegram-Panel/tools/telegrampanel
+python -m pip install .
+telegrampanel --help
+```
+
+已有对应版本的源码时，从仓库根目录运行 `cd tools/telegrampanel`，再执行安装命令。
+也可以在此目录直接运行 `python telegrampanel.py --help`。如果提示找不到命令，检查当前 Python 环境的脚本目录是否在 `PATH` 中。
 
 ## 环境变量
 
@@ -65,18 +82,18 @@ tgpanel --help
 ## 命令
 
 ```text
-tgpanel context [--json]
-tgpanel accounts [--json]
-tgpanel me [--account <ID>] [--json]
-tgpanel chats [-u|--unread-only] [--account <ID>] [--json]
-tgpanel hist <chat> [limit] [--account <ID>] [--json]
-tgpanel send <chat> <text...> [--account <ID>] [--request-id <ID>] [--json]
-tgpanel reply <chat> <msg_id> <text...> [--account <ID>] [--request-id <ID>] [--json]
-tgpanel new-channel <title> [--at ISO时间] [--account <ID>] [--request-id <ID>] [--json]
-tgpanel tasks [--json]
-tgpanel task-status <task_id> [--json]
-tgpanel task-cancel <task_id> [--request-id <ID>] [--json]
-tgpanel call <工具名> --args '<JSON 对象>' [--account <ID>] [--request-id <ID>] [--json]
+telegrampanel context [--json]
+telegrampanel accounts [--json]
+telegrampanel me [--account <ID>] [--json]
+telegrampanel chats [-u|--unread-only] [--account <ID>] [--json]
+telegrampanel hist <chat> [limit] [--account <ID>] [--json]
+telegrampanel send <chat> <text...> [--account <ID>] [--request-id <ID>] [--json]
+telegrampanel reply <chat> <msg_id> <text...> [--account <ID>] [--request-id <ID>] [--json]
+telegrampanel new-channel <title> [--at ISO时间] [--account <ID>] [--request-id <ID>] [--json]
+telegrampanel tasks [--json]
+telegrampanel task-status <task_id> [--json]
+telegrampanel task-cancel <task_id> [--request-id <ID>] [--json]
+telegrampanel call <工具名> --args '<JSON 对象>' [--account <ID>] [--request-id <ID>] [--json]
 ```
 
 参数约定：`account` 为整数；`chat`、`title`、`task_id` 为字符串；`limit` 为正整数；`unread_only` 为布尔（`-u` / `--unread-only` / `--no-unread-only`）；`at` 可选，必须是带时区的 ISO 8601 时间（如 `2030-01-01T12:00:00+08:00`）。
@@ -89,21 +106,21 @@ tgpanel call <工具名> --args '<JSON 对象>' [--account <ID>] [--request-id <
 export TGPANEL_URL=http://127.0.0.1:8080
 export TGPANEL_TOKEN=your-token
 
-tgpanel context --json
-tgpanel accounts --json
-tgpanel chats -u --account 128 --json
-tgpanel hist @demo_user 20 --account 128 --json
-tgpanel send @demo_user "hello world" --request-id send-20261228-001 --json
-tgpanel reply @demo_user 42 "收到" --account 128 --json
-tgpanel new-channel "测试频道" --at 2030-01-01T12:00:00+08:00 --account 128
-tgpanel channels --account 128 --role creator
-tgpanel channel-post --account 128 --channel 35 --text "本周动态"
-tgpanel group-send --account 128 --group 36 --text "大家好"
-tgpanel tasks --json
-tgpanel task-status 123 --json
-tgpanel task-cancel 123 --json
-tgpanel call telegram_send --args '{"account":128,"chat":"@demo_user","text":"hello"}' --json
-tgpanel send --help
+telegrampanel context --json
+telegrampanel accounts --json
+telegrampanel chats -u --account 128 --json
+telegrampanel hist @demo_user 20 --account 128 --json
+telegrampanel send @demo_user "hello world" --request-id send-20261228-001 --json
+telegrampanel reply @demo_user 42 "收到" --account 128 --json
+telegrampanel new-channel "测试频道" --at 2030-01-01T12:00:00+08:00 --account 128
+telegrampanel channels --account 128 --role creator
+telegrampanel channel-post --account 128 --channel 35 --text "本周动态"
+telegrampanel group-send --account 128 --group 36 --text "大家好"
+telegrampanel tasks --json
+telegrampanel task-status 123 --json
+telegrampanel task-cancel 123 --json
+telegrampanel call telegram_send --args '{"account":128,"chat":"@demo_user","text":"hello"}' --json
+telegrampanel send --help
 ```
 
 ## 输出与退出码

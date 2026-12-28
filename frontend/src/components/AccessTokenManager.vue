@@ -85,6 +85,13 @@
             :placeholder="accounts.length === 0 ? '暂无可选账号' : '选择一个或多个账号'"
             class="full"
           >
+            <template #header>
+              <el-checkbox
+                v-model="allAccounts"
+                :indeterminate="createDialog.form.accountIds.length > 0 && !allAccounts"
+                :disabled="accounts.length === 0"
+              >全部账号（已选 {{ createDialog.form.accountIds.length }} / {{ accounts.length }}）</el-checkbox>
+            </template>
             <el-option
               v-for="account in accounts"
               :key="account.id"
@@ -95,7 +102,16 @@
           <div class="field-hint">外部程序使用账号 ID。显示编号在账号删除后可以复用。</div>
         </el-form-item>
 
-        <el-form-item label="操作权限" required>
+        <el-form-item label="操作权限" for="" required>
+          <template #label="{ label }">
+            {{ label }}
+            <el-checkbox
+              v-model="allScopes"
+              class="scope-all"
+              :indeterminate="createDialog.form.scopes.length > 1 && !allScopes"
+              :disabled="scopes.length <= 1"
+            >全选（含系统级权限）</el-checkbox>
+          </template>
           <el-checkbox-group v-model="createDialog.form.scopes" class="scope-list">
             <section v-for="group in scopeGroups" :key="group.title">
               <h4>{{ group.title }}</h4>
@@ -116,7 +132,7 @@
               </div>
             </section>
           </el-checkbox-group>
-          <div class="field-hint">默认仅授权查看账号。系统级权限适用于整个面板，勾选前请核对范围。</div>
+          <div class="field-hint">取消全选后仅保留查看账号权限。系统级权限适用于整个面板。</div>
         </el-form-item>
       </el-form>
 
@@ -204,6 +220,20 @@ const createDialog = reactive({
     name: '',
     accountIds: [] as number[],
     scopes: [REQUIRED_SCOPE] as string[],
+  },
+})
+
+const allAccounts = computed({
+  get: () => accounts.value.length > 0 && createDialog.form.accountIds.length === accounts.value.length,
+  set(checked: boolean) {
+    createDialog.form.accountIds = checked ? accounts.value.map(account => account.id) : []
+  },
+})
+
+const allScopes = computed({
+  get: () => scopes.value.length > 1 && createDialog.form.scopes.length === scopes.value.length,
+  set(checked: boolean) {
+    createDialog.form.scopes = checked ? scopes.value.map(scope => scope.key) : [REQUIRED_SCOPE]
   },
 })
 
@@ -336,6 +366,12 @@ defineExpose({ openCreate })
   color: var(--tp-muted);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.scope-all {
+  margin-left: 12px;
+  height: auto;
+  vertical-align: middle;
 }
 
 .scope-list {
