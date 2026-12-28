@@ -422,7 +422,7 @@
     </el-dialog>
 
     <el-dialog v-model="channelInvite.visible" title="邀请成员" width="640px">
-      <el-form label-position="top">
+      <el-form label-position="top" autocomplete="off" @submit.prevent>
         <el-alert
           title="可以使用单个账号，也可以选择账号分组轮询执行，降低单账号连续邀请触发风控的概率。"
           type="warning"
@@ -431,11 +431,11 @@
           class="mb-3"
         />
         <div class="preset-row">
-          <el-select v-model="channelInvite.presetName" class="full" placeholder="邀请预设" @change="applyInvitePreset">
+          <el-select v-model="channelInvite.presetName" class="full" placeholder="邀请预设" :disabled="channelInvite.savingPreset" @change="applyInvitePreset">
             <el-option label="（不使用预设）" value="" />
             <el-option v-for="preset in invitePresets" :key="preset.name" :label="preset.name" :value="preset.name" />
           </el-select>
-          <el-button type="danger" plain :disabled="!channelInvite.presetName" @click="deleteInvitePreset">删除预设</el-button>
+          <el-button type="danger" plain :disabled="!channelInvite.presetName || channelInvite.savingPreset" @click="deleteInvitePreset">删除预设</el-button>
         </div>
         <el-form-item label="执行账号来源">
           <el-radio-group v-model="channelInvite.accountMode">
@@ -455,11 +455,22 @@
           <div class="muted mt-2">任务会在该分组的可操作账号中按顺序轮询，每次邀请切换一个账号。</div>
         </el-form-item>
         <el-form-item label="用户名列表">
-          <el-input v-model="channelInvite.usernamesText" type="textarea" :rows="7" placeholder="每行一个 username 或 @username" />
+          <!-- 输入法组合期间可能跳过 input，在组件失焦回写前用 change 提交最终文本。 -->
+          <el-input
+            v-model="channelInvite.usernamesText"
+            type="textarea"
+            :rows="7"
+            placeholder="每行一个 username 或 @username"
+            @change="channelInvite.usernamesText = $event"
+          />
         </el-form-item>
         <div class="preset-row">
-          <el-input v-model="channelInvite.presetNameToSave" placeholder="保存当前用户名为预设组（名称）" />
-          <el-button type="primary" plain :disabled="!channelInvite.presetNameToSave.trim()" @click="saveInvitePreset">保存为预设</el-button>
+          <el-input
+            v-model="channelInvite.presetNameToSave"
+            placeholder="保存当前用户名为预设组（名称）"
+            @change="channelInvite.presetNameToSave = $event"
+          />
+          <el-button type="primary" plain :loading="channelInvite.savingPreset" :disabled="!channelInvite.presetNameToSave.trim()" @click="saveInvitePreset">保存为预设</el-button>
         </div>
         <el-form-item label="邀请间隔（毫秒）">
           <el-input-number v-model="channelInvite.delayMs" :min="0" :max="30000" :step="500" />
@@ -681,6 +692,7 @@ const transferOwner = reactive({
 const channelInvite = reactive({
   visible: false,
   running: false,
+  savingPreset: false,
   ids: [] as number[],
   accountMode: 'auto' as 'auto' | 'account' | 'category',
   accountId: 0,
@@ -752,7 +764,7 @@ async function loadMeta() {
   accounts.value = await panelApi.operationAccounts()
   await loadCategories()
   metaReady.value = true
-  await Promise.all([loadChannelPresets(), loadChannelAdminDefaults()])
+  await Promise.all([loadInvitePresets(), loadAdminPresets(), loadChannelAdminDefaults()])
 }
 
 async function loadCategories() {
@@ -1350,10 +1362,12 @@ function parseLines(text: string) {
     .filter(Boolean)
 }
 
-async function loadChannelPresets() {
-  const [invite, admin] = await Promise.all([panelApi.channelInvitePresets(), panelApi.channelAdminPresets()])
-  invitePresets.value = invite
-  adminPresets.value = admin
+async function loadInvitePresets() {
+  invitePresets.value = await panelApi.channelInvitePresets()
+}
+
+async function loadAdminPresets() {
+  adminPresets.value = await panelApi.channelAdminPresets()
 }
 
 async function loadChannelAdminDefaults() {
@@ -1367,15 +1381,33 @@ function applyInvitePreset() {
 }
 
 async function saveInvitePreset() {
-  const values = parseLines(channelInvite.usernamesText)
+  const name = channelInvite.presetNameToSave.trim()
+  const text = channelInvite.usernamesText
+  const values = parseLines(text)
   if (values.length === 0) {
     ElMessage.warning('当前用户名列表为空，无法保存为预设')
     return
   }
-  await panelApi.saveChannelInvitePreset(channelInvite.presetNameToSave.trim(), values)
-  channelInvite.presetNameToSave = ''
-  await loadChannelPresets()
-  ElMessage.success('已保存预设')
+  channelInvite.savingPreset = true
+  try {
+    const result = await panelApi.saveChannelInvitePreset(name, values)
+    if (!result.success) {
+      ElMessage.error(result.message || '保存邀请预设失败')
+      return
+    }
+    await loadInvitePresets()
+    if (!invitePresets.value.some((preset) => preset.name === name)) {
+      ElMessage.warning('未在预设列表中找到刚保存的名称，请刷新后核对')
+      return
+    }
+    if (channelInvite.presetNameToSave.trim() === name && channelInvite.usernamesText === text) {
+      channelInvite.presetName = name
+      channelInvite.presetNameToSave = ''
+    }
+    ElMessage.success('已保存预设')
+  } finally {
+    channelInvite.savingPreset = false
+  }
 }
 
 async function deleteInvitePreset() {
@@ -1387,7 +1419,7 @@ async function deleteInvitePreset() {
   })
   await panelApi.deleteChannelInvitePreset(channelInvite.presetName)
   channelInvite.presetName = ''
-  await loadChannelPresets()
+  await loadInvitePresets()
   ElMessage.success('已删除预设')
 }
 
@@ -1404,7 +1436,7 @@ async function saveAdminPreset() {
   }
   await panelApi.saveChannelAdminPreset(channelAdmins.presetNameToSave.trim(), values)
   channelAdmins.presetNameToSave = ''
-  await loadChannelPresets()
+  await loadAdminPresets()
   ElMessage.success('已保存预设')
 }
 
@@ -1417,7 +1449,7 @@ async function deleteAdminPreset() {
   })
   await panelApi.deleteChannelAdminPreset(channelAdmins.presetName)
   channelAdmins.presetName = ''
-  await loadChannelPresets()
+  await loadAdminPresets()
   ElMessage.success('已删除预设')
 }
 
