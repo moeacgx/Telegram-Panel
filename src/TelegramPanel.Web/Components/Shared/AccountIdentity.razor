@@ -1,0 +1,11 @@
+@using TelegramPanel.Data.Entities
+
+<span class="d-inline-flex align-center">
+    <EntityAvatar Kind="account" Id="Account.Id" Size="24" Class="mr-2"
+                  Name="@(Account.Nickname ?? Account.Username ?? Account.DisplayPhone)" Version="Account.LastSyncAt" />
+    <span>@Account.DisplayPhone</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public Account Account { get; set; } = default!;
+}

@@ -47,8 +47,8 @@
             <MudPaper Class="pa-2" Elevation="0" Style="max-height: 200px; overflow-y: auto;">
                 @foreach (var account in RiskyAccounts)
                 {
-                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ma-1">
-                        @account.DisplayPhone
+                    <MudChip T="string" Size="Size.Medium" Color="Color.Warning" Class="ma-1">
+                        <AccountIdentity Account="account" />
                         @if (account.LastLoginAt != null)
                         {
                             <text> (登录 @account.GetLoginHoursFormatted() 小时)</text>

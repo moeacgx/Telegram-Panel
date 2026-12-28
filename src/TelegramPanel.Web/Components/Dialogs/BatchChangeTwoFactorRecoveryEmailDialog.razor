@@ -69,7 +69,7 @@
                         <MudTh>信息</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="手机号">@context.Phone</MudTd>
+                        <MudTd DataLabel="手机号"><AccountIdentity Account="context.Account" /></MudTd>
                         <MudTd DataLabel="邮箱">@context.Email</MudTd>
                         <MudTd DataLabel="结果">@context.Result</MudTd>
                         <MudTd DataLabel="信息">@(context.Message ?? "-")</MudTd>
@@ -183,7 +183,7 @@
                 else if (kind == ResultKind.Failed) failed++;
                 else skipped++;
 
-                results.Add(new ResultRow(a.DisplayPhone, email, KindToText(kind), msg));
+                results.Add(new ResultRow(a, email, KindToText(kind), msg));
                 StateHasChanged();
             }
 
@@ -689,5 +689,5 @@
         _ => "-"
     };
 
-    private sealed record ResultRow(string Phone, string Email, string Result, string? Message);
+    private sealed record ResultRow(Account Account, string Email, string Result, string? Message);
 }

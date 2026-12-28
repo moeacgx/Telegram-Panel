@@ -26,6 +26,7 @@ public class ChannelService : IChannelService
     private readonly IAccountProxyResolver _proxyResolver;
     private readonly ILogger<ChannelService> _logger;
     private readonly ISessionPathResolver _sessionPathResolver;
+    private readonly TelegramAvatarCache _avatars;
 
     public ChannelService(
         ITelegramClientPool clientPool,
@@ -33,7 +34,8 @@ public class ChannelService : IChannelService
         IConfiguration configuration,
         IAccountProxyResolver proxyResolver,
         ILogger<ChannelService> logger,
-        ISessionPathResolver sessionPathResolver)
+        ISessionPathResolver sessionPathResolver,
+        TelegramAvatarCache avatars)
     {
         _clientPool = clientPool;
         _accountManagement = accountManagement;
@@ -41,6 +43,7 @@ public class ChannelService : IChannelService
         _proxyResolver = proxyResolver;
         _logger = logger;
         _sessionPathResolver = sessionPathResolver;
+        _avatars = avatars;
     }
 
     public async Task<List<ChannelInfo>> GetOwnedChannelsAsync(int accountId)
@@ -172,12 +175,14 @@ public class ChannelService : IChannelService
         var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
 
         var channels = new List<ChannelInfo>();
+        var startedAt = DateTime.UtcNow;
         var dialogs = await ExecuteTelegramRequestAsync(
             accountId,
             "拉取频道/群组对话列表",
             () => client.Messages_GetAllDialogs(),
             cancellationToken,
             resetClientOnTimeout: true);
+        _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt);
 
         foreach (var (_, chat) in dialogs.chats)
         {
@@ -866,7 +871,7 @@ public class ChannelService : IChannelService
                 LastName: u?.last_name,
                 IsCreator: isCreator,
                 Rank: rank
-            ));
+            ) { AvatarPeer = u });
         }
 
         return list
@@ -936,6 +941,7 @@ public class ChannelService : IChannelService
                 flags = InputChatUploadedPhoto.Flags.has_file,
                 file = uploaded
             }));
+            _avatars.Uploaded(TelegramAvatarCache.ChatKey(channel.id, group: false), encoded, chat: true);
 
             return true;
         }

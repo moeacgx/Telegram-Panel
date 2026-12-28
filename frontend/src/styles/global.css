@@ -563,6 +563,24 @@ body,
   margin-bottom: 12px;
 }
 
+.tg-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
+
+.tg-identity.compact {
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 100%;
+  gap: 6px;
+}
+
+.tg-identity > :last-child {
+  min-width: 0;
+}
+
 .cell-main {
   font-weight: 600;
 }

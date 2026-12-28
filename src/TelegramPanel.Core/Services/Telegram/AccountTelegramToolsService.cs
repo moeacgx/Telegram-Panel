@@ -29,6 +29,7 @@ public partial class AccountTelegramToolsService
     private readonly TelegramAccountUpdateHub _updateHub;
     private readonly ISessionPathResolver _sessionPathResolver;
     private readonly AccountLoginEmailService _loginEmails;
+    private readonly TelegramAvatarCache _avatars;
 
     public AccountTelegramToolsService(
         AccountManagementService accountManagement,
@@ -38,7 +39,8 @@ public partial class AccountTelegramToolsService
         ILogger<AccountTelegramToolsService> logger,
         TelegramAccountUpdateHub updateHub,
         ISessionPathResolver sessionPathResolver,
-        AccountLoginEmailService loginEmails)
+        AccountLoginEmailService loginEmails,
+        TelegramAvatarCache avatars)
     {
         _accountManagement = accountManagement;
         _clientPool = clientPool;
@@ -48,6 +50,7 @@ public partial class AccountTelegramToolsService
         _updateHub = updateHub;
         _sessionPathResolver = sessionPathResolver;
         _loginEmails = loginEmails;
+        _avatars = avatars;
     }
 
     /// <summary>
@@ -2515,6 +2518,7 @@ public partial class AccountTelegramToolsService
                 return (false, "头像上传失败：上传结果为空");
 
             await client.Photos_UploadProfilePhoto(inputFile, video: null, video_start_ts: null, video_emoji_markup: null, bot: null, fallback: false);
+            _avatars.Uploaded($"account:{accountId}", encoded);
             return (true, null);
         }
         catch (UnknownImageFormatException)
@@ -2590,13 +2594,32 @@ public partial class AccountTelegramToolsService
         return periodMs > 0 ? TimeSpan.FromMilliseconds(periodMs) : TimeSpan.FromMinutes(2);
     }
 
-    private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+    private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default, bool resumeOnly = false)
         => TelegramClientConnection.GetOrConnectAsync(_clientPool, accountId, async () =>
         {
             var account = await _accountManagement.GetAccountAsync(accountId)
                 ?? throw new InvalidOperationException($"账号不存在：{accountId}");
-            return await ConnectAccountAsync(account, cancellationToken);
+            if (resumeOnly && !account.IsActive)
+                throw new InvalidOperationException("账号已停用，跳过头像下载");
+            return await ConnectAccountAsync(account, cancellationToken, resumeOnly);
         }, cancellationToken);
+
+    internal async Task<byte[]?> DownloadAvatarAsync(int accountId, string? chatKey, User? admin, CancellationToken token)
+    {
+        var client = await GetOrCreateConnectedClientAsync(accountId, token, resumeOnly: true);
+        IPeerInfo? peer = admin;
+        if (peer == null && chatKey != null)
+            peer = await _avatars.GetChatAsync(accountId, chatKey, client, token)
+                ?? throw new KeyNotFoundException("账号已无法访问该对话");
+        else if (peer == null)
+            peer = (await client.Users_GetUsers(InputUser.Self).WaitAsync(token)).OfType<User>().FirstOrDefault();
+
+        if (peer == null)
+            return null;
+        using var output = new MemoryStream();
+        await client.DownloadProfilePhotoAsync(peer, output, big: false, miniThumb: false).WaitAsync(token);
+        return output.Length > 0 ? output.ToArray() : null;
+    }
 
     private async Task<Client> ConnectAccountAsync(Account account, CancellationToken cancellationToken, bool resumeOnly = false)
     {

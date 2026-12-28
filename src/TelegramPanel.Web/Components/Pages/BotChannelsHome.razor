@@ -23,7 +23,12 @@
             <MudSelectItem Value="0">全部机器人</MudSelectItem>
             @foreach (var b in bots)
             {
-                <MudSelectItem Value="@b.Id">@b.Name</MudSelectItem>
+                <MudSelectItem Value="@b.Id">
+                    <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                        <EntityAvatar Kind="bot" Id="b.Id" Name="@b.Name" Size="24" Version="@(b.Id == selectedBotId ? avatarSyncAt ?? b.LastSyncAt : b.LastSyncAt)" />
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@b.Name</span>
+                    </span>
+                </MudSelectItem>
             }
         </MudSelect>
 
@@ -119,7 +124,10 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="频道名称">
-                    <MudText Typo="Typo.body2"><strong>@context.Title</strong></MudText>
+                    <div class="d-flex align-center">
+                        <EntityAvatar Kind="bot-channel" Id="context.Id" Name="@context.Title" Size="38" Version="@(avatarSyncAt > context.SyncedAt ? avatarSyncAt : context.SyncedAt)" Class="mr-2" />
+                        <MudText Typo="Typo.body2"><strong>@context.Title</strong></MudText>
+                    </div>
                 </MudTd>
                 <MudTd DataLabel="用户名">
                     @if (!string.IsNullOrWhiteSpace(context.Username))
@@ -193,6 +201,7 @@
     private List<Bot> bots = new();
     private Bot? selectedBot;
     private int selectedBotId = 0;
+    private DateTime? avatarSyncAt;
 
     private bool loading = true;
     private List<BotChannelCategory> categories = new();
@@ -377,6 +386,7 @@
         try
         {
             var result = await BotTelegram.SyncBotChannelsAsync(selectedBotId, CancellationToken.None);
+            avatarSyncAt = DateTime.UtcNow;
             if (result.AppliedUpdates > 0 || result.RemovedStale > 0)
                 Snackbar.Add($"同步完成：应用更新 {result.AppliedUpdates} 条，清理失效 {result.RemovedStale} 个频道", Severity.Success);
             else
@@ -1134,6 +1144,7 @@
         var parameters = new DialogParameters
         {
             ["BotId"] = selectedBotId,
+            ["ChannelId"] = channel.Id,
             ["ChannelTelegramId"] = channel.TelegramId
         };
         var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };

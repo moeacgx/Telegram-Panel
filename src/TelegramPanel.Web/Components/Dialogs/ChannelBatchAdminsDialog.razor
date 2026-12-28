@@ -42,7 +42,12 @@
                 <MudSelectItem Value="0">每个频道创建账号（默认）</MudSelectItem>
                 @foreach (var a in accounts)
                 {
-                    <MudSelectItem Value="@a.Id">@FormatAccountLabel(a)</MudSelectItem>
+                    <MudSelectItem Value="@a.Id">
+                        <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                            <EntityAvatar Kind="account" Id="a.Id" Name="@(string.IsNullOrWhiteSpace(a.Nickname) ? (string.IsNullOrWhiteSpace(a.Username) ? a.DisplayPhone : a.Username) : a.Nickname)" Size="24" Version="a.LastSyncAt" />
+                            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@FormatAccountLabel(a)</span>
+                        </span>
+                    </MudSelectItem>
                 }
             </MudSelect>
 

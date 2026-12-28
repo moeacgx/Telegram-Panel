@@ -92,13 +92,22 @@
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="48" reserve-selection />
-        <el-table-column v-if="isColumnVisible('displayNumber')" prop="displayNumber" label="编号" width="96">
-          <template #default="{ row }">#{{ row.displayNumber }}</template>
+        <el-table-column v-if="isColumnVisible('displayNumber')" prop="displayNumber" label="编号" :width="showsAccountAvatarIn('displayNumber') ? 160 : 96">
+          <template #default="{ row }">
+            <div v-if="showsAccountAvatarIn('displayNumber')" class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
+              <div class="cell-main">#{{ row.displayNumber }}</div>
+            </div>
+            <template v-else>#{{ row.displayNumber }}</template>
+          </template>
         </el-table-column>
 
-        <el-table-column v-if="isColumnVisible('phone')" prop="displayPhone" label="手机号" :min-width="isCompactList ? 214 : 150">
+        <el-table-column v-if="isColumnVisible('phone')" prop="displayPhone" label="手机号" :min-width="isCompactList ? 264 : 200">
           <template #default="{ row }">
-            <div>{{ row.displayPhone }}</div>
+            <div class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
+              <div>{{ row.displayPhone }}</div>
+            </div>
             <template v-if="isCompactList && isColumnVisible('proxy')">
               <div v-if="row.proxy" class="mobile-account-proxy">
                 <el-tag size="small" :type="proxyKindTagType(row.proxy.kind)">{{ proxyKindLabel(row.proxy.kind) }}</el-tag>
@@ -125,18 +134,41 @@
             <el-tag v-else type="info" size="small">{{ row.useGlobalProxy ? '全局代理设置' : '直连' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="isColumnVisible('nickname')" prop="nickname" label="昵称" min-width="130">
-          <template #default="{ row }">{{ row.nickname || '-' }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('username')" prop="username" label="用户名" min-width="130">
-          <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('remark')" prop="remark" label="备注" min-width="170">
+        <el-table-column v-if="isColumnVisible('nickname')" prop="nickname" label="昵称" :min-width="showsAccountAvatarIn('nickname') ? 190 : 130">
           <template #default="{ row }">
-            <el-tooltip v-if="row.remark" :content="row.remark" placement="top">
-              <span class="ellipsis">{{ row.remark }}</span>
-            </el-tooltip>
-            <span v-else>-</span>
+            <div v-if="showsAccountAvatarIn('nickname')" class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
+              <div class="cell-main">{{ row.nickname || '-' }}</div>
+            </div>
+            <template v-else>{{ row.nickname || '-' }}</template>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="isColumnVisible('username')" prop="username" label="用户名" :min-width="showsAccountAvatarIn('username') ? 190 : 130">
+          <template #default="{ row }">
+            <div v-if="showsAccountAvatarIn('username')" class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
+              <div class="cell-main">{{ row.username ? `@${row.username}` : '-' }}</div>
+            </div>
+            <template v-else>{{ row.username ? `@${row.username}` : '-' }}</template>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="isColumnVisible('remark')" prop="remark" label="备注" :min-width="showsAccountAvatarIn('remark') ? 220 : 170">
+          <template #default="{ row }">
+            <div v-if="showsAccountAvatarIn('remark')" class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
+              <div class="cell-main">
+                <el-tooltip v-if="row.remark" :content="row.remark" placement="top">
+                  <span class="ellipsis">{{ row.remark }}</span>
+                </el-tooltip>
+                <span v-else>-</span>
+              </div>
+            </div>
+            <template v-else>
+              <el-tooltip v-if="row.remark" :content="row.remark" placement="top">
+                <span class="ellipsis">{{ row.remark }}</span>
+              </el-tooltip>
+              <span v-else>-</span>
+            </template>
           </template>
         </el-table-column>
         <el-table-column v-if="isColumnVisible('userId')" prop="userId" label="用户ID" min-width="120" />
@@ -235,6 +267,19 @@
     <el-dialog v-model="details.visible" title="账号详情" width="560px">
       <el-skeleton v-if="details.loading" :rows="6" animated />
       <template v-else-if="details.account">
+        <div class="tg-identity detail-account-head">
+          <TelegramAvatar
+            kind="account"
+            :id="details.account.id"
+            :name="accountAvatarName(details.account)"
+            :version="details.account.lastSyncAt"
+            :size="56"
+          />
+          <div class="detail-account-meta">
+            <div class="detail-account-title">{{ details.account.nickname || details.account.username || details.account.displayPhone }}</div>
+            <div class="detail-account-sub">{{ accountLabel(details.account) }}</div>
+          </div>
+        </div>
         <el-descriptions :column="1" border>
           <el-descriptions-item label="注册时间（估算，非百分百正确）">{{ formatTime(details.account.estimatedRegistrationAt, '-') }}</el-descriptions-item>
           <el-descriptions-item label="登录邮箱">
@@ -282,7 +327,11 @@
     <el-dialog v-model="profile.visible" title="编辑用户资料" width="620px">
       <el-form label-position="top">
         <el-alert title="可修改：昵称、Bio、用户名、头像。批量修改请使用账号列表上方的批量操作。" type="info" :closable="false" show-icon />
-        <div class="dialog-account">账号：{{ profile.row ? accountLabel(profile.row) : '-' }}</div>
+        <div v-if="profile.row" class="dialog-account tg-identity compact">
+          <TelegramAvatar kind="account" :id="profile.row.id" :name="accountAvatarName(profile.row)" :version="profile.row.lastSyncAt" :size="24" />
+          <div>账号：{{ accountLabel(profile.row) }}</div>
+        </div>
+        <div v-else class="dialog-account">账号：-</div>
         <el-form-item>
           <el-checkbox v-model="profile.form.editNickname">修改昵称</el-checkbox>
           <el-input v-model="profile.form.nickname" :disabled="!profile.form.editNickname" placeholder="昵称将写入 Telegram 的 first_name（last_name 置空）" />
@@ -460,7 +509,10 @@
 
     <el-dialog v-model="emailDialog.visible" :title="emailDialog.title" width="520px">
       <el-form label-position="top">
-        <div v-if="emailDialog.row" class="dialog-account">账号：{{ accountLabel(emailDialog.row) }}</div>
+        <div v-if="emailDialog.row" class="dialog-account tg-identity compact">
+          <TelegramAvatar kind="account" :id="emailDialog.row.id" :name="accountAvatarName(emailDialog.row)" :version="emailDialog.row.lastSyncAt" :size="24" />
+          <div>账号：{{ accountLabel(emailDialog.row) }}</div>
+        </div>
         <el-alert v-if="emailDialog.statusText" :title="emailDialog.statusText" type="info" :closable="false" show-icon />
         <el-alert
           v-if="emailDialog.kind === 'recovery' && emailDialog.canOpenTwoFactor"
@@ -611,7 +663,14 @@
       <el-skeleton v-if="listDialog.loading" :rows="6" animated />
       <template v-else>
         <el-table v-if="listDialog.type === 'memberships'" :data="listDialog.memberships" stripe>
-          <el-table-column prop="title" label="名称" min-width="180" />
+          <el-table-column prop="title" label="名称" min-width="240">
+            <template #default="{ row }">
+              <div class="tg-identity">
+                <TelegramAvatar :kind="listDialog.membershipKind" :id="row.id" :name="row.title" :version="row.syncedAt" />
+                <div class="cell-main">{{ row.title }}</div>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="用户名" min-width="140">
             <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
           </el-table-column>
@@ -688,7 +747,14 @@
     <el-dialog v-model="resultDialog.visible" :title="resultDialog.title" width="700px">
       <div class="result-summary">{{ resultDialog.summary }}</div>
       <el-table v-if="resultDialog.items.length" :data="resultDialog.items" stripe max-height="420">
-        <el-table-column prop="phone" label="账号" min-width="150" />
+        <el-table-column label="账号" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.accountId" :name="row.phone || `账号 ${row.accountId}`" />
+              <div class="cell-main">{{ row.phone || `账号 #${row.accountId}` }}</div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="结果" width="90">
           <template #default="{ row }">
             <el-tag :type="row.success ? 'success' : 'danger'" size="small">{{ row.success ? '成功' : '失败' }}</el-tag>
@@ -755,6 +821,8 @@ import { panelApi } from '@/api/panel'
 import BatchChatMembershipDialog from '@/components/BatchChatMembershipDialog.vue'
 import BatchRecoveryEmailDialog from '@/components/BatchRecoveryEmailDialog.vue'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import { refreshAvatar } from '@/api/avatars'
 import { confirmChatMembershipRisk } from '@/utils/riskWarning'
 import type {
   AccountBatchOperationResult,
@@ -863,6 +931,16 @@ const selectionIcon = computed<Component>(() => {
 
 function accountLabel(account: { displayNumber: number; displayPhone: string }) {
   return `#${account.displayNumber} ${account.displayPhone}`
+}
+
+function accountAvatarName(account: { nickname?: string | null; username?: string | null; displayPhone?: string | null }) {
+  return account.nickname || account.username || account.displayPhone || ''
+}
+
+const accountAvatarColumnPriority = ['phone', 'nickname', 'displayNumber', 'username', 'remark'] as const
+
+function showsAccountAvatarIn(column: (typeof accountAvatarColumnPriority)[number]) {
+  return accountAvatarColumnPriority.find((key) => isColumnVisible(key)) === column
 }
 
 const details = reactive({
@@ -975,6 +1053,7 @@ const listDialog = reactive({
   title: '',
   type: 'memberships' as 'memberships' | 'devices' | 'messages',
   accountId: 0,
+  membershipKind: 'channel' as 'channel' | 'group',
   memberships: [] as AccountChatMembership[],
   devices: [] as TelegramAuthorization[],
   messages: [] as TelegramSystemMessage[],
@@ -1333,6 +1412,7 @@ async function refreshStatusRows(accountIds: number[], probeCreateChannel: boole
       try {
         const status = await panelApi.refreshTelegramStatusWithProbe(accountId, probeCreateChannel)
         latestStatusById.set(accountId, status)
+        if (status.ok) refreshAvatar('account', accountId)
         const row = rows.value.find((item) => item.id === accountId)
         if (row) {
           row.telegramStatusOk = status.ok
@@ -1983,6 +2063,7 @@ async function openMemberships(row: Row, type: 'channels' | 'groups') {
   listDialog.loading = true
   listDialog.type = 'memberships'
   listDialog.accountId = row.id
+  listDialog.membershipKind = type === 'channels' ? 'channel' : 'group'
   listDialog.title = type === 'channels' ? '加入的频道' : '加入的群组'
   listDialog.memberships = []
   try {
@@ -2320,6 +2401,26 @@ onMounted(async () => {
 .dialog-account {
   margin: 12px 0;
   color: var(--tp-muted);
+}
+
+.detail-account-head {
+  margin-bottom: 12px;
+}
+
+.detail-account-meta {
+  min-width: 0;
+}
+
+.detail-account-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detail-account-sub {
+  margin-top: 2px;
+  color: var(--tp-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .account-list-dialog :deep(.el-dialog__body) {

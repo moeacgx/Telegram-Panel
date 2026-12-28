@@ -110,12 +110,15 @@
 
           <el-result v-if="qrStatus === 'authorized'" icon="success" title="登录成功并保存到数据库">
             <template #sub-title>
-              <div v-if="savedAccount" class="success-lines">
-                <div>编号：#{{ savedAccount.displayNumber }}</div>
+              <div v-if="savedAccount" class="tg-identity success-account">
+                <TelegramAvatar kind="account" :id="savedAccount.id" :name="accountAvatarName(savedAccount)" :version="savedAccount.lastSyncAt" />
+                <div class="success-lines">
+                  <div>编号：#{{ savedAccount.displayNumber }}</div>
 
-                <div>手机号：{{ savedAccount.displayPhone }}</div>
-                <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
-                <div>用户ID：{{ savedAccount.userId }}</div>
+                  <div>手机号：{{ savedAccount.displayPhone }}</div>
+                  <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
+                  <div>用户ID：{{ savedAccount.userId }}</div>
+                </div>
               </div>
             </template>
             <template #extra>
@@ -163,12 +166,24 @@
                     @visible-change="onStoredAccountSelectVisible"
                     @change="onQrStoredAccountChanged"
                   >
+                    <template #label="{ label, value }">
+                      <span v-if="findStoredAccount(value)" class="tg-identity compact select-identity">
+                        <TelegramAvatar kind="account" :id="Number(value)" :name="accountAvatarName(findStoredAccount(value))" :size="24" />
+                        <span class="select-label-text">{{ label }}</span>
+                      </span>
+                      <span v-else class="select-label-text">{{ label }}</span>
+                    </template>
                     <el-option
                       v-for="account in storedAccounts"
                       :key="account.id"
                       :label="accountLabel(account)"
                       :value="account.id"
-                    />
+                    >
+                      <div class="tg-identity compact option-identity">
+                        <TelegramAvatar kind="account" :id="account.id" :name="accountAvatarName(account)" :size="24" />
+                        <span class="option-label-text">{{ accountLabel(account) }}</span>
+                      </div>
+                    </el-option>
                   </el-select>
                   <div class="muted mt-2">扫码登录无法提前识别手机号，选择对应账号后会带入系统已保存的二级密码。</div>
                 </el-form-item>
@@ -296,12 +311,15 @@
         <div v-else class="step-body">
           <el-result icon="success" title="登录成功并保存到数据库">
             <template #sub-title>
-              <div v-if="savedAccount" class="success-lines">
-                <div>编号：#{{ savedAccount.displayNumber }}</div>
+              <div v-if="savedAccount" class="tg-identity success-account">
+                <TelegramAvatar kind="account" :id="savedAccount.id" :name="accountAvatarName(savedAccount)" :version="savedAccount.lastSyncAt" />
+                <div class="success-lines">
+                  <div>编号：#{{ savedAccount.displayNumber }}</div>
 
-                <div>手机号：{{ savedAccount.displayPhone }}</div>
-                <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
-                <div>用户ID：{{ savedAccount.userId }}</div>
+                  <div>手机号：{{ savedAccount.displayPhone }}</div>
+                  <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
+                  <div>用户ID：{{ savedAccount.userId }}</div>
+                </div>
               </div>
             </template>
             <template #extra>
@@ -354,6 +372,7 @@ import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { panelApi } from '@/api/panel'
 import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type {
   AccountDetail,
   AccountListItem,
@@ -685,6 +704,15 @@ function accountLabel(account: AccountListItem | AccountDetail) {
   const nickname = account.nickname ? ` / ${account.nickname}` : ''
   const username = account.username ? ` / @${account.username}` : ''
   return `#${account.displayNumber} ${account.displayPhone}${nickname}${username}`
+}
+
+function accountAvatarName(account?: AccountListItem | AccountDetail) {
+  return account ? account.nickname || account.username || account.displayPhone || '' : ''
+}
+
+function findStoredAccount(value: unknown) {
+  const id = Number(value)
+  return storedAccounts.value.find((account) => account.id === id)
 }
 
 async function ensureStoredAccountsLoaded() {
@@ -1137,6 +1165,27 @@ onMounted(async () => {
   display: grid;
   gap: 4px;
   color: var(--tp-muted);
+}
+
+.success-account {
+  text-align: left;
+}
+
+.select-label-text,
+.option-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-identity {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.option-identity {
+  height: 34px;
 }
 
 .login-api-warning {

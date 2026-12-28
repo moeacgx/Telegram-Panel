@@ -37,20 +37,32 @@
             <el-option label="-- 请选择分类 --" :value="0" />
             <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
           </el-select>
-          <el-select v-model="accountId" class="resource-filter" placeholder="筛选账号" @change="loadResources">
+          <OperationAccountSelect v-model="accountId" class="resource-filter" placeholder="筛选账号" @change="loadResources" :accounts="accounts">
             <el-option label="全部账号" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          </OperationAccountSelect>
           <el-button :loading="resourceLoading" @click="loadResources">刷新</el-button>
         </div>
         <el-table ref="tableRef" v-loading="resourceLoading" :data="resources" row-key="id" height="420" @selection-change="onSelectionChange">
           <el-table-column type="selection" width="46" />
-          <el-table-column prop="title" :label="`${kindName}名称`" min-width="200" />
+          <el-table-column :label="`${kindName}名称`" min-width="240">
+            <template #default="{ row }">
+              <div class="tg-identity">
+                <TelegramAvatar :kind="kind" :id="row.id" :name="row.title" :version="row.syncedAt" />
+                <span class="resource-title">{{ row.title }}</span>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="用户名" width="150">
             <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
           </el-table-column>
           <el-table-column label="创建账号" width="150">
-            <template #default="{ row }">{{ row.creatorDisplayPhone || (row.creatorAccountId ? `账号 ${row.creatorAccountId}` : '非系统创建') }}</template>
+            <template #default="{ row }">
+              <div v-if="row.creatorAccountId" class="tg-identity compact">
+                <TelegramAvatar kind="account" :id="row.creatorAccountId" :name="row.creatorDisplayPhone || `账号 ${row.creatorAccountId}`" :size="24" />
+                <span>{{ row.creatorDisplayPhone || `账号 ${row.creatorAccountId}` }}</span>
+              </div>
+              <span v-else>非系统创建</span>
+            </template>
           </el-table-column>
           <el-table-column label="当前分类" width="140">
             <template #default="{ row }">{{ rowCategoryName(row) || '未分类' }}</template>
@@ -76,6 +88,8 @@ import { nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { panelApi } from '@/api/panel'
 import { extractApiErrorMessage } from '@/api/client'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { ChannelListItem, GroupListItem, OperationAccount, SimpleCategory } from '@/api/types'
 
 type Kind = 'channel' | 'group'
@@ -96,11 +110,6 @@ const editingId = ref(0)
 const assignCategoryId = ref(0)
 const accountId = ref(0)
 const form = reactive({ name: '', description: '' })
-
-function accountLabel(account: OperationAccount) {
-  const name = account.nickname || account.displayPhone
-  return account.username ? `#${account.displayNumber} ${name} (@${account.username})` : `#${account.displayNumber} ${name}`
-}
 
 function rowCategoryId(row: Resource) {
   return props.kind === 'channel' ? (row as ChannelListItem).groupId : (row as GroupListItem).categoryId
@@ -251,6 +260,13 @@ onMounted(async () => {
 .resource-filter {
   width: 240px;
 }
+
+.resource-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 
 @media (max-width: 900px) {
   .category-grid {

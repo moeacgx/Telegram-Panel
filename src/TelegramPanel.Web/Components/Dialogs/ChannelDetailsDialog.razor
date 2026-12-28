@@ -1,4 +1,5 @@
 @namespace TelegramPanel.Web.Components.Dialogs
+@inject TelegramPanel.Web.Services.PanelAvatarService Avatars
 @inject ChannelManagementService ChannelManagement
 @inject AccountManagementService AccountManagement
 @inject IChannelService ChannelService
@@ -20,7 +21,10 @@
         else
         {
             <MudStack Spacing="2">
-                <MudText Typo="Typo.h6">@channel.Title</MudText>
+                <div class="d-flex align-center mb-1">
+                    <EntityAvatar Kind="channel" Id="channel.Id" Name="@channel.Title" Size="56" Version="channel.SyncedAt" Class="mr-3" />
+                    <MudText Typo="Typo.h6">@channel.Title</MudText>
+                </div>
 
                 <MudGrid>
                     <MudItem xs="12" md="6">
@@ -29,7 +33,14 @@
                         <MudText Typo="Typo.body2"><strong>成员数：</strong>@channel.MemberCount</MudText>
                     </MudItem>
                     <MudItem xs="12" md="6">
-                        <MudText Typo="Typo.body2"><strong>创建者：</strong>@creatorDisplay</MudText>
+                        <div class="d-flex align-center">
+                            <MudText Typo="Typo.body2"><strong>创建者：</strong></MudText>
+                            @if (creatorAccount != null)
+                            {
+                                <EntityAvatar Kind="account" Id="creatorAccount.Id" Name="@(string.IsNullOrWhiteSpace(creatorAccount.Nickname) ? (string.IsNullOrWhiteSpace(creatorAccount.Username) ? creatorAccount.DisplayPhone : creatorAccount.Username) : creatorAccount.Nickname)" Size="24" Version="creatorAccount.LastSyncAt" Class="mr-2" />
+                            }
+                            <MudText Typo="Typo.body2">@creatorDisplay</MudText>
+                        </div>
                         <MudText Typo="Typo.body2"><strong>创建时间：</strong><PanelTime Value="channel.CreatedAt" Format="yyyy-MM-dd HH:mm:ss" EmptyText="（未知）" /></MudText>
                         <MudText Typo="Typo.body2"><strong>最后同步：</strong><PanelTime Value="channel.SyncedAt" Format="yyyy-MM-dd HH:mm:ss" /></MudText>
                     </MudItem>
@@ -77,7 +88,10 @@
                                     @(context.IsCreator ? "创建者" : "管理员")
                                 </MudChip>
                             </MudTd>
-                            <MudTd DataLabel="昵称">@context.DisplayName</MudTd>
+                            <MudTd DataLabel="昵称">
+                                <EntityAvatar Kind="channel" Id="channel.Id" UserId="context.UserId" Name="@context.DisplayName" Version="adminsLoadedAt" Size="24" Class="mr-2" />
+                                @context.DisplayName
+                            </MudTd>
                             <MudTd DataLabel="用户名">@(!string.IsNullOrWhiteSpace(context.Username) ? "@" + context.Username : "-")</MudTd>
                             <MudTd DataLabel="头衔">@(string.IsNullOrWhiteSpace(context.Rank) ? "-" : context.Rank)</MudTd>
                         </RowTemplate>
@@ -117,7 +131,15 @@
                             <MudTh>角色</MudTh>
                         </HeaderContent>
                         <RowTemplate>
-                            <MudTd DataLabel="手机号">@FormatPhone(context.Account?.Phone)</MudTd>
+                            <MudTd DataLabel="手机号">
+                                <div class="d-flex align-center">
+                                    @if (context.Account != null)
+                                    {
+                                        <EntityAvatar Kind="account" Id="context.Account.Id" Name="@(string.IsNullOrWhiteSpace(context.Account.Nickname) ? (string.IsNullOrWhiteSpace(context.Account.Username) ? context.Account.DisplayPhone : context.Account.Username) : context.Account.Nickname)" Size="24" Version="context.Account.LastSyncAt" Class="mr-2" />
+                                    }
+                                    <span>@FormatPhone(context.Account?.Phone)</span>
+                                </div>
+                            </MudTd>
                             <MudTd DataLabel="昵称">@(string.IsNullOrWhiteSpace(context.Account?.Nickname) ? "-" : context.Account!.Nickname)</MudTd>
                             <MudTd DataLabel="用户名">@FormatUsername(context.Account?.Username)</MudTd>
                             <MudTd DataLabel="状态">
@@ -173,9 +195,11 @@
     private bool loading = true;
     private Channel? channel;
     private string creatorDisplay = "-";
+    private Account? creatorAccount;
     private int? executeAccountId;
 
     private bool adminsLoading;
+    private DateTime adminsLoadedAt;
     private List<ChannelAdminInfo> admins = new();
     private bool systemAccountsLoading;
     private List<AccountChannel> systemAccounts = new();
@@ -203,6 +227,7 @@
             if (channel.CreatorAccountId.HasValue)
             {
                 var creator = await AccountManagement.GetAccountAsync(channel.CreatorAccountId.Value);
+                creatorAccount = creator;
                 creatorDisplay = creator == null
                     ? $"账号 {channel.CreatorAccountId.Value}"
                     : $"{creator.DisplayPhone}（{creator.Nickname ?? creator.Username ?? creator.UserId.ToString()}）";
@@ -240,6 +265,7 @@
         try
         {
             admins = await ChannelService.GetAdminsAsync(executeAccountId.Value, channel.TelegramId);
+            adminsLoadedAt = Avatars.RememberAdmins("channel", channel.Id, executeAccountId.Value, admins);
         }
         catch (Exception ex)
         {

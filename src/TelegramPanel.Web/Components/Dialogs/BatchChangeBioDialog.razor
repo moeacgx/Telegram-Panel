@@ -47,7 +47,7 @@
                         <MudTh>原因</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="账号">@context.Phone</MudTd>
+                        <MudTd DataLabel="账号"><AccountIdentity Account="context.Account" /></MudTd>
                         <MudTd DataLabel="结果">
                             <MudChip T="string" Size="Size.Small" Color="@(context.Success ? Color.Success : Color.Error)">
                                 @(context.Success ? "成功" : "失败")
@@ -190,7 +190,7 @@
                 {
                     processed++;
                     failed++;
-                    results.Add(new ResultRow(a.DisplayPhone, false, $"Bio 模板解析失败：{ex.Message}"));
+                    results.Add(new ResultRow(a, false, $"Bio 模板解析失败：{ex.Message}"));
                     StateHasChanged();
                     continue;
                 }
@@ -203,7 +203,7 @@
 
                 processed++;
                 if (ok) success++; else failed++;
-                results.Add(new ResultRow(a.DisplayPhone, ok, err));
+                results.Add(new ResultRow(a, ok, err));
                 StateHasChanged();
             }
 
@@ -240,6 +240,6 @@
 
     private void Cancel() => MudDialog.Close();
 
-    private sealed record ResultRow(string Phone, bool Success, string? Error);
+    private sealed record ResultRow(Account Account, bool Success, string? Error);
 }
 

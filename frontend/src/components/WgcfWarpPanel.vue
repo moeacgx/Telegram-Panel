@@ -20,7 +20,19 @@
       <el-form label-position="top" :disabled="bindDialog.running">
         <el-form-item label="账号" required>
           <el-select v-model="bindDialog.accountId" class="wgcf-full" filterable remote :remote-method="searchAccounts" :loading="bindDialog.searching" placeholder="搜索备注、昵称或手机号">
-            <el-option v-for="account in bindDialog.accounts" :key="account.id" :value="account.id" :label="accountLabel(account)" />
+            <template #label="{ label, value }">
+              <span v-if="findAccount(value)" class="tg-identity compact select-identity">
+                <TelegramAvatar kind="account" :id="Number(value)" :name="accountAvatarName(findAccount(value))" :size="24" />
+                <span class="select-label-text">{{ label }}</span>
+              </span>
+              <span v-else class="select-label-text">{{ label }}</span>
+            </template>
+            <el-option v-for="account in bindDialog.accounts" :key="account.id" :value="account.id" :label="accountLabel(account)">
+              <div class="tg-identity compact option-identity">
+                <TelegramAvatar kind="account" :id="account.id" :name="accountAvatarName(account)" :size="24" />
+                <span class="option-label-text">{{ accountLabel(account) }}</span>
+              </div>
+            </el-option>
           </el-select>
         </el-form-item>
         <div v-if="selectedAccount" class="wgcf-meta">当前代理：{{ selectedAccount.proxy ? `${selectedAccount.proxy.name} (#${selectedAccount.proxy.id})` : selectedAccount.useGlobalProxy ? '全局代理' : '直连' }}</div>
@@ -38,6 +50,7 @@ import { createRequestId } from '@/utils/requestId'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { panelApi } from '@/api/panel'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type { AccountListItem, WgcfProfile, WgcfRuntimeStatus } from '@/api/types'
 
 const emit = defineEmits<{ changed: []; state: [status: WgcfRuntimeStatus | null, error: string] }>()
@@ -162,6 +175,15 @@ function accountLabel(account: AccountListItem) {
   return `${account.remark || account.nickname || account.username || '账号'} · ${account.displayPhone} (#${account.id})`
 }
 
+function accountAvatarName(account?: AccountListItem) {
+  return account ? account.nickname || account.username || account.displayPhone || '' : ''
+}
+
+function findAccount(value: unknown) {
+  const id = Number(value)
+  return bindDialog.accounts.find((account) => account.id === id)
+}
+
 async function searchAccounts(search: string) {
   const token = ++searchToken
   bindDialog.searching = true
@@ -233,4 +255,21 @@ onBeforeUnmount(() => {
 .wgcf-error, .wgcf-row-error { color: var(--el-color-danger); font-size: 13px; overflow-wrap: anywhere; }
 .wgcf-error { margin: 10px 0; }
 .wgcf-full { width: 100%; }
+
+.select-label-text,
+.option-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-identity {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.option-identity {
+  height: 34px;
+}
 </style>

@@ -284,8 +284,13 @@
         />
       </div>
       <el-table :data="importResults" stripe>
-        <el-table-column prop="phone" label="手机号" min-width="150">
-          <template #default="{ row }">{{ row.phone || '-' }}</template>
+        <el-table-column prop="phone" label="手机号" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar v-if="row.accountId" kind="account" :id="row.accountId" :name="row.username || row.phone" />
+              <span>{{ row.phone || '-' }}</span>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column prop="userId" label="用户ID" min-width="130">
           <template #default="{ row }">{{ row.userId || '-' }}</template>
@@ -347,7 +352,14 @@
         stripe
         class="mt-4"
       >
-        <el-table-column prop="displayPhone" label="手机号" min-width="150" />
+        <el-table-column prop="displayPhone" label="手机号" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="row.nickname || row.username || row.displayPhone" :version="row.lastSyncAt" />
+              <div class="cell-main">{{ row.displayPhone }}</div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="userId" label="用户ID" min-width="130" />
         <el-table-column prop="username" label="用户名" min-width="130">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
@@ -394,6 +406,7 @@ import {
 } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type {
   AccountCategory,
   AccountListItem,

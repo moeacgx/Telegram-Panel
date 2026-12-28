@@ -1,4 +1,5 @@
 @namespace TelegramPanel.Web.Components.Dialogs
+@inject TelegramPanel.Web.Services.PanelAvatarService Avatars
 @inject BotManagementService BotManagement
 @inject TelegramPanel.Core.Services.Telegram.BotTelegramService BotTelegram
 @inject ISnackbar Snackbar
@@ -19,7 +20,13 @@
         else
         {
             <MudStack Spacing="2">
-                <MudText Typo="Typo.h6">@((chatInfo.Title ?? dbChannel?.Title) ?? $"频道 {ChannelTelegramId}")</MudText>
+                <div class="d-flex align-center mb-1">
+                    @if (dbChannel != null)
+                    {
+                        <EntityAvatar Kind="bot-channel" Id="dbChannel.Id" Name="@((chatInfo.Title ?? dbChannel.Title) ?? $"频道 {ChannelTelegramId}")" Size="56" Version="dbChannel.SyncedAt" Class="mr-3" />
+                    }
+                    <MudText Typo="Typo.h6">@((chatInfo.Title ?? dbChannel?.Title) ?? $"频道 {ChannelTelegramId}")</MudText>
+                </div>
 
                 <MudGrid>
                     <MudItem xs="12" md="6">
@@ -28,7 +35,14 @@
                         <MudText Typo="Typo.body2"><strong>成员数：</strong>@(chatInfo.MemberCount?.ToString() ?? (dbChannel?.MemberCount.ToString() ?? "-"))</MudText>
                     </MudItem>
                     <MudItem xs="12" md="6">
-                        <MudText Typo="Typo.body2"><strong>机器人：</strong>@(bot == null ? $"Bot {BotId}" : bot.Name)</MudText>
+                        <div class="d-flex align-center">
+                            <MudText Typo="Typo.body2"><strong>机器人：</strong></MudText>
+                            @if (bot != null)
+                            {
+                                <EntityAvatar Kind="bot" Id="bot.Id" Name="@bot.Name" Size="24" Version="bot.LastSyncAt" Class="mr-2" />
+                            }
+                            <MudText Typo="Typo.body2">@(bot == null ? $"Bot {BotId}" : bot.Name)</MudText>
+                        </div>
                         <MudText Typo="Typo.body2"><strong>最后同步：</strong><PanelTime Value="dbChannel?.SyncedAt" Format="yyyy-MM-dd HH:mm:ss" /></MudText>
                         <MudText Typo="Typo.body2"><strong>分类：</strong>@(dbChannel?.Category?.Name ?? "未分类")</MudText>
                     </MudItem>
@@ -76,7 +90,13 @@
                                     @(context.IsCreator ? "创建者" : "管理员")
                                 </MudChip>
                             </MudTd>
-                            <MudTd DataLabel="昵称">@context.DisplayName</MudTd>
+                            <MudTd DataLabel="昵称">
+                                @if (dbChannel != null)
+                                {
+                                    <EntityAvatar Kind="bot-channel" Id="dbChannel.Id" UserId="context.UserId" Name="@context.DisplayName" Version="adminsLoadedAt" Size="24" Class="mr-2" />
+                                }
+                                @context.DisplayName
+                            </MudTd>
                             <MudTd DataLabel="用户名">@(!string.IsNullOrWhiteSpace(context.Username) ? "@" + context.Username : "-")</MudTd>
                             <MudTd DataLabel="头衔">@(string.IsNullOrWhiteSpace(context.CustomTitle) ? "-" : context.CustomTitle)</MudTd>
                         </RowTemplate>
@@ -107,6 +127,7 @@
     private TelegramPanel.Core.Services.Telegram.BotTelegramService.BotChatInfo? chatInfo;
 
     private bool adminsLoading;
+    private DateTime adminsLoadedAt;
     private List<TelegramPanel.Core.Services.Telegram.BotTelegramService.BotChatAdminInfo> admins = new();
 
     protected override async Task OnInitializedAsync()
@@ -144,6 +165,8 @@
         try
         {
             admins = await BotTelegram.GetChatAdminsAsync(BotId, ChannelTelegramId, CancellationToken.None);
+            if (dbChannel != null)
+                adminsLoadedAt = Avatars.RememberBotAdmins(dbChannel.Id, BotId, admins);
         }
         catch (Exception ex)
         {

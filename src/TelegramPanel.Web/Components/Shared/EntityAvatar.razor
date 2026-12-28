@@ -1,0 +1,98 @@
+@using System.Globalization
+
+<span class="@CssClass"
+      style="@RootStyle"
+      title="@TitleText"
+      aria-hidden="true">
+    <span aria-hidden="true" style="@InitialStyle">@Initial</span>
+    @if (ShowImage)
+    {
+        <img @key="ImageUrl"
+             src="@ImageUrl"
+             alt=""
+             loading="lazy"
+             decoding="async"
+             draggable="false"
+             style="@ImageStyle"
+             onload="this.style.opacity=1;"
+             onerror="this.onerror=null;this.style.display='none';" />
+    }
+</span>
+
+@code {
+    private static readonly string[] Palette =
+    {
+        "#1565C0", "#00897B", "#5E35B1", "#D81B60", "#F4511E", "#43A047",
+        "#3949AB", "#8E24AA", "#00ACC1", "#6D4C41", "#546E7A", "#C62828"
+    };
+
+    [Parameter] public string? Kind { get; set; }
+    [Parameter] public int Id { get; set; }
+    [Parameter] public long? UserId { get; set; }
+    [Parameter] public string? Name { get; set; }
+    [Parameter] public int Size { get; set; } = 38;
+    [Parameter] public DateTime? Version { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private int Dimension => Size > 0 ? Size : 38;
+    private string Initial => FirstTextElement(Name);
+    private string TitleText => string.IsNullOrWhiteSpace(Title) ? (string.IsNullOrWhiteSpace(Name) ? "" : Name!.Trim()) : Title!;
+    private string CssClass => string.IsNullOrWhiteSpace(Class) ? "tp-entity-avatar" : $"tp-entity-avatar {Class}";
+
+    private string RootStyle =>
+        $"position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;" +
+        $"width:{Dimension}px;height:{Dimension}px;min-width:{Dimension}px;border-radius:50%;overflow:hidden;" +
+        $"background-color:{BackgroundColor};color:#fff;font-size:{Math.Max(10, (int)Math.Round(Dimension * 0.42))}px;" +
+        "font-weight:600;line-height:1;vertical-align:middle;user-select:none;";
+
+    private const string InitialStyle = "position:relative;z-index:0;line-height:1;white-space:nowrap;";
+
+    private const string ImageStyle =
+        "position:absolute;inset:0;z-index:1;display:block;width:100%;height:100%;object-fit:cover;opacity:0;";
+
+    private string BackgroundColor
+    {
+        get
+        {
+            var seed = string.IsNullOrWhiteSpace(Name) ? Initial : Name!.Trim();
+            unchecked
+            {
+                var hash = 23;
+                foreach (var ch in seed)
+                    hash = hash * 31 + ch;
+                return Palette[(hash & 0x7fffffff) % Palette.Length];
+            }
+        }
+    }
+
+    private bool ShowImage => Id > 0 && TryNormalizeKind(Kind, out _);
+
+    private string ImageUrl
+    {
+        get
+        {
+            if (!ShowImage || !TryNormalizeKind(Kind, out var kind))
+                return "";
+            var url = $"/api/panel/avatars/{kind}/{Id}";
+            var version = Version?.Ticks ?? 0;
+            return UserId.HasValue ? $"{url}?userId={UserId.Value}&v={version}" : $"{url}?v={version}";
+        }
+    }
+
+    private static string FirstTextElement(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "?";
+        var trimmed = value.Trim().TrimStart('@');
+        if (trimmed.Length == 0)
+            return "?";
+        return StringInfo.GetNextTextElement(trimmed).ToUpperInvariant();
+    }
+
+    private static bool TryNormalizeKind(string? kind, out string normalized)
+    {
+        normalized = (kind ?? "").Trim().ToLowerInvariant();
+        return normalized is "account" or "bot" or "channel" or "group" or "bot-channel";
+    }
+}

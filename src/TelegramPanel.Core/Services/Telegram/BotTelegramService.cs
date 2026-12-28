@@ -21,19 +21,22 @@ public class BotTelegramService
     private readonly BotUpdateHub _updateHub;
     private readonly IConfiguration _configuration;
     private readonly ILogger<BotTelegramService> _logger;
+    private readonly TelegramAvatarCache _avatars;
 
     public BotTelegramService(
         BotManagementService botManagement,
         TelegramBotApiClient api,
         BotUpdateHub updateHub,
         IConfiguration configuration,
-        ILogger<BotTelegramService> logger)
+        ILogger<BotTelegramService> logger,
+        TelegramAvatarCache avatars)
     {
         _botManagement = botManagement;
         _api = api;
         _updateHub = updateHub;
         _configuration = configuration;
         _logger = logger;
+        _avatars = avatars;
     }
 
     public sealed record BotChannelSyncResult(int AppliedUpdates, int RemovedStale);
@@ -76,10 +79,12 @@ public class BotTelegramService
 
             try
             {
+                var startedAt = DateTime.UtcNow;
                 var status = await GetBotMemberStatusAsync(bot.Token, ch.TelegramId, botUserId, cancellationToken);
                 if (string.Equals(status, "creator", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(status, "administrator", StringComparison.OrdinalIgnoreCase))
                 {
+                    _avatars.ChatSynced(TelegramAvatarCache.ChatKey(ch.TelegramId, group: false), startedAt);
                     continue;
                 }
 
@@ -512,6 +517,7 @@ public class BotTelegramService
             fileStream: encoded,
             fileName: fileName,
             cancellationToken: cancellationToken);
+        _avatars.Uploaded(TelegramAvatarCache.ChatKey(channelTelegramId, group: false), encoded, chat: true);
 
         return true;
     }
@@ -875,6 +881,36 @@ public sealed record BotAdminRights(
     }
 
     public sealed record PromoteAdminsResult(int SuccessCount, int TotalCount, IReadOnlyDictionary<long, string> Failures);
+
+    internal async Task<byte[]?> DownloadAvatarAsync(string token, long? chatId, long? userId, CancellationToken cancellationToken)
+    {
+        string? fileId;
+        if (chatId.HasValue)
+        {
+            var chat = await _api.CallAsync(token, "getChat", new Dictionary<string, string?>
+            {
+                ["chat_id"] = chatId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }, cancellationToken);
+            if (!chat.TryGetProperty("photo", out var photo))
+                return null;
+            fileId = photo.GetProperty("small_file_id").GetString();
+        }
+        else
+        {
+            var target = userId ?? await GetBotUserIdAsync(token, cancellationToken);
+            var result = await _api.CallAsync(token, "getUserProfilePhotos", new Dictionary<string, string?>
+            {
+                ["user_id"] = target.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["limit"] = "1"
+            }, cancellationToken);
+            var photos = result.GetProperty("photos");
+            if (photos.GetArrayLength() == 0 || photos[0].GetArrayLength() == 0)
+                return null;
+            fileId = photos[0][0].GetProperty("file_id").GetString();
+        }
+
+        return string.IsNullOrWhiteSpace(fileId) ? null : await _api.DownloadPhotoAsync(token, fileId, cancellationToken);
+    }
 
     private async Task<long> GetBotUserIdAsync(string token, CancellationToken cancellationToken)
     {

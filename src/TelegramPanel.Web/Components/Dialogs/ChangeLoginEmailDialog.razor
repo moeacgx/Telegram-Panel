@@ -22,7 +22,7 @@
             }
             else
             {
-                <MudText Typo="Typo.subtitle2">账号：@account.DisplayPhone</MudText>
+                <MudText Typo="Typo.subtitle2">账号：<AccountIdentity Account="account" /></MudText>
 
                 <MudStack direction="Row" Spacing="2" AlignItems="AlignItems.Center">
                     <MudChip T="string" Size="Size.Small" Color="@(hasLoginEmail ? Color.Success : Color.Default)">

@@ -15,7 +15,19 @@
     <template v-if="isLiveTask">
       <el-form-item label="监听账号">
         <el-select v-model="form.listenerAccountId" filterable class="full" :loading="loadingOptions" placeholder="请选择监听账号">
-          <el-option v-for="account in accounts" :key="account.id" :label="account.label" :value="account.id" />
+          <template #label="{ label, value }">
+            <span v-if="findAccountOption(value)" class="tg-identity compact select-identity">
+              <TelegramAvatar kind="account" :id="Number(value)" :name="findAccountOption(value)?.avatarName" :size="24" />
+              <span class="select-label-text">{{ label }}</span>
+            </span>
+            <span v-else class="select-label-text">{{ label }}</span>
+          </template>
+          <el-option v-for="account in accounts" :key="account.id" :label="account.label" :value="account.id">
+            <div class="tg-identity compact option-identity">
+              <TelegramAvatar kind="account" :id="account.id" :name="account.avatarName" :size="24" />
+              <span class="option-label-text">{{ account.label }}</span>
+            </div>
+          </el-option>
         </el-select>
       </el-form-item>
       <el-form-item label="监听群组">
@@ -30,7 +42,18 @@
           :disabled="form.listenerAccountId <= 0 || !!groupsError"
           placeholder="切换监听账号后加载可选群组"
         >
-          <el-option v-for="group in groups" :key="group.id" :label="group.label" :value="group.id" />
+          <template #label="{ label, value }">
+            <span class="tg-identity compact select-identity">
+              <TelegramAvatar kind="group" :id="groupAvatarIds.get(Number(value))" :name="String(label)" :size="24" />
+              <span class="select-label-text">{{ label }}</span>
+            </span>
+          </template>
+          <el-option v-for="group in groups" :key="group.id" :label="group.label" :value="group.id">
+            <span class="tg-identity compact option-identity">
+              <TelegramAvatar kind="group" :id="groupAvatarIds.get(group.id)" :name="group.label" :size="24" />
+              <span class="option-label-text">{{ group.label }}</span>
+            </span>
+          </el-option>
         </el-select>
         <div class="form-hint no-offset">监听账号切换后会重新加载群组列表，可多选需要监听的群组。</div>
       </el-form-item>
@@ -67,7 +90,19 @@
     </el-form-item>
     <el-form-item v-else label="指定发送账号">
       <el-select v-model="form.senderAccountIds" multiple filterable collapse-tags collapse-tags-tooltip class="full" :loading="loadingOptions" placeholder="请选择发送账号">
-        <el-option v-for="account in accounts" :key="account.id" :label="account.label" :value="account.id" />
+        <template #label="{ label, value }">
+          <span v-if="findAccountOption(value)" class="tg-identity compact select-identity">
+            <TelegramAvatar kind="account" :id="Number(value)" :name="findAccountOption(value)?.avatarName" :size="24" />
+            <span class="select-label-text">{{ label }}</span>
+          </span>
+          <span v-else class="select-label-text">{{ label }}</span>
+        </template>
+        <el-option v-for="account in accounts" :key="account.id" :label="account.label" :value="account.id">
+          <div class="tg-identity compact option-identity">
+            <TelegramAvatar kind="account" :id="account.id" :name="account.avatarName" :size="24" />
+            <span class="option-label-text">{{ account.label }}</span>
+          </div>
+        </el-option>
       </el-select>
     </el-form-item>
     <el-form-item label="账号选择方式">
@@ -194,6 +229,7 @@ import { api, extractApiErrorMessage } from '@/api/client'
 import { panelApi } from '@/api/panel'
 import type { OperationAccount } from '@/api/types'
 import type { TaskConfigDraft } from './TaskConfigForm.vue'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 
 type SenderSource = 'Category' | 'AccountIds'
 type SenderMode = 'Queue' | 'Random'
@@ -205,6 +241,7 @@ const telegramUsernamePattern = /^[A-Za-z][A-Za-z0-9_]{4,31}$/
 interface SelectOption {
   id: number
   label: string
+  avatarName?: string
 }
 
 interface CategoryOption extends SelectOption {
@@ -273,6 +310,7 @@ const assetError = ref('')
 const accounts = ref<SelectOption[]>([])
 const categories = ref<CategoryOption[]>([])
 const groups = ref<SelectOption[]>([])
+const groupAvatarIds = ref(new Map<number, number>())
 const textDictionaries = ref<DictionaryOption[]>([])
 const form = reactive<DirectMessagingForm>(defaultForm())
 const draft = reactive<TaskConfigDraft>(invalidDraft('配置加载中'))
@@ -387,6 +425,7 @@ async function loadOptions() {
 async function loadGroups(accountId: number) {
   const requestId = ++groupRequestSequence
   groupsError.value = ''
+  groupAvatarIds.value.clear()
   if (accountId <= 0) {
     groups.value = []
     loadingGroups.value = false
@@ -399,6 +438,20 @@ async function loadGroups(accountId: number) {
     const response = await api.get<unknown>(`/extensions/direct-messaging/accounts/${encodeURIComponent(String(accountId))}/groups`)
     if (requestId !== groupRequestSequence) return
     groups.value = normalizeSelectOptions(findArray(response.data, ['groups', 'items', 'data']), ['title', 'name', 'username'])
+    // 模块可能返回 Telegram 编号或本地编号。只补齐监听账号已关联的群组，保留模块的选项和值。
+    if (groups.value.length) {
+      void panelApi.accountGroups(accountId).then(memberships => {
+        if (requestId !== groupRequestSequence) return
+        const ids = new Map(memberships.map(group => [group.id, group.id]))
+        for (const { id, telegramId } of memberships) {
+          if (!telegramId) continue
+          // 两种编号恰好指向不同群组时，保留首字占位，避免展示其他群的头像。
+          if (ids.has(telegramId) && ids.get(telegramId) !== id) ids.delete(telegramId)
+          else ids.set(telegramId, id)
+        }
+        groupAvatarIds.value = ids
+      }).catch(() => { /* 头像映射不可用时仍可配置任务。 */ })
+    }
   } catch (error) {
     if (requestId !== groupRequestSequence) return
     groups.value = []
@@ -807,8 +860,13 @@ function normalizeAccountOptions(items: unknown[], supplements: OperationAccount
     const label = formatAccountOptionLabel(displayNumber, nickname, username, displayPhone)
       || legacyLabel
       || `#${id}`
-    return [{ id, label }]
+    return [{ id, label, avatarName: nickname || username || displayPhone || '' }]
   })
+}
+
+function findAccountOption(value: unknown) {
+  const id = Number(value)
+  return accounts.value.find((account) => account.id === id)
 }
 
 function formatAccountOptionLabel(
@@ -1151,6 +1209,23 @@ function requestErrorMessage(error: unknown, fallback: string): string {
 
 .no-offset {
   width: 100%;
+}
+
+.select-label-text,
+.option-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-identity {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.option-identity {
+  height: 34px;
 }
 
 .compact {
