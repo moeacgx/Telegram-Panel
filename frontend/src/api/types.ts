@@ -1023,6 +1023,16 @@ export interface ChatMembershipAccount {
   syncedAt: string
 }
 
+export type ChannelProfileOperation = 'username' | 'private' | 'title' | 'about' | 'avatar'
+
+export interface ChannelProfilePatch {
+  operation: ChannelProfileOperation
+  original?: string | null
+  value?: string
+  dictionaryId?: number
+  itemId?: number
+}
+
 export interface ChannelListItem {
   id: number
   telegramId: number

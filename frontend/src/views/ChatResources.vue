@@ -36,6 +36,14 @@
           <el-button :icon="Refresh" :disabled="loading || filters.accountId <= 0" @click="syncCurrent">同步当前</el-button>
           <el-button :icon="Refresh" :disabled="loading" @click="syncAll">同步全部</el-button>
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个' + kindName" :disabled="loading">
+            <template v-if="kind === 'channel'">
+              <li class="menu-group" role="presentation">频道资料与公开设置</li>
+              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'username'">批量设置用户名并公开</el-dropdown-item>
+              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'private'">批量转私密</el-dropdown-item>
+              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'title'">批量修改标题</el-dropdown-item>
+              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'about'">批量修改简介</el-dropdown-item>
+              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'avatar'">批量修改头像</el-dropdown-item>
+            </template>
             <li class="menu-group" role="presentation">成员与分类</li>
             <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatInvite(selectedIds)">批量邀请</el-dropdown-item>
             <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatAdmins(selectedIds)">批量设置管理员</el-dropdown-item>
@@ -119,6 +127,13 @@
       </div>
     </el-card>
 
+    <ChannelBatchProfileDialog
+      v-if="batchProfile"
+      :operation="batchProfile"
+      :channels="selectedRows"
+      @saved="load"
+      @closed="batchProfile = null"
+    />
     <ChatCreate
       v-if="metaReady && panel === 'create'"
       :kind="kind"
@@ -285,7 +300,9 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="edit.visible" :title="`编辑${kindName}`" width="620px" destroy-on-close>
+    <el-dialog v-model="edit.visible" :title="`编辑${kindName}`" width="620px" destroy-on-close
+      :close-on-click-modal="!edit.saving" :close-on-press-escape="!edit.saving" :show-close="!edit.saving">
+      <el-alert v-if="edit.limit" type="warning" :closable="false" :title="edit.limit" />
       <el-form label-width="96px">
         <el-form-item :label="`${kindName}名称`">
           <div v-if="edit.row" class="tg-identity edit-title">
@@ -324,7 +341,9 @@
       </el-form>
       <template #footer>
         <el-button :disabled="edit.saving" @click="edit.visible = false">取消</el-button>
-        <el-button type="primary" :loading="edit.saving" @click="saveEdit">保存</el-button>
+        <el-button type="primary" :loading="edit.saving" :disabled="editWait > 0" @click="saveEdit">
+          {{ editWait ? '请等待 ' + editWait + ' 秒' : edit.saving ? '等待 Telegram 响应' : '保存' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -552,8 +571,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Delete, Edit, Folder, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
+import { isAxiosError } from 'axios'
+import { extractApiErrorMessage } from '@/api/client'
+import { useChannelCooldown } from '@/utils/channelCooldown'
 import ChatCreate from './ChatCreate.vue'
 import ChatCategories from './ChatCategories.vue'
+import ChannelBatchProfileDialog from '@/components/ChannelBatchProfileDialog.vue'
+import type { ChannelProfileOperation } from '@/api/types'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
 import ListActionMenu from '@/components/ListActionMenu.vue'
 import ResponsiveList from '@/components/ResponsiveList.vue'
@@ -588,6 +612,7 @@ const invitePresets = ref<TextPreset[]>([])
 const adminPresets = ref<TextPreset[]>([])
 const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const selectedRows = ref<Row[]>([])
+const batchProfile = ref<ChannelProfileOperation | null>(null)
 let searchTimer: number | undefined
 const selectionMode = ref<'select' | 'invert' | 'clear'>('select')
 
@@ -640,7 +665,9 @@ const systemAccounts = reactive({
   visible: false,
   accounts: [] as ChatMembershipAccount[],
 })
+const { remaining: editWait, start: startEditWait, reset: resetEditWait } = useChannelCooldown()
 const edit = reactive({
+  limit: '',
   visible: false,
   saving: false,
   row: null as Row | null,
@@ -1097,6 +1124,10 @@ async function kickAdminFromDetail(admin: ChatAdmin) {
 }
 
 function openEdit(row: Row) {
+  if (row.id !== edit.row?.id || !editWait.value) {
+    resetEditWait()
+    edit.limit = ''
+  }
   edit.row = row
   edit.form.title = row.title
   edit.form.about = row.about || ''
@@ -1110,10 +1141,11 @@ function openEdit(row: Row) {
 }
 
 async function saveEdit() {
-  if (!edit.row) return
+  if (!edit.row || edit.saving || editWait.value) return
+  edit.limit = ''
   const form = new FormData()
   form.append('title', edit.form.title)
-  form.append('about', edit.form.about)
+  if (props.kind === 'group' || edit.form.about !== (edit.row.about || '')) form.append('about', edit.form.about)
   form.append('isPublic', String(edit.form.isPublic))
   form.append('username', edit.form.username)
   form.append('categoryId', String(edit.form.categoryId || 0))
@@ -1126,8 +1158,14 @@ async function saveEdit() {
     else await panelApi.updateGroup(edit.row.id, form)
     edit.visible = false
     ElMessage.success('已保存')
-    await loadMeta()
+    if (props.kind === 'group') await loadMeta()
+    else if (edit.form.categoryId !== (rowCategoryId(edit.row) || 0)) await loadCategories()
     await load()
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 429) {
+      edit.limit = extractApiErrorMessage(error.response.data) || 'Telegram 限流，请稍后再试'
+      startEditWait(Number(error.response.headers['retry-after']))
+    }
   } finally {
     edit.saving = false
   }

@@ -8,6 +8,8 @@ namespace TelegramPanel.Data.Repositories;
 public interface IChannelRepository : IRepository<Channel>
 {
     Task<Channel?> GetByTelegramIdAsync(long telegramId);
+    Task<long?> GetAccessHashAsync(long telegramId);
+    Task SaveProfileChangesAsync(Channel channel);
     Task<IEnumerable<Channel>> GetCreatedAsync();
     Task<IEnumerable<Channel>> GetByCreatorAccountAsync(int accountId);
     Task<IEnumerable<Channel>> GetForAccountAsync(int accountId, bool includeNonCreator);
