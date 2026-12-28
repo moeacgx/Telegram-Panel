@@ -65,6 +65,40 @@ public sealed class OpenApiTests
     }
 
     [Fact]
+    public async Task ContextPairsAuthorizedIdsWithCurrentNicknamesInTokenOrder()
+    {
+        await using var panel = new TestPanel();
+        var usernameOnly = TestPanel.NewAccount(8);
+        usernameOnly.Nickname = " ";
+        usernameOnly.Username = "demo_user";
+        var unnamed = TestPanel.NewAccount(9);
+        unnamed.Nickname = null;
+        unnamed.Remark = "private-remark";
+        panel.Db.Accounts.AddRange(usernameOnly, unnamed, TestPanel.NewAccount(10));
+        await panel.Db.SaveChangesAsync();
+        var secret = panel.Store.Create("账号摘要", new() { [8] = 1008, [7] = 1007, [9] = 1009 }, ["accounts:read"]);
+        var http = await panel.Call("GET", "/api/v1/context", secret);
+        Assert.Equal("账号7", http.Body.GetProperty("accounts")[1].GetProperty("nickname").GetString());
+
+        await panel.Db.Accounts.Where(a => a.Id == 7).ExecuteUpdateAsync(s => s.SetProperty(a => a.Nickname, "运营助手"));
+        var mcp = await panel.Call("POST", "/mcp", secret, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "telegram_context" }
+        });
+        var result = mcp.Body.GetProperty("result");
+        var context = result.GetProperty("structuredContent");
+        var accounts = context.GetProperty("accounts").EnumerateArray().ToArray();
+        Assert.Equal(new[] { 8, 7, 9 }, context.GetProperty("account_ids").EnumerateArray().Select(id => id.GetInt32()));
+        Assert.Equal(new[] { 8, 7, 9 }, accounts.Select(a => a.GetProperty("id").GetInt32()));
+        Assert.Equal(new[] { "@demo_user", "运营助手", "未命名账号" }, accounts.Select(a => a.GetProperty("nickname").GetString()));
+        Assert.All(accounts, a => Assert.Equal(2, a.EnumerateObject().Count()));
+        var text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+        Assert.Contains("运营助手", text);
+        Assert.DoesNotContain("账号10", text);
+        Assert.DoesNotContain("private-", text);
+    }
+
+    [Fact]
     public async Task BearerScopeAndAccountChecksApplyToHttpAndMcp()
     {
         await using var panel = new TestPanel();

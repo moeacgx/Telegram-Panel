@@ -9,14 +9,20 @@ using TelegramPanel.Web.Services;
 
 namespace TelegramPanel.Web.OpenApi;
 
+internal sealed record OpenAccountIdentity(int Id, long UserId, string? Nickname, string? Username)
+{
+    public string DisplayName => !string.IsNullOrWhiteSpace(Nickname) ? Nickname.Trim()
+        : !string.IsNullOrWhiteSpace(Username) ? "@" + Username.Trim().TrimStart('@') : "未命名账号";
+}
+
 internal sealed record OpenToken(string Id, string Name, string Prefix, byte[] Digest, Dictionary<int, long>? Bindings,
     string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null)
 {
     [JsonIgnore]
     public int[] AccountIds => Bindings?.Keys.ToArray() ?? [];
 
-    public bool Matches(IReadOnlyDictionary<int, long> current) => Bindings is { Count: > 0 }
-        && Bindings.All(pair => pair.Value > 0 && current.TryGetValue(pair.Key, out var id) && id == pair.Value);
+    public bool Matches(IReadOnlyDictionary<int, OpenAccountIdentity> current) => Bindings is { Count: > 0 }
+        && Bindings.All(pair => pair.Value > 0 && current.TryGetValue(pair.Key, out var account) && account.UserId == pair.Value);
 }
 internal sealed record OpenLog(DateTime TimeUtc, string TokenId, string Operation, int Status);
 internal sealed record OpenResponse(int Status, object Body);
@@ -109,15 +115,20 @@ internal sealed class OpenTokenStore
     }
 
     // 手机号重新注册后面板会复用主键。旧令牌缺少身份快照时同样要求重新授权。
-    public async Task<bool> ValidateAsync(OpenToken token, AppDbContext db, CancellationToken ct)
+    public async Task<Dictionary<int, OpenAccountIdentity>?> GetAuthorizedAccountsAsync(
+        OpenToken token, AppDbContext db, CancellationToken ct)
     {
         var ids = token.AccountIds;
         var current = await db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id))
-            .ToDictionaryAsync(a => a.Id, a => a.UserId, ct);
-        if (token.Matches(current)) return Active(token.Id) != null;
+            .Select(a => new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username))
+            .ToDictionaryAsync(a => a.Id, ct);
+        if (token.Matches(current)) return Active(token.Id) != null ? current : null;
         await RevokeAsync(token.Id, db);
-        return false;
+        return null;
     }
+
+    public async Task<bool> ValidateAsync(OpenToken token, AppDbContext db, CancellationToken ct) =>
+        await GetAuthorizedAccountsAsync(token, db, ct) != null;
 
     public async Task<bool> RevokeAsync(string id, AppDbContext db)
     {

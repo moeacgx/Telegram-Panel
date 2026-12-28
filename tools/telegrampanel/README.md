@@ -46,6 +46,7 @@ telegrampanel --help
 
 ```json
 {
+  "accounts": [{"id": 128, "nickname": "运营助手"}],
   "account_ids": [128],
   "scopes": ["accounts:read", "messages:send"],
   "tools": ["telegram_accounts", "telegram_send"],

@@ -30,12 +30,12 @@ internal static class OpenApiEndpoints
         {
             var active = store.ActiveTokens();
             var accounts = await db.Accounts.AsNoTracking().Where(a => a.UserId > 0).OrderBy(a => a.DisplayNumber)
-                .Select(a => new { a.Id, a.UserId, a.DisplayNumber, name = a.Nickname ?? a.Username ?? "未命名账号" })
+                .Select(a => new { a.DisplayNumber, Identity = new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username) })
                 .ToListAsync(ct);
-            var current = accounts.ToDictionary(a => a.Id, a => a.UserId);
+            var current = accounts.ToDictionary(a => a.Identity.Id, a => a.Identity);
             foreach (var token in active.Where(t => !t.Matches(current)))
                 await store.RevokeAsync(token.Id, db);
-            return Results.Ok(store.Overview(accounts.Select(a => new { a.Id, a.DisplayNumber, a.name })));
+            return Results.Ok(store.Overview(accounts.Select(a => new { a.Identity.Id, a.DisplayNumber, name = a.Identity.DisplayName })));
         });
         group.MapPost("", async (TokenRequest input, OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
         {
@@ -61,8 +61,11 @@ internal static class OpenApiEndpoints
     public static void MapTelegramOpenApi(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1").AllowAnonymous();
-        api.MapGet("/openapi.json", (HttpContext http, OpenTokenStore store) => WithToken(http, store, token =>
-            Task.FromResult(Results.Json(OpenSpecification.Build(token)))));
+        api.MapGet("/openapi.json", (HttpContext http, OpenTokenStore store) => WithToken(http, store, async token =>
+        {
+            await ValidateIdentityAsync(http, token);
+            return Results.Json(OpenSpecification.Build(token));
+        }));
         foreach (var op in OpenCatalog.All)
         {
             api.MapMethods(op.Path, [op.Method], (HttpContext http, OpenTokenStore store) => WithToken(http, store, async token =>
@@ -72,8 +75,10 @@ internal static class OpenApiEndpoints
                     throw OpenCall.Invalid("写操作请将参数放在 JSON 请求体中");
                 if (!op.Write)
                     route = route.Concat(http.Request.Query.SelectMany(p => p.Value.Select(v => KeyValuePair.Create(p.Key, v))));
-                var body = op.Write ? await ReadBodyAsync(http, token) : default;
-                var response = await InvokeAsync(http, token, op, body, route);
+                var (body, accounts) = op.Write
+                    ? await ReadBodyAsync(http, token)
+                    : (default(JsonElement), await ValidateIdentityAsync(http, token));
+                var response = await InvokeAsync(http, token, accounts, op, body, route);
                 return Results.Json(response.Body, statusCode: response.Status);
             }));
         }
@@ -94,7 +99,6 @@ internal static class OpenApiEndpoints
         }
         try
         {
-            if (HttpMethods.IsGet(http.Request.Method)) await ValidateIdentityAsync(http, token);
             return await handle(token);
         }
         catch (OpenApiException e)
@@ -107,16 +111,19 @@ internal static class OpenApiEndpoints
         }
     }
 
-    private static async Task ValidateIdentityAsync(HttpContext http, OpenToken token)
+    // 授权摘要复用本次身份快照，避免换绑时读到另一个账号的昵称。
+    private static async Task<IReadOnlyDictionary<int, OpenAccountIdentity>> ValidateIdentityAsync(HttpContext http, OpenToken token)
     {
         var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
         var db = http.RequestServices.GetRequiredService<AppDbContext>();
-        if (await store.ValidateAsync(token, db, http.RequestAborted)) return;
+        var accounts = await store.GetAuthorizedAccountsAsync(token, db, http.RequestAborted);
+        if (accounts != null) return accounts;
         http.Response.Headers.WWWAuthenticate = "Bearer";
         throw new OpenApiException(401, "unauthorized", "授权账号已变化或令牌已撤销，请重新授权");
     }
 
-    internal static async Task<JsonElement> ReadBodyAsync(HttpContext http, OpenToken token)
+    internal static async Task<(JsonElement Body, IReadOnlyDictionary<int, OpenAccountIdentity> Accounts)> ReadBodyAsync(
+        HttpContext http, OpenToken token)
     {
         if (!http.Request.HasJsonContentType())
             throw new OpenApiException(415, "unsupported_media_type", "请使用 application/json");
@@ -127,11 +134,11 @@ internal static class OpenApiEndpoints
             feature.MaxRequestBodySize = Math.Min(feature.MaxRequestBodySize ?? limit, limit);
         var body = await http.Request.ReadFromJsonAsync<JsonElement>(http.RequestAborted);
         // POST 在读完请求体后再核对授权，避免等待客户端上传期间已撤销的令牌继续执行。
-        await ValidateIdentityAsync(http, token);
-        return body;
+        return (body, await ValidateIdentityAsync(http, token));
     }
 
-    internal static async Task<OpenResponse> InvokeAsync(HttpContext http, OpenToken token, OpenOperation op,
+    internal static async Task<OpenResponse> InvokeAsync(HttpContext http, OpenToken token,
+        IReadOnlyDictionary<int, OpenAccountIdentity> accounts, OpenOperation op,
         JsonElement body, IEnumerable<KeyValuePair<string, string?>>? parameters = null)
     {
         var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
@@ -141,7 +148,7 @@ internal static class OpenApiEndpoints
             if (!op.Allowed(token))
                 throw new OpenApiException(403, "insufficient_scope", $"缺少权限 {op.Scope}");
             var args = OpenCall.Parse(op, body, parameters);
-            var call = new OpenCall(http.RequestServices, token, args, http.RequestAborted);
+            var call = new OpenCall(http.RequestServices, token, accounts, args, http.RequestAborted);
             if (args.ContainsKey("account") && !token.AccountIds.Contains(call.AccountId))
                 throw new OpenApiException(403, "account_denied", "账号未授权");
             response = op.Write
