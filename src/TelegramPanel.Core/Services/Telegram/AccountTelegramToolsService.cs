@@ -569,6 +569,7 @@ public partial class AccountTelegramToolsService
             };
 
             await client.Account_UpdatePasswordSettings(oldCheck, settings);
+            await SaveTwoFactorResetAsync(accountId, untilUtc: null, ready: false);
             return (true, null);
         }
         catch (Exception ex)
@@ -591,23 +592,27 @@ public partial class AccountTelegramToolsService
             var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Telegram 已处理的结果需要落库，即使此时浏览器已关闭。
             var result = await client.Account_ResetPassword();
-            cancellationToken.ThrowIfCancellationRequested();
 
             switch (result)
             {
                 case TL.Account_ResetPasswordOk:
+                    await SaveTwoFactorResetAsync(accountId, untilUtc: null, ready: true);
                     return (true, "二级密码已重置成功（现在可以直接重新设置二级密码）", null);
 
                 case TL.Account_ResetPasswordRequestedWait wait:
                     {
                         var untilUtc = ToUtcDateTimeOffset(wait.until_date);
+                        await SaveTwoFactorResetAsync(accountId, untilUtc, ready: false);
                         return (true, $"已提交重置申请，请等待至 {untilUtc:yyyy-MM-dd HH:mm:ss} UTC 后再完成重置/重新设置二级密码", untilUtc);
                     }
 
                 case TL.Account_ResetPasswordFailedWait failed:
                     {
                         var retryUtc = ToUtcDateTimeOffset(failed.retry_date);
+                        // 已取消申请的冷却时间只用于提示再次申请，不能当作已受理的截止时间。
+                        await SaveTwoFactorResetAsync(accountId, untilUtc: null, ready: false);
                         return (false, $"近期有被取消的重置申请，需等待至 {retryUtc:yyyy-MM-dd HH:mm:ss} UTC 后才能再次申请", retryUtc);
                     }
 
@@ -621,6 +626,18 @@ public partial class AccountTelegramToolsService
             var msg = string.IsNullOrWhiteSpace(details) ? summary : $"{summary}：{details}";
             return (false, msg, null);
         }
+    }
+
+    private async Task SaveTwoFactorResetAsync(int accountId, DateTimeOffset? untilUtc, bool ready)
+    {
+        var account = await _accountManagement.GetAccountAsync(accountId)
+            ?? throw new InvalidOperationException($"账号不存在：{accountId}");
+        if (account.TwoFactorResetUntilUtc == untilUtc && account.TwoFactorResetReady == ready)
+            return;
+
+        account.TwoFactorResetUntilUtc = untilUtc;
+        account.TwoFactorResetReady = ready;
+        await _accountManagement.UpdateAccountAsync(account);
     }
 
     private static DateTimeOffset ToUtcDateTimeOffset(DateTime value)

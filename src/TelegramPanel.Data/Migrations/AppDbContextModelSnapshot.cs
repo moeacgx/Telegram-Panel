@@ -106,6 +106,12 @@ namespace TelegramPanel.Data.Migrations
                     b.Property<string>("TwoFactorPassword")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("TwoFactorResetReady")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("TwoFactorResetUntilUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("UseGlobalProxy")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")

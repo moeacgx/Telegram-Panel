@@ -246,6 +246,8 @@ export interface AccountListItem {
   telegramStatusDetails?: string | null
   telegramStatusOk?: boolean | null
   telegramStatusCheckedAtUtc?: string | null
+  twoFactorResetUntilUtc?: string | null
+  twoFactorResetReady?: boolean
   useGlobalProxy: boolean
   proxy?: AccountProxySummary | null
 }
@@ -1036,6 +1038,7 @@ export interface ChannelProfilePatch {
 export interface ChannelListItem {
   id: number
   telegramId: number
+  botApiChatId: number | null
   title: string
   username?: string | null
   memberCount: number
@@ -1054,6 +1057,7 @@ export interface ChannelListItem {
 export interface GroupListItem {
   id: number
   telegramId: number
+  botApiChatId: number | null
   title: string
   username?: string | null
   memberCount: number

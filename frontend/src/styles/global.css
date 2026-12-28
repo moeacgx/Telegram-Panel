@@ -345,8 +345,8 @@ body,
   padding: 16px;
 }
 
-.page-title:has(+ .resource-list),
-.resource-list > .page-card {
+.page-title:has(+ .accounts-page),
+.accounts-page > .page-card {
   width: 100%;
 }
 

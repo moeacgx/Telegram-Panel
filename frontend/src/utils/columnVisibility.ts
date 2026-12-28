@@ -17,7 +17,11 @@ function readStoredKeys(storageKey: string): string[] | null {
   }
 }
 
-export function usePersistentColumnVisibility(storageKey: string, columns: ColumnVisibilityOption[]) {
+export function usePersistentColumnVisibility(
+  storageKey: string,
+  columns: ColumnVisibilityOption[],
+  previous?: { storageKey: string; addedKeys: string[] },
+) {
   const allKeys = columns.map((x) => x.key)
   const defaultKeys = columns.filter((x) => x.defaultVisible !== false).map((x) => x.key)
 
@@ -26,7 +30,12 @@ export function usePersistentColumnVisibility(storageKey: string, columns: Colum
     return normalized.length > 0 ? Array.from(new Set(normalized)) : [...defaultKeys]
   }
 
-  const visibleColumnKeys = ref<string[]>(normalize(readStoredKeys(storageKey)))
+  let storedKeys = readStoredKeys(storageKey)
+  if (!storedKeys && previous) {
+    const oldKeys = readStoredKeys(previous.storageKey)
+    if (oldKeys?.length) storedKeys = [...oldKeys, ...previous.addedKeys]
+  }
+  const visibleColumnKeys = ref<string[]>(normalize(storedKeys))
 
   watch(
     visibleColumnKeys,

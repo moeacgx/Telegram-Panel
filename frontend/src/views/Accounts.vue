@@ -14,7 +14,7 @@
             clearable
             class="search"
             :prefix-icon="Search"
-            @keyup.enter="load"
+            @keyup.enter="load()"
           />
           <el-button type="primary" :icon="Refresh" :loading="loading" @click="reload">刷新列表</el-button>
         </div>
@@ -82,6 +82,14 @@
               <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
               <span v-else-if="column === 'remark'">{{ row.remark || '-' }}</span>
               <span v-else-if="!row.nickname">-</span>
+              <TwoFactorResetBadge
+                v-if="row.twoFactorResetUntilUtc || row.twoFactorResetReady"
+                :until-utc="row.twoFactorResetUntilUtc"
+                :ready="row.twoFactorResetReady"
+                :disabled="twoFactor.running || isStatusRefreshing(row.id)"
+                @complete="requestTwoFactorReset(row)"
+                @setup="openTwoFactor([row.id], row.displayPhone || '账号 #' + row.displayNumber)"
+              />
             </div>
           </div>
           <span v-else-if="column === 'displayNumber'">#{{ row.displayNumber }}</span>
@@ -156,7 +164,7 @@
           :total="total"
           :page-sizes="[20, 50, 100, 200]"
           layout="total, sizes, prev, pager, next"
-          @change="load"
+          @change="load()"
         />
       </div>
     </el-card>
@@ -360,10 +368,19 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="twoFactor.visible" :title="twoFactor.accountIds.length > 1 ? '批量修改二级密码' : '修改二级密码'" width="560px">
+    <el-dialog v-model="twoFactor.visible" :title="twoFactorTitle" width="560px">
       <el-form label-position="top">
         <el-alert
-          title="忘记原二级密码时，可发起重置申请，通常需要等待 7 天。等待结束后再回来设置新的二级密码。"
+          v-if="twoFactor.setupPhone"
+          :title="twoFactor.setupPhone + ' 已完成重置，可直接设置新二级密码。'"
+          type="success"
+          :closable="false"
+          show-icon
+          class="mb-3"
+        />
+        <el-alert
+          v-else
+          title="忘记原二级密码时可申请重置。等待期结束后，点击账号列表里的「完成重置」，成功后即可设置新密码。"
           type="info"
           :closable="false"
           show-icon
@@ -380,7 +397,7 @@
           show-icon
           class="mb-3"
         />
-        <el-form-item :label="twoFactor.accountIds.length > 1 ? '原二级密码（统一/兜底）' : '原二级密码'">
+        <el-form-item v-if="!twoFactor.setupPhone" :label="twoFactor.accountIds.length > 1 ? '原二级密码（统一/兜底）' : '原二级密码'">
           <el-input v-model="twoFactor.form.currentPassword" type="password" show-password placeholder="账号未开启两步验证时可留空" />
         </el-form-item>
         <el-form-item label="新二级密码">
@@ -399,8 +416,8 @@
       </el-form>
       <template #footer>
         <el-button @click="twoFactor.visible = false">关闭</el-button>
-        <el-button type="warning" plain :loading="twoFactor.running" @click="requestTwoFactorReset">忘记密码（申请重置）</el-button>
-        <el-button type="primary" :loading="twoFactor.running" @click="submitTwoFactor">开始修改</el-button>
+        <el-button v-if="!twoFactor.setupPhone" type="warning" plain :loading="twoFactor.running" @click="requestTwoFactorReset()">忘记密码（申请重置）</el-button>
+        <el-button type="primary" :loading="twoFactor.running" @click="submitTwoFactor">{{ twoFactor.setupPhone ? '设置新密码' : '开始修改' }}</el-button>
       </template>
     </el-dialog>
 
@@ -719,6 +736,7 @@ import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
 import ListActionMenu from '@/components/ListActionMenu.vue'
 import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import TwoFactorResetBadge from '@/components/TwoFactorResetBadge.vue'
 import { refreshAvatar } from '@/api/avatars'
 import { confirmChatMembershipRisk } from '@/utils/riskWarning'
 import type {
@@ -912,6 +930,7 @@ watch(() => proxyDialog.strategy, () => {
 const twoFactor = reactive({
   visible: false,
   running: false,
+  setupPhone: '',
   accountIds: [] as number[],
   form: {
     currentPassword: '',
@@ -921,6 +940,11 @@ const twoFactor = reactive({
     useStoredPasswords: true,
     saveNewPasswordToDb: true,
   },
+})
+
+const twoFactorTitle = computed(() => {
+  if (twoFactor.setupPhone) return '设置新二级密码'
+  return twoFactor.accountIds.length > 1 ? '批量修改二级密码' : '修改二级密码'
 })
 
 const emailDialog = reactive({
@@ -990,7 +1014,10 @@ function onBatchRecoveryEmailCompleted() {
   load()
 }
 
-async function load() {
+let listRequest = 0
+
+async function load(keepSelection = false) {
+  const request = ++listRequest
   loading.value = true
   try {
     const data = await panelApi.accounts({
@@ -1000,14 +1027,16 @@ async function load() {
       search: filters.search,
       onlyWaste: filters.onlyWaste,
     })
-    // 列表重新加载时保留后台检测标记，并合并更新较晚的逐行状态响应。
+    // 避免重置操作前发出的旧请求覆盖刚更新的徽标。
+    if (request !== listRequest) return
     rows.value = data.items.map(mergeLatestStatus)
     total.value = data.total
+    if (keepSelection) return
     selectedRows.value = []
     tableRef.value?.clearSelection()
     selectionMode.value = 'select'
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
@@ -1678,7 +1707,9 @@ async function checkAccountProxyEgress(row: Row) {
   }
 }
 
-async function openTwoFactor(accountIds: number[]) {
+async function openTwoFactor(accountIds: number[], setupPhone = '') {
+  if (twoFactor.running || !ensureAccountsIdle(accountIds, '修改二级密码')) return
+  twoFactor.setupPhone = setupPhone
   twoFactor.accountIds = accountIds
   twoFactor.form.currentPassword = ''
   twoFactor.form.newPassword = ''
@@ -1688,10 +1719,13 @@ async function openTwoFactor(accountIds: number[]) {
   twoFactor.form.saveNewPasswordToDb = true
   twoFactor.visible = true
 
-  if (accountIds.length === 1) {
+  if (accountIds.length === 1 && !twoFactor.setupPhone) {
     try {
       const account = await panelApi.account(accountIds[0])
-      twoFactor.form.currentPassword = account.twoFactorPassword || ''
+      const sameAccount = twoFactor.accountIds.length === 1 && twoFactor.accountIds[0] === account.id
+      if (sameAccount && !twoFactor.setupPhone && !twoFactor.form.currentPassword) {
+        twoFactor.form.currentPassword = account.twoFactorPassword || ''
+      }
     } catch {
       // 失败时保持空密码，后续提交仍按用户输入处理。
     }
@@ -1724,21 +1758,29 @@ async function submitTwoFactor() {
     })
     twoFactor.visible = false
     showBatchResult('二级密码修改完成', result)
+    if (result.success > 0) await load(true)
   } finally {
     twoFactor.running = false
   }
 }
 
-async function requestTwoFactorReset() {
+async function requestTwoFactorReset(row?: Row) {
+  const ids = row ? [row.id] : twoFactor.accountIds
+  if (twoFactor.running || !ensureAccountsIdle(ids, '重置二级密码')) return
   await ElMessageBox.confirm(
-    `将对 ${twoFactor.accountIds.length} 个账号向 Telegram 发起重置二级密码申请，通常需要等待 7 天。是否继续？`,
-    '确认申请重置',
-    { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
+    row
+      ? `${row.displayPhone} 的等待期已结束。确认向 Telegram 请求完成重置？`
+      : `将对 ${ids.length} 个账号向 Telegram 发起重置二级密码申请，通常需要等待 7 天。是否继续？`,
+    row ? '完成二级密码重置' : '确认申请重置',
+    { type: 'warning', confirmButtonText: row ? '完成重置' : '继续', cancelButtonText: '取消' },
   )
   twoFactor.running = true
   try {
-    const result = await panelApi.requestTwoFactorPasswordReset(twoFactor.accountIds)
-    showBatchResult('二级密码重置申请结果', result)
+    const result = await panelApi.requestTwoFactorPasswordReset(ids)
+    if (result.success > 0) twoFactor.visible = false
+    showBatchResult(row ? '二级密码重置结果' : '二级密码重置申请结果', result)
+    // 即使全部失败，Telegram 也可能已通知申请被取消。
+    await load(true)
   } finally {
     twoFactor.running = false
   }

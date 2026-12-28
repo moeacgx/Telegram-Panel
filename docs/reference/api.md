@@ -259,6 +259,8 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 - `GET /api/panel/auth/me`：当前后台登录状态
 - `POST /api/panel/settings/username`：修改后台用户名
 - `GET /api/panel/accounts`：账号列表
+- `POST /api/panel/accounts/two-factor/password/reset`：申请重置或到期后手动完成重置，请求体为 `{ "accountIds": [12] }`。批量结果按账号区分等待重置、可设置新密码和申请失败。
+- `POST /api/panel/accounts/two-factor/password`：设置或修改二级密码。成功后清除对应账号的重置提醒，与 `saveNewPasswordToDb` 的取值无关。
 - `GET /api/panel/accounts/{id}`：账号详情
 - `POST /api/panel/accounts/import/zip`：导入 Telethon 或 TData 压缩包
 - `POST /api/panel/accounts/import/session-files`：导入 Session 文件
@@ -279,6 +281,11 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 - `GET /api/panel/accounts/{id}/devices`：读取账号在线设备；返回的 `hash` 始终是十进制字符串，避免 JavaScript 处理 Telegram 64 位授权哈希时丢失精度。
 - `POST /api/panel/accounts/{id}/devices/{hash}/kick`：踢出指定非当前设备；`hash` 使用上述字符串原样放入 URL。
 - `POST /api/panel/accounts/{id}/devices/kick-all`：踢出所有其他设备并保留当前授权。
+
+### 二级密码重置状态
+
+当前开发版的 `GET /api/panel/accounts` 在每条账号记录中返回 `twoFactorResetUntilUtc`（可空的 ISO 8601 UTC 时间）和 `twoFactorResetReady`（布尔值）。
+截止时间存在时，客户端按本地时间显示倒计时或提示手动完成重置。仅当 `twoFactorResetReady=true` 时显示可设置新密码。重新申请的冷却时间仅出现在失败消息中。升级前的账号默认截止时间为空、可设置标记为假。
 
 ### 图片上传格式限制
 
@@ -567,6 +574,10 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 - `GET /api/panel/bots`：Bot 列表
 - `GET /api/panel/bot-channels`：Bot 频道列表
 - `POST /api/panel/bot-channels/batch/status`：使用指定的 `botId` 检测 `ids` 对应的本地频道记录
+
+当前开发版的频道与群组列表项、详情中的 `channel` 和 `group` 对象返回 `botApiChatId`（可空整数）。
+它是 Telegram Bot API 的 `chat_id`。频道和超级群按 `-1000000000000 - telegramId` 换算，普通群取原始 ID 的负值，原始 ID 为 0 时返回空值。
+面板路由使用本地 `id`，原始 Telegram 编号通过 `telegramId` 读取。
 
 当前开发版的 Bot 频道列表和详情中的频道记录返回 `directLink` 和 `publicLinkLost`。
 前者是公开直链或已有成员可用的数字直链，无法生成时为空。后者表示已观察到公开用户名消失。

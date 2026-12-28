@@ -1323,10 +1323,8 @@ public static class PanelAdminApiEndpoints
             try
             {
                 var (ok, message, waitUntilUtc) = await accountTools.RequestTwoFactorPasswordResetAsync(id, cancellationToken);
-                var detail = waitUntilUtc.HasValue
-                    ? $"{message}；预计可重置时间：{waitUntilUtc.Value:yyyy-MM-dd HH:mm:ss} UTC"
-                    : message;
-                results.Add(new AccountOperationItemDto(id, account?.DisplayPhone, ok, ok ? "已申请重置" : "申请失败", detail));
+                var summary = !ok ? "申请失败" : waitUntilUtc.HasValue ? "等待重置" : "可设置新密码";
+                results.Add(new AccountOperationItemDto(id, account?.DisplayPhone, ok, summary, message));
             }
             catch (Exception ex)
             {
@@ -6526,7 +6524,9 @@ public static class PanelAdminApiEndpoints
                     account.Proxy.ResinPlatform,
                     account.Proxy.IsEnabled,
                     account.Proxy.TestStatus,
-                    account.Proxy.EgressIp));
+                    account.Proxy.EgressIp),
+            account.TwoFactorResetUntilUtc,
+            account.TwoFactorResetReady);
 
     private static RiskAccountDto ToRiskAccountDto(Account account)
     {
@@ -6867,10 +6867,18 @@ public static class PanelAdminApiEndpoints
     private static SimpleCategoryDto ToDto(BotChannelCategory category) =>
         new(category.Id, category.Name, category.Description, category.Channels?.Count ?? 0, category.CreatedAt);
 
+    private static long? ToBotApiChatId(long telegramId, bool basicGroup)
+    {
+        if (telegramId == 0) return null;
+        if (telegramId < 0) return telegramId;
+        return basicGroup ? -telegramId : -1_000_000_000_000L - telegramId;
+    }
+
     private static ChannelListItemDto ToDto(Channel channel) =>
         new(
             channel.Id,
             channel.TelegramId,
+            ToBotApiChatId(channel.TelegramId, basicGroup: false),
             channel.Title,
             channel.Username,
             channel.MemberCount,
@@ -6895,6 +6903,8 @@ public static class PanelAdminApiEndpoints
         new(
             group.Id,
             group.TelegramId,
+            // 普通群同步时未设置访问哈希，存量记录中可能是空值或 0。
+            ToBotApiChatId(group.TelegramId, basicGroup: group.AccessHash is null or 0),
             group.Title,
             group.Username,
             group.MemberCount,
@@ -8526,7 +8536,9 @@ public sealed record AccountListItemDto(
     bool? TelegramStatusOk,
     DateTime? TelegramStatusCheckedAtUtc,
     bool UseGlobalProxy,
-    AccountProxySummaryDto? Proxy);
+    AccountProxySummaryDto? Proxy,
+    DateTimeOffset? TwoFactorResetUntilUtc,
+    bool TwoFactorResetReady);
 
 public sealed record AccountProxySummaryDto(
     int Id,
@@ -9108,6 +9120,7 @@ public sealed record ChatMembershipAccountDto(
 public sealed record ChannelListItemDto(
     int Id,
     long TelegramId,
+    long? BotApiChatId,
     string Title,
     string? Username,
     int MemberCount,
@@ -9125,6 +9138,7 @@ public sealed record ChannelListItemDto(
 public sealed record GroupListItemDto(
     int Id,
     long TelegramId,
+    long? BotApiChatId,
     string Title,
     string? Username,
     int MemberCount,

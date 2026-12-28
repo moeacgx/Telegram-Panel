@@ -78,6 +78,7 @@
               <div v-if="row.about" class="cell-sub" :title="row.about">{{ truncate(row.about, 56) }}</div>
             </div>
           </div>
+          <span v-else-if="column === 'botApiChatId'">{{ row.botApiChatId ?? '-' }}</span>
           <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
           <el-tag v-else-if="column === 'type'" :type="row.username ? 'success' : 'warning'" size="small">{{ row.username ? '公开' : '私密' }}</el-tag>
           <el-tag v-else-if="column === 'category'" :type="rowCategoryId(row) ? 'primary' : 'info'" size="small">{{ rowCategoryName(row) || '未分类' }}</el-tag>
@@ -626,6 +627,7 @@ const filters = reactive({
 
 const chatResourceColumns: ListColumn[] = [
   { key: 'title', label: `${kindName.value}名称`, width: 240, priority: 0 },
+  { key: 'botApiChatId', label: `${kindName.value} ID`, width: 156, priority: 2 },
   { key: 'username', label: '用户名', width: 146, priority: 2 },
   { key: 'type', label: '类型', width: 80, priority: 5 },
   { key: 'category', label: '分类', width: 110, priority: 3 },
@@ -635,9 +637,11 @@ const chatResourceColumns: ListColumn[] = [
   { key: 'syncedAt', label: '最后同步', width: 160, priority: 7 },
 ]
 
+const columnStorageKey = `telegram-panel.${props.kind}.columns`
 const { visibleColumnKeys, isColumnVisible, resetColumns, showAllColumns } = usePersistentColumnVisibility(
-  `telegram-panel.${props.kind}.columns`,
+  `${columnStorageKey}.v2`,
   chatResourceColumns,
+  { storageKey: columnStorageKey, addedKeys: ['botApiChatId'] },
 )
 const listColumns = computed(() => chatResourceColumns.filter(column => {
   if (column.key === 'currentRole' && filters.accountId <= 0) return false
@@ -1736,7 +1740,8 @@ onMounted(async () => {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 16px;
+  width: min(100%, 1536px);
+  margin: 0 auto 16px;
 }
 
 .resource-heading .page-title {
