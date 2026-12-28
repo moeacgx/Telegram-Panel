@@ -72,7 +72,10 @@ const steps = computed(() => guideSteps(props.guide, client.value).map(step =>
 ))
 
 function selectAddress(event: FocusEvent) {
-  (event.target as HTMLInputElement).select()
+  // 输入框右侧的复制按钮也能触发组件的聚焦事件。
+  if (event.target instanceof HTMLInputElement) {
+    event.target.select()
+  }
 }
 </script>
 
