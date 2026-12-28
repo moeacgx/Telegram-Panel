@@ -528,6 +528,16 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 - `POST /api/panel/groups/{id}/admins/{userId}/kick`：从群组详情移除非创建者管理员并踢出成员
 - `GET /api/panel/bots`：Bot 列表
 - `GET /api/panel/bot-channels`：Bot 频道列表
+- `POST /api/panel/bot-channels/batch/status`：使用指定的 `botId` 检测 `ids` 对应的本地频道记录
+
+当前开发版的 Bot 频道列表和详情中的频道记录返回 `directLink` 和 `publicLinkLost`。
+前者是公开直链或已有成员可用的数字直链，无法生成时为空。后者表示已观察到公开用户名消失。
+`status=2` 筛选需复核的记录（`channelStatusOk=false`），包括公开链接丢失和旧版检测失败。
+状态为 `true` 表示最近一次有效检测正常，`null` 表示未检测。
+
+检测接口要求机器人已启用且绑定相应频道。`successCount` 统计正常项，`failedCount` 和 `failures`
+包括公开链接丢失及本次查询无法确认的项目。查询失败时保留原状态、检测时间和直链，
+可根据 `failures[].error` 排查限流、网络或权限问题后重试。详见[检测规则与回退](../developer/documentation.md#bot-channel-check)。
 
 批量邀请、管理员变更、退出和解散等端点可在对应 Vue API 调用或 Endpoint 文件中查看。
 

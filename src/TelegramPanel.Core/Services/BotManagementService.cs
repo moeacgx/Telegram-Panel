@@ -320,7 +320,17 @@ public class BotManagementService
         else
         {
             existing.Title = channel.Title;
-            existing.Username = channel.Username;
+            // 成员更新可能只带简略资料。保留上次公开名，直到 getChat 确认它已经消失。
+            if (BotChannel.PublicUsername(channel.Username) is { } username)
+            {
+                existing.Username = username;
+                if (existing.PublicLinkLost)
+                {
+                    existing.ChannelStatusOk = true;
+                    existing.ChannelStatusError = null;
+                    existing.ChannelStatusCheckedAtUtc = now;
+                }
+            }
             existing.IsBroadcast = channel.IsBroadcast;
             existing.MemberCount = channel.MemberCount;
             existing.About = channel.About;
@@ -402,21 +412,21 @@ public class BotManagementService
         return removed;
     }
 
-    public async Task UpdateChannelStatusAsync(int botId, long telegramId, bool ok, string? error, DateTime checkedAtUtc)
+    internal async Task<string?> RecordChannelCheckAsync(int botId, long telegramId, string? username)
     {
         var ch = await _botChannelRepository.GetByTelegramIdAsync(botId, telegramId);
         if (ch == null)
-            return;
+            return "当前机器人与频道的绑定已移除";
 
-        ch.ChannelStatusOk = ok;
-        ch.ChannelStatusCheckedAtUtc = checkedAtUtc;
-        ch.ChannelStatusError = ok
-            ? null
-            : string.IsNullOrWhiteSpace(error)
-                ? "检测失败"
-                : error.Trim()[..Math.Min(error.Trim().Length, 500)];
+        // 原本就没有公开名的频道可正常使用数字链接。重复检测时保留已观察到的变化。
+        var lostPublicLink = username == null && (BotChannel.PublicUsername(ch.Username) != null || ch.PublicLinkLost);
+        ch.Username = username;
+        ch.ChannelStatusOk = !lostPublicLink;
+        ch.ChannelStatusCheckedAtUtc = DateTime.UtcNow;
+        ch.ChannelStatusError = lostPublicLink ? BotChannel.PublicLinkLostCode : null;
 
         await _botChannelRepository.UpdateAsync(ch);
+        return ch.StatusDescription;
     }
 
     public async Task SetChannelCategoryAsync(int botChannelId, int? categoryId)

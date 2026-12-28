@@ -27,7 +27,7 @@
           <el-select v-model="filters.status" class="filter" placeholder="频道状态" @change="reloadFirst">
             <el-option label="全部状态" :value="0" />
             <el-option label="正常" :value="1" />
-            <el-option label="异常" :value="2" />
+            <el-option label="待复核" :value="2" />
             <el-option label="未检测" :value="3" />
           </el-select>
           <ListActionMenu label="分类管理" title="频道分类">
@@ -72,6 +72,14 @@
             <TelegramAvatar kind="bot-channel" :id="row.id" :name="row.title" :version="row.syncedAt" :size="compact ? 26 : 34" />
             <div class="resource-title">
               <div class="cell-main">{{ row.title }}</div>
+              <a
+                v-if="row.directLink"
+                class="channel-link"
+                :href="row.directLink"
+                target="_blank"
+                rel="noopener noreferrer"
+                @click.stop
+              >{{ row.directLink }}<el-icon><TopRight /></el-icon></a>
               <div v-if="isColumnVisible('username') && row.username" class="cell-sub">@{{ row.username }}</div>
             </div>
           </div>
@@ -501,7 +509,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
-import { CircleCheck, Delete, Edit, Link, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
+import { CircleCheck, Delete, Edit, Link, Plus, Refresh, Select, TopRight, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
 import ListActionMenu from '@/components/ListActionMenu.vue'
@@ -786,13 +794,13 @@ function toggleSelection() {
 
 function statusText(row: BotChannelListItem) {
   if (row.channelStatusOk === true) return '正常'
-  if (row.channelStatusOk === false) return '异常'
+  if (row.channelStatusOk === false) return row.publicLinkLost ? '疑似封禁' : '待复检'
   return '未检测'
 }
 
 function statusType(row: BotChannelListItem) {
   if (row.channelStatusOk === true) return 'success'
-  if (row.channelStatusOk === false) return 'danger'
+  if (row.channelStatusOk === false) return 'warning'
   return 'info'
 }
 
@@ -800,7 +808,8 @@ function statusTitle(row: BotChannelListItem) {
   if (!row.channelStatusCheckedAtUtc) return '尚未检测'
   const checkedAt = formatTime(row.channelStatusCheckedAtUtc)
   if (row.channelStatusOk === true) return `最近检测：${checkedAt}`
-  return `最近检测：${checkedAt}；失败原因：${row.channelStatusError || '检测失败'}`
+  if (row.publicLinkLost) return `最近检测：${checkedAt}。${row.channelStatusError}`
+  return `旧版检测：${checkedAt}。${row.channelStatusError || '探测失败'}。请重新检测频道状态。`
 }
 
 function findBot(value: unknown) {
@@ -855,16 +864,16 @@ async function checkStatus(ids: number[]) {
     ElMessage.info('请先选择机器人')
     return
   }
-  await ElMessageBox.confirm(`将检测 ${ids.length} 个频道的状态。是否继续？`, '确认检测', { type: 'warning' })
+  await ElMessageBox.confirm(`将只读查询 ${ids.length} 个频道的资料和公开链接。是否继续？`, '确认检测')
   loading.value = true
   try {
     const result = await panelApi.checkBotChannelStatus(filters.botId, ids)
+    await load()
     if (result.failedCount === 0) ElMessage.success(`检测完成：${result.successCount} 个频道均正常`)
     else {
       const details = result.failures.slice(0, 20).map((x) => `${x.telegramId}：${x.error}`).join('\n')
-      await ElMessageBox.alert(details || `正常 ${result.successCount}，异常 ${result.failedCount}`, '检测完成', { type: 'warning' })
+      await ElMessageBox.alert(details, `正常 ${result.successCount}，需复核 ${result.failedCount}`, { type: 'warning' })
     }
-    await load()
   } finally {
     loading.value = false
   }
@@ -1561,6 +1570,24 @@ onMounted(async () => {
 
 .resource-title {
   min-width: 0;
+}
+
+.channel-link {
+  display: inline-block;
+  color: var(--el-color-primary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.channel-link:hover {
+  text-decoration: underline;
+}
+
+.channel-link .el-icon {
+  margin-left: 3px;
+  vertical-align: middle;
 }
 
 .detail-title {

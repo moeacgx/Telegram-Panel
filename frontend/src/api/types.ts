@@ -1117,6 +1117,8 @@ export interface BotChannelListItem {
   channelStatusOk?: boolean | null
   channelStatusCheckedAtUtc?: string | null
   channelStatusError?: string | null
+  publicLinkLost: boolean
+  directLink?: string | null
   createdAt?: string | null
   syncedAt: string
   boundBots: BotBinding[]

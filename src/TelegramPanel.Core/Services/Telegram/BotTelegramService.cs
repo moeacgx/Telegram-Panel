@@ -276,7 +276,7 @@ public class BotTelegramService
                 {
                     TelegramId = chatId,
                     Title = string.IsNullOrWhiteSpace(change.Chat.Title) ? $"频道 {chatId}" : change.Chat.Title,
-                    Username = string.IsNullOrWhiteSpace(change.Chat.Username) ? null : change.Chat.Username.Trim().TrimStart('@'),
+                    Username = change.Chat.Username,
                     IsBroadcast = true,
                     MemberCount = 0,
                     About = null,
@@ -318,8 +318,8 @@ public class BotTelegramService
         // 优先用公开用户名（无需管理员权限）
         var channels = await _botManagement.GetChannelsAsync(botId);
         var found = channels.FirstOrDefault(x => x.TelegramId == channelTelegramId);
-        if (found != null && !string.IsNullOrWhiteSpace(found.Username))
-            return $"https://t.me/{found.Username.Trim().TrimStart('@')}";
+        if (BotChannel.PublicUsername(found?.Username) is { } username)
+            return $"https://t.me/{username}";
 
         // 私密/无用户名：需要管理员权限创建邀请链接
         var result = await _api.CallAsync(bot.Token, "createChatInviteLink", new Dictionary<string, string?>
@@ -338,6 +338,39 @@ public class BotTelegramService
         throw new InvalidOperationException("无法获取邀请链接（可能无权限/被限制）");
     }
 
+    private async Task<JsonElement> GetChatAsync(string token, long chatId, CancellationToken cancellationToken)
+    {
+        var chat = await _api.CallAsync(token, "getChat", new Dictionary<string, string?>
+        {
+            ["chat_id"] = chatId.ToString()
+        }, cancellationToken);
+
+        if (chat.ValueKind != JsonValueKind.Object
+            || !chat.TryGetProperty("id", out var id) || !id.TryGetInt64(out var actualId) || actualId != chatId
+            || !chat.TryGetProperty("type", out var type) || type.GetString() is not ("channel" or "supergroup" or "group"))
+            throw new InvalidOperationException("Bot API 返回的频道资料不完整或编号不匹配");
+
+        return chat;
+    }
+
+    private static string? ReadChatUsername(JsonElement chat)
+    {
+        if (chat.TryGetProperty("username", out var primary) && BotChannel.PublicUsername(primary.GetString()) is { } username)
+            return username;
+
+        // 频道可能只保留了其他仍然有效的公开用户名。
+        if (chat.TryGetProperty("active_usernames", out var active))
+        {
+            foreach (var item in active.EnumerateArray())
+            {
+                if (BotChannel.PublicUsername(item.GetString()) is { } alias)
+                    return alias;
+            }
+        }
+
+        return null;
+    }
+
     public async Task<BotChatInfo> GetChatInfoAsync(int botId, long channelTelegramId, CancellationToken cancellationToken)
     {
         var bot = await _botManagement.GetBotAsync(botId)
@@ -346,17 +379,9 @@ public class BotTelegramService
         if (!bot.IsActive)
             throw new InvalidOperationException("该机器人已停用");
 
-        var chat = await _api.CallAsync(bot.Token, "getChat", new Dictionary<string, string?>
-        {
-            ["chat_id"] = channelTelegramId.ToString()
-        }, cancellationToken);
-
-        if (chat.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("无法获取频道信息（返回格式异常）");
-
-        var type = chat.TryGetProperty("type", out var typeEl) ? (typeEl.GetString() ?? "") : "";
+        var chat = await GetChatAsync(bot.Token, channelTelegramId, cancellationToken);
+        var type = chat.GetProperty("type").GetString()!;
         var title = chat.TryGetProperty("title", out var titleEl) ? titleEl.GetString() : null;
-        var username = chat.TryGetProperty("username", out var usernameEl) ? usernameEl.GetString() : null;
         var description = chat.TryGetProperty("description", out var descEl) ? descEl.GetString() : null;
 
         int? memberCount = null;
@@ -378,7 +403,7 @@ public class BotTelegramService
             TelegramId: channelTelegramId,
             Type: type,
             Title: title,
-            Username: string.IsNullOrWhiteSpace(username) ? null : username.Trim().TrimStart('@'),
+            Username: ReadChatUsername(chat),
             Description: string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
             MemberCount: memberCount
         );
@@ -615,8 +640,7 @@ public class BotTelegramService
     }
 
     /// <summary>
-    /// 批量检测 Bot 在频道中的可操作状态：
-    /// 通过 sendMessage 发送探测消息并立即 deleteMessage；发送失败则记为异常。
+    /// 只读检查频道资料和公开链接。单个 Bot 查询失败时不覆盖频道的共享状态。
     /// </summary>
     public async Task<ChannelStatusCheckResult> CheckChannelsStatusAsync(
         int botId,
@@ -656,21 +680,18 @@ public class BotTelegramService
             var attempt = 0;
             while (true)
             {
+                string? username;
                 try
                 {
-                    await ProbeChannelBySendDeleteAsync(bot.Token, chatId, cancellationToken);
-                    await _botManagement.UpdateChannelStatusAsync(bot.Id, chatId, ok: true, error: null, checkedAtUtc: DateTime.UtcNow);
-                    ok++;
-                    break;
+                    var chat = await GetChatAsync(bot.Token, chatId, cancellationToken);
+                    username = ReadChatUsername(chat);
                 }
                 catch (InvalidOperationException ex) when (TryGetRetryAfterSeconds(ex.Message, out var seconds))
                 {
                     attempt++;
                     if (attempt > maxRetries)
                     {
-                        var msg = string.IsNullOrWhiteSpace(ex.Message) ? "检测失败（限流重试超限）" : ex.Message.Trim();
-                        failures[chatId] = msg;
-                        await _botManagement.UpdateChannelStatusAsync(bot.Id, chatId, ok: false, error: msg, checkedAtUtc: DateTime.UtcNow);
+                        failures[chatId] = "Telegram 限流，重试后仍无法确认，已保留原状态";
                         _logger.LogWarning(
                             "CheckChannelsStatus retry exceeded: bot={BotId} chat={ChatId} retryAfter={RetryAfter}s",
                             botId,
@@ -687,15 +708,23 @@ public class BotTelegramService
                         botId,
                         chatId);
                     await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken);
+                    continue;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or IOException or JsonException or OperationCanceledException)
                 {
-                    var msg = string.IsNullOrWhiteSpace(ex.Message) ? "检测失败" : ex.Message.Trim();
-                    failures[chatId] = msg;
-                    await _botManagement.UpdateChannelStatusAsync(bot.Id, chatId, ok: false, error: msg, checkedAtUtc: DateTime.UtcNow);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    failures[chatId] = $"当前机器人无法确认，已保留原状态：{ex.Message}";
                     _logger.LogWarning(ex, "CheckChannelsStatus failed: bot={BotId} chat={ChatId}", botId, chatId);
                     break;
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                var reason = await _botManagement.RecordChannelCheckAsync(bot.Id, chatId, username);
+                if (reason == null)
+                    ok++;
+                else
+                    failures[chatId] = reason;
+                break;
             }
 
             if (delayMs > 0 && index < ids.Count - 1)
@@ -706,38 +735,6 @@ public class BotTelegramService
         }
 
         return new ChannelStatusCheckResult(ok, failures.Count, ids.Count, failures);
-    }
-
-    private async Task ProbeChannelBySendDeleteAsync(string token, long chatId, CancellationToken cancellationToken)
-    {
-        var probeText = $"频道状态检测 {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}";
-        var sendResult = await _api.CallAsync(token, "sendMessage", new Dictionary<string, string?>
-        {
-            ["chat_id"] = chatId.ToString(),
-            ["text"] = probeText,
-            ["disable_notification"] = "true"
-        }, cancellationToken);
-
-        if (sendResult.ValueKind != JsonValueKind.Object
-            || !sendResult.TryGetProperty("message_id", out var messageIdEl)
-            || !messageIdEl.TryGetInt64(out var messageId))
-        {
-            throw new InvalidOperationException("Bot API sendMessage 返回格式异常，无法完成频道检测");
-        }
-
-        try
-        {
-            await _api.CallAsync(token, "deleteMessage", new Dictionary<string, string?>
-            {
-                ["chat_id"] = chatId.ToString(),
-                ["message_id"] = messageId.ToString()
-            }, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            // 删除失败不判定为“频道异常”，但记录日志便于排查（例如 Bot 缺少删消息权限）。
-            _logger.LogWarning(ex, "Probe deleteMessage failed: chat={ChatId}", chatId);
-        }
     }
 
     private static bool TryParseChatMemberUpdate(JsonElement myChatMember, out BotApiChat chat, out string status)
@@ -756,7 +753,7 @@ public class BotTelegramService
 
         var type = chatEl.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
         var title = chatEl.TryGetProperty("title", out var titleEl) ? titleEl.GetString() : null;
-        var username = chatEl.TryGetProperty("username", out var userEl) ? userEl.GetString() : null;
+        var username = ReadChatUsername(chatEl);
 
         if (!myChatMember.TryGetProperty("new_chat_member", out var newMember) || newMember.ValueKind != JsonValueKind.Object)
             return false;
