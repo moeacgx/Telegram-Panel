@@ -66,6 +66,7 @@ import type {
   SimpleCategory,
   ModuleNavItem,
   SettingsPayload,
+  AccountOnlineMode,
   SyncResult,
   SyncSettings,
   TelegramStatusAutoRefreshSettings,
@@ -325,6 +326,8 @@ export const panelApi = {
     api.post<OperationResult>('/settings/time-zone', payload).then((r) => r.data),
   saveSyncSettings: (payload: SyncSettings) =>
     api.post<OperationResult>('/settings/sync', payload).then((r) => r.data),
+  saveAccountOnlineMode: (mode: AccountOnlineMode) =>
+    api.post<OperationResult>('/settings/account-online-mode', { mode }).then((r) => r.data),
   startSyncNow: () =>
     api.post<OperationResult>('/settings/sync-now', {}, { timeout: 120_000 }).then((r) => r.data),
   saveBotAutoSyncSettings: (payload: BotAutoSyncSettings) =>

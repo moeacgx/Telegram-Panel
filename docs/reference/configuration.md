@@ -91,7 +91,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 - 改密或改用户名轮换会话安全版本，其他浏览器会话失效，当前设置请求续发有效会话。旧版本 Cookie 升级后需重新登录。
 
 升级验收、失败排查、回滚见[后台认证安全](../developer/admin-auth-security.md)。
-- `Sync__AutoSyncEnabled`：账号创建的频道/群组自动同步（默认关闭）
+- `Sync__AutoSyncEnabled`：账号频道和群组数据自动同步（默认开启）
+- `TelegramStatus__AutoRefreshTransientFailures`：自动复查临时连接失败的账号（默认开启）
+- `Telegram__AccountOnlineMode`：全局账号在线模式，默认 `onDemand`，可选 `resident`。
 - `Telegram__BotAutoSyncEnabled`：Bot 频道自动同步（默认关闭）
 - `Telegram__WebhookEnabled`：Bot Webhook 模式开关（默认关闭，使用长轮询）
 - `Telegram__WebhookBaseUrl`：Webhook 公网 HTTPS 地址
@@ -410,9 +412,29 @@ Go 参数不限制 wgcf 或 Python 监督器，也不构成 CPU／RSS 硬配额�
 
 Docker 环境可设置 `ScheduledTasks__RandomDelaySeconds=300`。成功判据是创建多个 `0 * * * *` 计划任务后，列表里的“下次运行”分散在整点后的随机秒数/分钟内，而不是全部等于整点；回滚时把该值设为 `0` 并重启容器即可恢复精确 Cron 时间，无需数据库迁移。
 
+## 账号在线模式
+
+适用于提供「系统设置 → 数据同步 → 账号在线模式」的版本。配置键为 `Telegram:AccountOnlineMode`。
+
+- `onDemand` 为默认值。业务操作按需连接并复用客户端。配置缺失或无法识别时也使用此模式。
+- `resident` 在面板服务运行期间为符合条件的用户账号维持连接，并按 Telegram 下发的周期续报在线。
+  账号必须已启用、所在分类允许参与操作且会话有效。该配置独立于 `Sync:AutoSyncEnabled` 和临时连接失败复查。
+
+面板保存到本地覆盖配置并立即重载，服务重启后沿用。切回 `onDemand` 即可回退，无需迁移数据库。
+保存后以重新打开设置页显示的模式为准。上报失败时按账号 ID 查询后台日志。
+
 ## 账号数据同步
 
-`Sync:AutoSyncEnabled` 控制后台账号频道/群组同步，`Sync:IntervalHours` 控制自动同步间隔（1～24 小时）。同步任务会在任务中心记录每个账号的进度和失败原因。
+带有账号在线模式的版本会在同步任务详情中保留预先跳过的账号及原因。
+任务配置中的 `skippedAccountCount` 为跳过总数，`skippedAccounts` 最多记录前 100 条。
+旧任务缺少总数时显示已保存的条数。停用账号和排除分类中的账号未进入候选范围。
+
+带有账号在线模式的版本默认开启以下两项。已有配置中明确保存的 `false` 仍然有效，升级时按各自的配置取值。
+
+- `Sync:AutoSyncEnabled` 控制频道和群组数据同步。`Sync:IntervalHours` 默认为 6，范围为 1～24 小时。可在任务中心查看同步进度和失败原因。
+- `TelegramStatus:AutoRefreshTransientFailures` 控制临时连接失败账号的复查。`TelegramStatus:AutoRefreshIntervalMinutes` 默认为 30，范围为 5～1440 分钟。
+
+若需关闭，在「系统设置 → 数据同步」取消勾选对应选项并保存，刷新页面核对。若显示与预期不符，检查本地覆盖配置与环境变量。
 
 同步期间单个 Telegram 请求被取消（例如代理瞬时中断或请求超时）只记录本次任务失败，不会把账号状态写成“Session 失效”；只有明确的 Session 错误或账号受限才会更新账号状态。需要重试时可在任务中心重新运行同步任务，或对账号执行状态刷新。
 

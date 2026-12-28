@@ -217,6 +217,37 @@
           </div>
 
           <el-divider />
+          <div class="section-title" id="account-online-title">账号在线模式</div>
+          <div class="muted mb-3">全局生效，仅适用于已启用、登录有效且所在分类允许参与操作的账号。</div>
+          <el-radio-group
+            v-model="accountOnlineMode"
+            aria-labelledby="account-online-title"
+            class="online-mode"
+            :disabled="!settings || saving.onlineMode"
+          >
+            <el-radio value="onDemand" border>
+              <strong>按需（默认）</strong>
+              <span class="muted">执行任务、同步数据或手动操作时连接。空闲时可复用已有连接，面板停止定期上报在线状态。</span>
+            </el-radio>
+            <el-radio value="resident" border>
+              <strong>常驻在线</strong>
+              <span class="muted">面板服务运行时保持连接并定期向 Telegram 上报在线，临时断线后自动重连。无需开启数据同步。</span>
+            </el-radio>
+          </el-radio-group>
+          <div class="muted mt-2">谁能看到你在线，取决于 Telegram 隐私设置。切回按需时，正在执行的任务会继续运行。</div>
+          <div class="online-mode-actions mt-3">
+            <span v-if="settings" class="muted" role="status">
+              当前模式为{{ settings.accountOnlineMode === 'resident' ? '常驻在线' : '按需' }}
+            </span>
+            <el-button
+              type="primary"
+              :loading="saving.onlineMode"
+              :disabled="!settings || accountOnlineMode === settings.accountOnlineMode"
+              @click="saveAccountOnlineMode"
+            >保存在线模式</el-button>
+          </div>
+
+          <el-divider />
           <div class="section-title">Bot 频道秒级更新</div>
           <div class="muted mb-3">说明：开启后后台会持续轮询 Bot API（getUpdates）并应用 my_chat_member 更新，用于 Bot 被加入/撤权频道后自动出现在“Bot 频道”列表。</div>
           <el-form label-position="top">
@@ -341,7 +372,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { panelApi } from '@/api/panel'
-import type { SettingsPayload, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
+import type { AccountOnlineMode, SettingsPayload, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
 
 const router = useRouter()
 const settings = ref<SettingsPayload | null>(null)
@@ -350,9 +381,10 @@ const cloudToken = reactive({ adminEmail: '', adminPassword: '' })
 const telegram = reactive({ officialApiEnabled: true, profiles: [] as TelegramApiProfile[] })
 const ai = reactive({ endpoint: '', apiKey: '', defaultModel: '', presetModels: [] as string[], retryCount: 2 })
 const batch = reactive({ defaultDelayMs: 2000, maxConcurrent: 1, historyRetentionLimit: 0, autoRetry: false, maxRetries: 3 })
-const sync = reactive({ autoSyncEnabled: false, intervalHours: 6 })
+const sync = reactive({ autoSyncEnabled: true, intervalHours: 6 })
+const accountOnlineMode = ref<AccountOnlineMode>('onDemand')
 const botAutoSync = reactive({ enabled: false, intervalSeconds: 2 })
-const telegramStatus = reactive({ enabled: true, intervalMinutes: 15, batchSize: 10, minAgeMinutes: 10, delayMs: 2000 })
+const telegramStatus = reactive({ enabled: true, intervalMinutes: 30, batchSize: 3, minAgeMinutes: 10, delayMs: 5000 })
 const logging = reactive({ enabled: false, level: 'Information', retentionDays: 30 })
 const bucketBackup = reactive({ enabled: false, uploadUrl: '', method: 'PUT' as 'PUT' | 'POST', authorizationHeader: '', clearAuthorizationHeader: false, hasAuthorizationHeader: false, timeoutSeconds: 300 })
 const timeZone = reactive({ timeZoneId: '', effectiveHint: '' as string | null })
@@ -371,6 +403,7 @@ const saving = reactive({
   batch: false,
   sync: false,
   syncNow: false,
+  onlineMode: false,
   botAutoSync: false,
   telegramStatus: false,
   timeZone: false,
@@ -459,6 +492,7 @@ async function load() {
   assign(ai, data.ai)
   assign(batch, data.batch)
   assign(sync, data.sync)
+  accountOnlineMode.value = data.accountOnlineMode
   assign(botAutoSync, data.botAutoSync)
   assign(telegramStatus, data.telegramStatus)
   assign(logging, data.logging)
@@ -524,6 +558,10 @@ function saveSync() {
   return run('sync', () => panelApi.saveSyncSettings({ ...sync }))
 }
 
+function saveAccountOnlineMode() {
+  return run('onlineMode', () => panelApi.saveAccountOnlineMode(accountOnlineMode.value))
+}
+
 function syncNow() {
   return run('syncNow', () => panelApi.startSyncNow())
 }
@@ -582,6 +620,41 @@ onMounted(load)
   display: grid;
   gap: 16px;
   align-content: start;
+}
+
+.online-mode {
+  display: grid;
+  gap: 10px;
+}
+
+.online-mode :deep(.el-radio.is-bordered) {
+  align-items: flex-start;
+  margin: 0;
+  height: auto;
+  padding: 12px;
+  white-space: normal;
+}
+
+.online-mode :deep(.el-radio.is-checked) {
+  background: var(--tp-info-bg);
+}
+
+.online-mode :deep(.el-radio__input) {
+  margin-top: 3px;
+}
+
+.online-mode .muted {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+
+.online-mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .button-row {

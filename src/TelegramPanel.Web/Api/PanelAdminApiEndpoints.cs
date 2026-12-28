@@ -150,6 +150,7 @@ public static class PanelAdminApiEndpoints
         secured.MapPost("/settings/batch", SaveBatchSettingsAsync);
         secured.MapPost("/settings/time-zone", SaveTimeZoneSettingsAsync);
         secured.MapPost("/settings/sync", SaveSyncSettingsAsync);
+        secured.MapPost("/settings/account-online-mode", SaveAccountOnlineModeAsync);
         secured.MapPost("/settings/sync-now", StartSyncNowAsync);
         secured.MapPost("/settings/bot-auto-sync", SaveBotAutoSyncSettingsAsync);
         secured.MapPost("/settings/telegram-status", SaveTelegramStatusSettingsAsync);
@@ -2483,7 +2484,8 @@ public static class PanelAdminApiEndpoints
                 configuration.GetValue("BatchTasks:HistoryRetentionLimit", 0),
                 configuration.GetValue("Telegram:MaxRetries", 0) > 0,
                 configuration.GetValue("Telegram:MaxRetries", 3)),
-            Sync: new SyncSettingsDto(configuration.GetValue("Sync:AutoSyncEnabled", false), configuration.GetValue("Sync:IntervalHours", 6)),
+            Sync: new SyncSettingsDto(configuration.GetValue("Sync:AutoSyncEnabled", true), configuration.GetValue("Sync:IntervalHours", 6)),
+            AccountOnlineMode: AccountOnlineMode.Read(configuration),
             BotAutoSync: new BotAutoSyncSettingsDto(configuration.GetValue("Telegram:BotAutoSyncEnabled", false), configuration.GetValue("Telegram:BotAutoSyncIntervalSeconds", 2)),
             TelegramStatus: new TelegramStatusAutoRefreshSettingsDto(
                 configuration.GetValue("TelegramStatus:AutoRefreshTransientFailures", true),
@@ -3097,12 +3099,28 @@ public static class PanelAdminApiEndpoints
     {
         if (request.AutoSyncEnabled && (request.IntervalHours < 1 || request.IntervalHours > 24))
             return Results.BadRequest(new OperationResultDto(false, "同步间隔范围应为 1-24 小时"));
-        var root = await LoadLocalConfigRootAsync(LocalConfigFile.ResolvePath(configuration, environment));
-        var sync = EnsureObject(root, "Sync");
-        sync["AutoSyncEnabled"] = request.AutoSyncEnabled;
-        sync["IntervalHours"] = request.IntervalHours;
-        await SaveLocalRootAsync(configuration, environment, root, cancellationToken);
+        var path = LocalConfigFile.ResolvePath(configuration, environment);
+        await LocalConfigFile.UpdateSectionAsync(path, "Sync", sync =>
+        {
+            sync["AutoSyncEnabled"] = request.AutoSyncEnabled;
+            sync["IntervalHours"] = request.IntervalHours;
+        }, cancellationToken);
+        ReloadConfiguration(configuration);
         return Results.Ok(new OperationResultDto(true, "同步设置已保存"));
+    }
+
+    private static async Task<IResult> SaveAccountOnlineModeAsync(
+        AccountOnlineModeRequest request, IConfiguration configuration,
+        IWebHostEnvironment environment, CancellationToken cancellationToken)
+    {
+        if (request.Mode is not (AccountOnlineMode.OnDemand or AccountOnlineMode.Resident))
+            return Results.BadRequest(new OperationResultDto(false, "请选择按需或常驻在线"));
+
+        var path = LocalConfigFile.ResolvePath(configuration, environment);
+        await LocalConfigFile.UpdateSectionAsync(path, "Telegram",
+            telegram => telegram["AccountOnlineMode"] = request.Mode, cancellationToken);
+        ReloadConfiguration(configuration);
+        return Results.Ok(new OperationResultDto(true, "账号在线模式已保存"));
     }
 
     private static async Task<IResult> StartSyncNowAsync(DataSyncService dataSync, CancellationToken cancellationToken)
@@ -3134,14 +3152,16 @@ public static class PanelAdminApiEndpoints
         if (request.DelayMs < 0 || request.DelayMs > 60000)
             return Results.BadRequest(new OperationResultDto(false, "账号间延迟范围应为 0-60000ms"));
 
-        var root = await LoadLocalConfigRootAsync(LocalConfigFile.ResolvePath(configuration, environment));
-        var status = EnsureObject(root, "TelegramStatus");
-        status["AutoRefreshTransientFailures"] = request.Enabled;
-        status["AutoRefreshIntervalMinutes"] = request.IntervalMinutes;
-        status["AutoRefreshBatchSize"] = request.BatchSize;
-        status["AutoRefreshMinAgeMinutes"] = request.MinAgeMinutes;
-        status["AutoRefreshDelayMs"] = request.DelayMs;
-        await SaveLocalRootAsync(configuration, environment, root, cancellationToken);
+        var path = LocalConfigFile.ResolvePath(configuration, environment);
+        await LocalConfigFile.UpdateSectionAsync(path, "TelegramStatus", status =>
+        {
+            status["AutoRefreshTransientFailures"] = request.Enabled;
+            status["AutoRefreshIntervalMinutes"] = request.IntervalMinutes;
+            status["AutoRefreshBatchSize"] = request.BatchSize;
+            status["AutoRefreshMinAgeMinutes"] = request.MinAgeMinutes;
+            status["AutoRefreshDelayMs"] = request.DelayMs;
+        }, cancellationToken);
+        ReloadConfiguration(configuration);
         return Results.Ok(new OperationResultDto(true, "账号状态自动刷新设置已保存"));
     }
 
@@ -8835,6 +8855,7 @@ public sealed record SettingsDto(
     AiSettingsDto Ai,
     BatchSettingsDto Batch,
     SyncSettingsDto Sync,
+    string AccountOnlineMode,
     BotAutoSyncSettingsDto BotAutoSync,
     TelegramStatusAutoRefreshSettingsDto TelegramStatus,
     LoggingSettingsDto Logging,
@@ -8925,6 +8946,7 @@ public sealed record AiSettingsDto(string Endpoint, string ApiKey, string Defaul
 public sealed record AiTestResultDto(bool Success, string? Model, string? ResponseText, string? Error);
 public sealed record BatchSettingsDto(int DefaultDelayMs, int MaxConcurrent, int HistoryRetentionLimit, bool AutoRetry, int MaxRetries);
 public sealed record SyncSettingsDto(bool AutoSyncEnabled, int IntervalHours);
+public sealed record AccountOnlineModeRequest(string Mode);
 public sealed record BotAutoSyncSettingsDto(bool Enabled, int IntervalSeconds);
 public sealed record TelegramStatusAutoRefreshSettingsDto(bool Enabled, int IntervalMinutes, int BatchSize, int MinAgeMinutes, int DelayMs);
 public sealed record LoggingSettingsDto(bool Enabled, string Level, int RetentionDays);

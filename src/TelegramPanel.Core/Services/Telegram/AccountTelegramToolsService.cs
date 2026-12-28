@@ -2569,19 +2569,40 @@ public class AccountTelegramToolsService
         }
     }
 
-    private async Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+    internal async Task<TimeSpan> ReportOnlineAsync(Account account, CancellationToken cancellationToken)
+    {
+        var client = await TelegramClientConnection.GetOrConnectAsync(_clientPool, account.Id,
+            () => ConnectAccountAsync(account, cancellationToken, resumeOnly: true), cancellationToken);
+
+        // 连接期间可能已经切回按需。停止续报即可，不能断开其他任务正在使用的连接。
+        cancellationToken.ThrowIfCancellationRequested();
+        if (AccountOnlineMode.Read(_configuration) != AccountOnlineMode.Resident)
+            return TimeSpan.Zero;
+        if (account.UserId > 0 && client.UserId != account.UserId)
+            throw new InvalidOperationException("会话所属用户与账号不匹配");
+
+        var updated = await ExecuteTelegramRequestAsync(account.Id, "上报在线状态",
+            () => client.Account_UpdateStatus(offline: false), cancellationToken, resetClientOnTimeout: false);
+        if (!updated)
+            throw new InvalidOperationException("Telegram 未确认在线状态");
+
+        var periodMs = client.TLConfig?.online_update_period_ms ?? 0;
+        return periodMs > 0 ? TimeSpan.FromMilliseconds(periodMs) : TimeSpan.FromMinutes(2);
+    }
+
+    private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+        => TelegramClientConnection.GetOrConnectAsync(_clientPool, accountId, async () =>
+        {
+            var account = await _accountManagement.GetAccountAsync(accountId)
+                ?? throw new InvalidOperationException($"账号不存在：{accountId}");
+            return await ConnectAccountAsync(account, cancellationToken);
+        }, cancellationToken);
+
+    private async Task<Client> ConnectAccountAsync(Account account, CancellationToken cancellationToken, bool resumeOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var existing = _clientPool.GetClient(accountId);
-        if (existing?.User != null)
-            return existing;
-
-        var account = await _accountManagement.GetAccountAsync(accountId)
-            ?? throw new InvalidOperationException($"账号不存在：{accountId}");
-
-        cancellationToken.ThrowIfCancellationRequested();
-
+        var accountId = account.Id;
         var apiId = ResolveApiId(account);
         var apiHash = ResolveApiHash(account);
         var sessionKey = ResolveSessionKey(account, apiHash);
@@ -2590,6 +2611,13 @@ public class AccountTelegramToolsService
             throw new InvalidOperationException("账号缺少 SessionPath，无法创建 Telegram 客户端");
 
         var absoluteSessionPath = _sessionPathResolver.Resolve(account.SessionPath);
+        if (resumeOnly)
+        {
+            var session = new FileInfo(absoluteSessionPath);
+            if (!session.Exists || session.Length == 0)
+                throw new InvalidOperationException("账号缺少有效会话文件，需要重新登录");
+        }
+
         // 先释放可能仍会保存旧 Session 的客户端，避免其在转换完成后覆盖新文件。
         await _clientPool.RemoveClientAsync(accountId);
         if (File.Exists(absoluteSessionPath) && SessionDataConverter.LooksLikeSqliteSession(absoluteSessionPath))
@@ -2642,7 +2670,8 @@ public class AccountTelegramToolsService
                 cancellationToken,
                 resetClientOnTimeout: true);
             cancellationToken.ThrowIfCancellationRequested();
-            if (client.User == null && (client.UserId != 0 || account.UserId != 0))
+            // 后台常驻只能恢复已有登录，禁止因空会话走手机号验证码流程。
+            if (client.User == null && (client.UserId != 0 || (!resumeOnly && account.UserId != 0)))
             {
                 await ExecuteTelegramRequestAsync(
                     accountId,
@@ -2663,6 +2692,11 @@ public class AccountTelegramToolsService
             }
 
             throw new InvalidOperationException($"Telegram 会话加载失败：{ex.Message}", ex);
+        }
+        finally
+        {
+            if (resumeOnly && client.User == null && ReferenceEquals(_clientPool.GetClient(accountId), client))
+                await _clientPool.RemoveClientAsync(accountId);
         }
 
         if (client.User == null)

@@ -373,7 +373,7 @@
         maxRetries = Configuration.GetValue("Telegram:MaxRetries", 0);
         autoRetry = maxRetries > 0;
         if (maxRetries <= 0) maxRetries = 3;
-        autoSync = Configuration.GetValue("Sync:AutoSyncEnabled", false);
+        autoSync = Configuration.GetValue("Sync:AutoSyncEnabled", true);
         syncInterval = Configuration.GetValue("Sync:IntervalHours", 6);
         botAutoSyncEnabled = Configuration.GetValue("Telegram:BotAutoSyncEnabled", false);
         botAutoSyncIntervalSeconds = Configuration.GetValue("Telegram:BotAutoSyncIntervalSeconds", 2);

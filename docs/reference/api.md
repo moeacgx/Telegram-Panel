@@ -167,6 +167,19 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 绕过这些入口自行先直连创建 Session。
 
 
+### 账号在线模式
+
+适用于提供账号在线模式的版本，沿用面板管理员鉴权和写请求防伪校验。
+
+- `GET /api/panel/settings` 的 `accountOnlineMode` 返回当前模式，未配置时返回 `onDemand`。
+- `POST /api/panel/settings/account-online-mode` 接受 `{"mode":"resident"}` 或 `{"mode":"onDemand"}`。
+  成功返回 `200` 和 `OperationResultDto`，未知或空模式返回 `400`。保存后重新读取设置确认生效。
+  写入成功表示配置已保存，具体账号的上报结果受会话、网络与 Telegram 限流影响。
+- 回退时提交 `{"mode":"onDemand"}`。自动同步和账号状态复查继续使用各自的接口。
+
+在提供账号在线模式的版本中，`GET /api/panel/settings` 返回的 `sync.autoSyncEnabled` 和 `telegramStatus.enabled` 均默认为 `true`。
+通过 `POST /api/panel/settings/sync` 和 `POST /api/panel/settings/telegram-status` 分别提交对应配置对象，显式保存的 `false` 在重启后继续生效。
+
 ### Telegram API 配置池设置
 
 `GET /api/panel/settings` 的 `telegram` 字段包含兼容旧版的已写入 `apiId`、`apiHash`，以及 `officialApiEnabled` 和可选 `profiles` 数组；还会返回运行态字段 `effectiveApiId`、`effectiveApiSource`、`effectiveApiName`、`officialApiId`、`officialApiName` 和 `hasUsableApi`。`POST /api/panel/settings/telegram-api` 由系统设置页调用，并写入 `appsettings.local.json`：

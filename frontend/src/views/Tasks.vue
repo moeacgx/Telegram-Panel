@@ -1514,6 +1514,17 @@ function buildAccountSyncDetails(obj: Record<string, any>) {
     }))
     if (obj.failures.length > 80) lines.push(`... 仅展示最后 80 项（共 ${obj.failures.length} 项）`)
   }
+  if (Array.isArray(obj.skippedAccounts) && obj.skippedAccounts.length > 0) {
+    const count = obj.skippedAccountCount ?? obj.skippedAccounts.length
+    lines.push(`跳过 ${count} 个账号`)
+    for (const item of obj.skippedAccounts) {
+      const accountId = item?.AccountId ?? item?.accountId ?? '-'
+      const phone = item?.Phone ?? item?.phone ?? '-'
+      const reason = item?.Reason ?? item?.reason ?? '会话不可用'
+      lines.push(`账号 #${accountId} ${phone}（${reason}）`)
+    }
+    if (count > obj.skippedAccounts.length) lines.push(`仅保留前 ${obj.skippedAccounts.length} 条跳过记录`)
+  }
   if (obj.error) lines.push(`错误: ${formatConfigValue(obj.error)}`)
   return lines
 }
