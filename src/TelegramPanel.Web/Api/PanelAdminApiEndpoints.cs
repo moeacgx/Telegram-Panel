@@ -3349,7 +3349,7 @@ public static class PanelAdminApiEndpoints
             return "执行账号无法访问该频道，请同步频道并检查账号是否仍在频道内";
         if (message.Contains("not enough rights", StringComparison.OrdinalIgnoreCase))
             return "机器人权限不足，请检查频道管理员权限";
-        if (message.StartsWith("执行账号找不到该频道", StringComparison.Ordinal)
+        if (ex is ChannelAccessException
             || message.StartsWith("公开用户名不可用", StringComparison.Ordinal)
             || message.StartsWith("不支持的图片格式", StringComparison.Ordinal)
             || message.StartsWith("暂不支持 TIFF/BigTIFF", StringComparison.Ordinal)
@@ -6500,7 +6500,9 @@ public static class PanelAdminApiEndpoints
             task.Total,
             task.Completed,
             task.Failed,
-            task.Config,
+            task.TaskType is BatchTaskTypes.ChannelInviteUsers or BatchTaskTypes.BotChannelInviteUsers
+                ? BatchInviteTaskFailureFormatter.FormatDetailConfig(task.Config)
+                : task.Config,
             task.CreatedAt,
             task.StartedAt,
             task.CompletedAt,

@@ -37,7 +37,7 @@ public sealed class ChannelInviteUsersTaskHandler : IModuleTaskHandler
                     ? (config.AccountId, null)
                     : (await channelManagement.ResolveExecuteAccountIdAsync(channel), null);
             },
-            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username));
+            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username, cancellationToken));
 
         await executor.ExecuteAsync(cancellationToken);
     }
@@ -120,7 +120,7 @@ public sealed class BotChannelInviteUsersTaskHandler : IModuleTaskHandler
                     botTelegram,
                     token);
             },
-            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username));
+            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username, cancellationToken));
 
         await executor.ExecuteAsync(cancellationToken);
     }
@@ -296,6 +296,7 @@ internal sealed class BatchInviteTaskExecutor
                     }
                     catch (Exception ex)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         _logger.LogDebug(ex, "Batch invite item failed (taskId={TaskId}, targetId={TargetId}, username={Username})", _host.TaskId, target.Id, username);
                         failed++;
                         failures.Add(BuildFailure(target, username, NormalizeReason(ex.Message), executorId));
