@@ -54,9 +54,11 @@ internal sealed class OpenTokenStore
         _requests = Path.Combine(root, "requests");
         _tokens = File.Exists(_path) ? JsonSerializer.Deserialize<OpenToken[]>(File.ReadAllBytes(_path))
             ?? throw new InvalidDataException("令牌文件格式无效") : [];
+        // 旧版令牌仍可使用已授权的业务操作，已下线的权限不再出现在授权摘要里。
+        _tokens = _tokens.Select(t => t with { Scopes = t.Scopes.Where(OpenCatalog.Scopes.ContainsKey).ToArray() }).ToArray();
     }
 
-    public object Overview(object accounts)
+    public object Overview(object accounts, OpenPanelCatalog catalog)
     {
         lock (_gate)
         {
@@ -70,6 +72,7 @@ internal sealed class OpenTokenStore
                 accounts,
                 scopes = OpenCatalog.Scopes.Select(item => new { key = item.Key, label = item.Value }),
                 operations = OpenCatalog.All.Select(op => op.Describe()),
+                panelActions = catalog.Actions.Select(action => action.Describe()),
                 logs = _logs.Reverse().ToArray()
             };
         }
@@ -201,7 +204,14 @@ internal sealed class OpenTokenStore
             AtomicWrite(path, new Receipt(fingerprint, null));
         }
         var response = await execute();
-        AtomicWrite(path, new Receipt(fingerprint, response));
+        // 登录二维码仅返回给本次调用，重复请求仍由占位回执阻止二次登录。
+        if (operation.Scope == OpenPanelOperations.Scope && call.Text("action").StartsWith("POST /accounts/login/qr/", StringComparison.Ordinal))
+            return response;
+        // 将业务结果按对外 JSON 合同固化，重放时保持与首次响应相同的字段名。
+        var result = JsonSerializer.SerializeToElement(response.Body, ResponseOptions);
+        AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
         return response;
     }
+
+    private static readonly JsonSerializerOptions ResponseOptions = new(JsonSerializerDefaults.Web);
 }

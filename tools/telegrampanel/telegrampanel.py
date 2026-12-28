@@ -69,7 +69,8 @@ class Panel:
             body = json.dumps(params, ensure_ascii=False).encode('utf-8')
             headers['Content-Type'] = 'application/json'
         elif params:
-            url += '?' + urlencode(params)
+            url += '?' + urlencode({key: json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else value
+                                    for key, value in params.items()})
         request = Request(url, data=body, headers=headers, method=method)
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
@@ -121,13 +122,11 @@ class Panel:
             raise
 
 
-TYPES = {'string': str, 'integer': int, 'boolean': bool}
+TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
 # 高频命令兼容 tg 的位置参数，其他选项全部从服务端描述生成。
 POSITIONAL = {
     'send': ('chat', 'text'), 'reply': ('chat', 'reply_to', 'text'),
     'hist': ('chat', 'limit'), 'new-channel': ('title',), 'new-group': ('title',),
-    'task-status': ('task_id',), 'task-cancel': ('task_id',),
-    'task-pause': ('task_id',), 'task-resume': ('task_id',),
 }
 
 
@@ -173,7 +172,8 @@ def make_parser(operations):
                 cmd.add_argument(*flags, dest=field, action='store_true', help=spec['description'])
                 cmd.add_argument('--no-' + option[2:], dest=field, action='store_false')
             else:
-                cmd.add_argument(option, type=TYPES[spec['type']], help=spec['description'])
+                field_type = json.loads if spec['type'] in ('object', 'array') else TYPES[spec['type']]
+                cmd.add_argument(option, type=field_type, help=spec['description'])
     return parser
 
 
@@ -181,7 +181,7 @@ def run(argv):
     if not argv or argv in (['-h'], ['--help']):
         if not os.getenv('TGPANEL_URL') or not os.getenv('TGPANEL_TOKEN'):
             print('用法  telegrampanel <命令> [参数] [--json]\n'
-                  '常用命令  context, accounts, me, chats, hist, send, reply, new-channel, tasks, task-status\n'
+                  '常用命令  context, accounts, me, chats, hist, send, reply, new-channel, channel-groups\n'
                   '设置 TGPANEL_URL 和 TGPANEL_TOKEN 后使用 --help 查看已授权命令和参数。')
             return
     panel = Panel()

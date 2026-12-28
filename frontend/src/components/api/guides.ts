@@ -84,7 +84,7 @@ export const guides = [
     id: 'cli',
     label: '命令行',
     title: '使用 telegrampanel 命令行',
-    description: '在终端查看账号、查询任务，也可以将命令放进自己的运维脚本。',
+    description: '在终端查看账号、整理频道，也可以将命令放进自己的运维脚本。',
     addressLabel: '面板根地址',
     address: origin,
     addressHint: '将此地址保存为环境变量 TGPANEL_URL。',
@@ -112,9 +112,9 @@ export type ApiGuide = typeof guides[number]
 export type GuideClient = ApiGuide['clients'][number]
 
 export const rules = [
-  '可用工具由令牌权限决定，账号操作限于已授权的账号。系统级权限适用于整个面板。',
+  '可用工具由令牌权限决定，账号操作限于已授权的账号。机器人和字典权限适用于整个面板。',
   '写操作使用唯一的 request_id。网络中断后，使用相同编号和参数重试。',
-  '定时创建频道或群组时，at 需包含时区。使用同一枚令牌查询或取消任务。',
+  '定时创建频道或群组时，at 需包含时区。在面板任务中心查看执行结果。',
 ]
 
 export function guideSteps(guide: ApiGuide, client: GuideClient) {
@@ -164,12 +164,12 @@ export const examples: RequestExample[] = [
       '  --at 2030-01-01T09:00:00+08:00',
       '  --request-id weekly-01',
     ].join(commandSeparator),
-    result: '请替换账号、带时区的未来时间和请求编号。提交后返回 task_id，可在“查询任务结果”中跟踪。',
+    result: '请替换账号、带时区的未来时间和请求编号。提交后返回 task_id，可在面板任务中心跟踪。',
   },
   {
-    name: 'telegram_task_status', title: '查询任务结果', args: { task_id: '42' },
-    cli: 'telegrampanel task-status 42',
-    result: '使用提交任务的令牌和实际 task_id。状态为 succeeded 且包含 channel_id 表示频道创建成功。',
+    name: 'telegram_channel_group_create', title: '创建频道分组', args: { name: '周报', request_id: 'group-01' },
+    cli: 'telegrampanel channel-group-create --name 周报 --request-id group-01',
+    result: '返回新分组的 ID，可用于把指定频道移入分组。',
   },
 ]
 

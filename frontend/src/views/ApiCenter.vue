@@ -22,7 +22,7 @@
       </el-tab-pane>
       <el-tab-pane label="工具目录" name="tools" lazy>
         <ApiToolDirectory
-          ref="directory" v-loading="loading" :operations="operations" @copy="copyText" @example="showExample"
+          ref="directory" v-loading="loading" :operations="operations" :actions="overview?.panelActions" @copy="copyText" @example="showExample"
         />
       </el-tab-pane>
       <el-tab-pane label="请求示例" name="examples" lazy>
@@ -71,7 +71,7 @@
             </el-table-column>
             <el-table-column label="工具" min-width="220">
               <template #default="{ row }">
-                <el-button type="primary" link @click="showTool(row.operation)">{{ row.operation }}</el-button>
+                <el-button type="primary" link @click="showTool(row.operation.split(' · ')[0])">{{ row.operation }}</el-button>
               </template>
             </el-table-column>
             <el-table-column label="状态码" width="100">

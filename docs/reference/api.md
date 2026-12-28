@@ -15,7 +15,7 @@
 若返回 403，检查后台认证和登录状态。前后端需配套升级或回滚。
 
 管理员通过 `POST /api/panel/access-tokens` 创建令牌，提交 `name`、`accountIds` 和 `scopes`。
-选择 **全部账号** 时提交概览中所有可选账号的 ID，**全选** 权限时提交当前全部权限键。
+选择 **全部账号** 时提交概览中所有可选账号的 ID，**全选常规权限** 排除单独授予的 `panel:admin`。
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
 
 `GET /api/v1/context`、MCP 的 `telegram_context` 和 `telegrampanel context` 返回同一份授权摘要。
@@ -42,11 +42,6 @@ MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `t
 | GET /accounts/{account}/groups | telegram_groups | `telegrampanel groups --account 128` |
 | POST /channels/{channel}/messages | telegram_channel_post | `telegrampanel channel-post --account 128 --channel 35 --text 今日更新` |
 | POST /groups/{group}/messages | telegram_group_send | `telegrampanel group-send --account 128 --group 36 --text 大家好` |
-| GET /tasks | telegram_tasks | `telegrampanel tasks --json` |
-| GET /tasks/{task_id} | telegram_task_status | `telegrampanel task-status 42` |
-| POST /tasks/{task_id}/pause | telegram_task_pause | `telegrampanel task-pause 42` |
-| POST /tasks/{task_id}/resume | telegram_task_resume | `telegrampanel task-resume 42` |
-| POST /tasks/{task_id}/cancel | telegram_task_cancel | `telegrampanel task-cancel 42` |
 
 `account` 填面板账号的整数 `id`。`display_number` 是可复用的显示编号。`chat` 填明确的个人用户名或当前账号已有私聊会话的用户 ID 字符串。
 会话列表支持 `query`、`unread_only` 和 `limit`，历史消息支持 `limit`，范围均为 1 至 100。
@@ -80,18 +75,59 @@ MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `t
 频道发帖和群组发消息分别需要 `channels:post` 和 `groups:send`。登录时长不足时，部分敏感操作会返回
 `account_risk_confirm_required`。核对后，可对支持 `confirm_risk` 的操作使用新请求编号和 `confirm_risk=true` 提交。
 
-### 统计和系统级权限
+### 频道分组、群组分类和账号分类
 
-`GET /dashboard` 汇总授权账号的状态和资源数量。以下系统级权限适用于整个面板，可逐项勾选，也包含在权限全选范围内。
+适用于包含面板操作目录的开发版（基于 v1.31.91）。下表三类资源均支持 POST 到集合路径创建、POST 到 `/{id}` 修改、POST 到 `/{id}/delete` 删除。工具名加后缀 `_create`、`_update`、`_delete`，例如 `telegram_channel_group_create`。添加或编辑需要 `:write`，删除需要 `:delete`。
+
+| 集合路径 | MCP 工具名前缀 | 权限前缀 |
+| --- | --- | --- |
+| `/channel-groups` | `telegram_channel_group` | `channel_groups` |
+| `/account-categories` | `telegram_account_category` | `account_categories` |
+| `/group-categories` | `telegram_group_category` | `group_categories` |
+
+创建时必传 `name`（1 至 100 个字符），可选 `description`（最多 500 个字符）。账号分类还可指定 `color` 和 `exclude_from_operations`。修改时只提交需要变更的字段。删除后资源归入未分类。持有管理权限时可以查到空分类，分类内存在未授权资源时禁止整体修改或删除。
+
+| MCP 工具 | POST 路径 | 分类参数 | 权限 |
+| --- | --- | --- | --- |
+| `telegram_channel_set_group` | `/channels/{channel}/group` | `channel_group_id` | `channels:group` |
+| `telegram_channels_set_group` | `/channels/batch/group` | `channel_group_id` | `channels:group` |
+| `telegram_group_set_category` | `/groups/{group}/category` | `category_id` | `groups:category` |
+| `telegram_groups_set_category` | `/groups/batch/category` | `category_id` | `groups:category` |
+| `telegram_account_set_category` | `/accounts/{account}/category` | `category_id` | `accounts:category` |
+| `telegram_accounts_set_category` | `/accounts/batch/category` | `category_id` | `accounts:batch_category` |
+
+分类参数传 0 解除关联。批量接口另传 `ids`，值为 1 至 500 个面板 ID 组成的数组。例如 `{"ids":[35,36],"channel_group_id":8,"request_id":"move-01"}`。任一 ID 不可用时整批取消。
+
+### 面板业务操作
+
+管理令牌在后台创建，要求 `panelAdmin=true`、`scopes` 包含 `panel:admin` 和 `accounts:read`，并显式选择当前全部账号。授权覆盖账号、频道、群组、机器人、Bot 频道和字典，包括账号删除和频道转让。面板新建账号后返回 `403 panel_accounts_changed`，需重新授权。后台身份管理、访问令牌签发、系统验证码消息、云邮箱令牌生成和账号会话导出留在面板内。
+
+代理、设备、系统设置、备份、模块、面板重启和任务管理只在后台操作。升级后旧令牌中对应的权限从可用目录移除。账号登录和导入沿用面板的全局代理与默认设备配置，需先在后台启用全局代理。
+
+1. `GET /panel/actions?search=频道分组` 或 `telegram_panel_actions` 传 `search` 搜索。传 `action` 可查看该项的 `route`、`query`、`body` 和 `form`。管理员概览提供完整的 `panelActions` 数组。
+2. `GET /panel/query` 或 `telegram_panel_query` 用于目录标记的查询。HTTP 查询字符串中的 `route` 和 `query` 分别传 URL 编码的 JSON 对象。MCP 直接传对象。
+3. `POST /panel/execute` 或 `telegram_panel_execute` 用于写入和邀请链接导出。`action` 填含方法和花括号的完整模板，路径值单独放入 `route`。`body` 沿用面板字段名。响应的 `status` 是原面板状态码，`data` 包含业务结果，批量操作还应核对各项成功状态。
+
+例如要创建“周报”频道分组，给 `telegram_panel_execute` 传以下参数，HTTP POST 使用相同正文。
+
+```json
+{"action":"POST /channel-groups","body":{"name":"周报"},"request_id":"weekly-group-01"}
+```
+
+目录中的 `body_required` 表示需要提交请求体。编辑账号时省略备注或两步验证密码将保留原值。
+
+需要表单时，普通字段放 `body`，上传文件按字段名传数组，如 `{"files":{"photo":[{"name":"cover.jpg","base64":"..."}]}}`。管理令牌 JSON 请求上限为 16 MiB，含 Base64 和协议正文。普通令牌上限 256 KiB。扫码登录返回的链接只在首次响应中提供，使用登录编号查询进度。
+
+### 统计、机器人和字典
+
+`GET /dashboard` 汇总授权账号的状态和资源数量。以下业务权限适用于整个面板，可逐项勾选，也包含在权限全选范围内。
 
 - `GET /bots` 查看机器人，POST `/bots/{id}/active` 和 `/bots/{id}/profile` 管理启停、名称和用户名。
-- `GET /proxies`、`/proxies/{id}`、`/proxy-categories` 和 `/device-profiles` 提供代理和设备画像信息。列表按 `usage=all|used|unused` 筛选，`used` 与 `is_in_use` 都指全局启用或有授权账号绑定。账号计数仅覆盖授权账号。
 - `GET /dictionaries`、`/dictionaries/{id}` 查看字典及内容。POST `/dictionaries/text` 创建或完整替换文本字典，`values` 每行一项。POST `/dictionaries/{id}/enabled`、`/reset-queue` 和 `/delete` 对应启停、重置队列和删除，后两者同样使用字典 ID 前缀。删除需单独授权。
-- `GET /settings` 查看设置摘要，`GET /modules` 查看模块声明的能力。
 
 账号会话、登录验证码、机器人令牌和代理密码由面板保管。已安装模块提供的自定义接口仍使用模块声明的调用方式。
 
-### 写入、重试和任务查询
+### 写入、重试和定时创建
 
 GET 的非路径参数放在查询字符串。POST 使用 JSON 请求体，路径参数仅出现在路径中。
 MCP 在 `arguments` 中一并传入路径参数与正文参数。每个写操作必填 `request_id`，使用 1 至 128 个英文字母、数字或 `_.:-`。
@@ -126,9 +162,7 @@ curl -sS "$TGPANEL_URL/api/v1/accounts/128/channels" \
 私信成功返回 `message_id`。创建单个私密频道或群组返回 HTTP 202 和字符串 `task_id`。
 `at` 是带时区的未来时间，省略时立即入队，执行时间取决于任务轮询和并发额度。可选 `about` 设置简介。
 创建需要面板批量任务执行器开启，账号有效、可参与操作且通过登录时长检查。
-按 ID 查询到 `status=succeeded` 且带 `channel_id` 或 `group_id` 即为成功。等待中的任务可暂停或取消，暂停后可恢复。
-`channel_id` 和 `group_id` 是面板资源 ID，可直接用于上述详情、发帖和管理路径。`telegram_id` 是 Telegram 侧的标识。
-任务列表默认返回最近 20 条，可传 `limit` 和 `before_id` 翻页。每枚令牌只能查询或操作自己创建的任务。
+HTTP 202 表示已受理。凭 `task_id` 到面板任务中心查看执行结果或取消待执行的创建操作。
 
 返回 400 时检查参数和时区，401 检查令牌，403 核对账号范围和操作权限，404 检查资源归属。
 面板会核对每个授权账号的 Telegram 用户 ID。检测到账号缺失、身份变更或旧令牌没有身份记录时，整枚令牌失效并取消其待执行任务。
