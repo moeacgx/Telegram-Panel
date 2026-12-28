@@ -382,9 +382,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username = null)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-
-        var channel = await GetChannelByIdAsync(client, channelId);
+        var (client, channel) = await FindChannelAsync(accountId, channelId);
         if (channel == null) return false;
 
         if (isPublic)
@@ -400,7 +398,7 @@ public class ChannelService : IChannelService
             // 检查用户名是否可用
             var available = await client.Channels_CheckUsername(channel, username);
             if (!available)
-                throw new InvalidOperationException($"Username '{username}' is not available");
+                throw new InvalidOperationException("公开用户名不可用，请换一个用户名");
 
             try
             {
@@ -486,10 +484,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> SetAdminAsync(int accountId, long channelId, string username, Interfaces.AdminRights rights, string title = "Admin")
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         var resolved = await client.Contacts_ResolveUsername(username);
 
@@ -737,12 +732,10 @@ public class ChannelService : IChannelService
 
     public async Task<bool> SetForwardingAllowedAsync(int accountId, long channelId, bool allowed)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         // messages.toggleNoForwards: true 表示“保护内容”（禁止转发/保存）
-        await client.Messages_ToggleNoForwards(channel, !allowed);
+        await ApplyChannelChangeAsync(() => client.Messages_ToggleNoForwards(channel, !allowed));
         return true;
     }
 
@@ -750,9 +743,7 @@ public class ChannelService : IChannelService
     {
         try
         {
-            var client = await GetOrCreateConnectedClientAsync(accountId);
-            var channel = await GetChannelByIdAsync(client, channelId)
-                ?? throw new InvalidOperationException($"频道 {channelId} not found");
+            var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
             await ExecuteTelegramRequestAsync(
                 accountId,
@@ -771,9 +762,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> DisbandChannelAsync(int accountId, long channelId)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"频道 {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         var input = new InputChannel(channel.id, channel.access_hash);
         await ExecuteTelegramRequestAsync(
@@ -788,9 +777,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> TransferOwnershipAsync(int accountId, long channelId, string targetUsername, string password)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"频道 {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         var user = await ResolveTransferTargetUserAsync(client, targetUsername);
         var srp = await BuildOwnershipTransferPasswordCheckAsync(client, password);
@@ -809,9 +796,7 @@ public class ChannelService : IChannelService
 
     public async Task<string> ExportJoinLinkAsync(int accountId, long channelId)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         if (!string.IsNullOrWhiteSpace(channel.MainUsername))
             return $"https://t.me/{channel.MainUsername}";
@@ -831,9 +816,7 @@ public class ChannelService : IChannelService
 
     public async Task<List<ChannelAdminInfo>> GetAdminsAsync(int accountId, long channelId)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         var participants = await client.Channels_GetParticipants(channel, new ChannelParticipantsAdmins());
 
@@ -878,22 +861,32 @@ public class ChannelService : IChannelService
 
     public async Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string title, string? about)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         title = (title ?? string.Empty).Trim();
-        about = string.IsNullOrWhiteSpace(about) ? null : about.Trim();
-
         if (string.IsNullOrWhiteSpace(title))
             throw new ArgumentException("频道标题不能为空", nameof(title));
 
-        await client.Channels_EditTitle(channel, title);
+        if (!string.Equals(channel.title, title, StringComparison.Ordinal))
+            await ApplyChannelChangeAsync(() => client.Channels_EditTitle(channel, title));
 
+        // null 表示保留原简介，空字符串表示用户主动清空。
         if (about != null)
-            await client.Messages_EditChatAbout(channel, about);
+            await ApplyChannelChangeAsync(() => client.Messages_EditChatAbout(channel, about.Trim()));
 
         return true;
+    }
+
+    private static async Task ApplyChannelChangeAsync(Func<Task> change)
+    {
+        try
+        {
+            await change();
+        }
+        catch (RpcException ex) when (ex.Message is "CHAT_NOT_MODIFIED" or "CHAT_ABOUT_NOT_MODIFIED")
+        {
+            // 仅跳过已生效的这一步，让同一次保存中的其他修改继续执行。
+        }
     }
 
     public async Task<bool> SetChannelPhotoAsync(
@@ -903,9 +896,7 @@ public class ChannelService : IChannelService
         string fileName,
         CancellationToken cancellationToken = default)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId, cancellationToken);
 
         if (fileStream == null)
             throw new ArgumentException("头像文件为空", nameof(fileStream));
@@ -921,11 +912,11 @@ public class ChannelService : IChannelService
             if (uploaded == null)
                 throw new InvalidOperationException("频道头像上传失败：上传结果为空");
 
-            await client.Channels_EditPhoto(channel, new InputChatUploadedPhoto
+            await ApplyChannelChangeAsync(() => client.Channels_EditPhoto(channel, new InputChatUploadedPhoto
             {
                 flags = InputChatUploadedPhoto.Flags.has_file,
                 file = uploaded
-            });
+            }));
 
             return true;
         }
@@ -937,9 +928,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> KickUserAsync(int accountId, long channelId, string username, bool permanentBan = false)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         username = (username ?? string.Empty).Trim().TrimStart('@');
         if (string.IsNullOrWhiteSpace(username))
@@ -959,9 +948,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> KickUserByUserIdAsync(int accountId, long channelId, long userId, bool permanentBan = false)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-        var channel = await GetChannelByIdAsync(client, channelId)
-            ?? throw new InvalidOperationException($"Channel {channelId} not found");
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         if (userId <= 0)
             throw new ArgumentException("请输入要踢出的用户 ID", nameof(userId));
@@ -1064,6 +1051,31 @@ public class ChannelService : IChannelService
         }
 
         return list.Distinct().ToList();
+    }
+
+    private async Task<(Client Client, Channel Channel)> GetRequiredChannelAsync(
+        int accountId, long channelId, CancellationToken cancellationToken = default)
+    {
+        var (client, channel) = await FindChannelAsync(accountId, channelId, cancellationToken);
+        if (channel == null)
+            throw new InvalidOperationException("执行账号找不到该频道，请同步频道并检查账号是否仍在频道内");
+        return (client, channel);
+    }
+
+    private Task<(Client Client, Channel? Channel)> FindChannelAsync(
+        int accountId, long channelId, CancellationToken cancellationToken = default)
+    {
+        // 只重试读取频道，确保后续写操作使用重连后的客户端且只执行一次。
+        return TelegramTransientConnectionRetry.ExecuteAsync(
+            async () =>
+            {
+                var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
+                var channel = await GetChannelByIdAsync(client, channelId);
+                return (client, channel);
+            },
+            () => _clientPool.RemoveClientAsync(accountId),
+            cancellationToken,
+            ex => _logger.LogWarning(ex, "账号 {AccountId} 读取频道 {ChannelId} 时连接中断，重建连接后重试一次", accountId, channelId));
     }
 
     private async Task<Channel?> GetChannelByIdAsync(Client client, long channelId)

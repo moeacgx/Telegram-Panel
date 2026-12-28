@@ -164,9 +164,9 @@ public static class PanelAdminApiEndpoints
 
         secured.MapGet("/channels", GetChannelsPageAsync);
         secured.MapGet("/channels/{id:int}", GetChannelDetailAsync);
-        secured.MapGet("/channels/{id:int}/admins", GetChannelAdminsAsync);
+        secured.MapGet("/channels/{id:int}/admins", GetChannelAdminsAsync).AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPost("/channels", CreateChannelAsync);
-        secured.MapPut("/channels/{id:int}", UpdateChannelAsync).DisableAntiforgery();
+        secured.MapPut("/channels/{id:int}", UpdateChannelAsync).DisableAntiforgery().AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPatch("/channels/{id:int}/group", SetChannelGroupAsync);
         secured.MapDelete("/channels/{id:int}", DeleteChannelAsync);
         secured.MapPost("/channels/batch/group", BatchSetChannelGroupAsync);
@@ -175,9 +175,9 @@ public static class PanelAdminApiEndpoints
         secured.MapPost("/channels/batch/admins", BatchSetChannelAdminsAsync);
         secured.MapPost("/channels/batch/kick", BatchKickChannelUsersAsync);
         secured.MapPost("/channels/sync", SyncChannelsAsync);
-        secured.MapPost("/channels/{id:int}/export-link", ExportChannelLinkAsync);
-        secured.MapPost("/channels/{id:int}/leave", LeaveChannelAsync);
-        secured.MapPost("/channels/{id:int}/disband", DisbandChannelAsync);
+        secured.MapPost("/channels/{id:int}/export-link", ExportChannelLinkAsync).AddEndpointFilter(HandleChannelOperationAsync);
+        secured.MapPost("/channels/{id:int}/leave", LeaveChannelAsync).AddEndpointFilter(HandleChannelOperationAsync);
+        secured.MapPost("/channels/{id:int}/disband", DisbandChannelAsync).AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPost("/channels/{id:int}/transfer-owner", TransferChannelOwnerAsync);
 
         secured.MapGet("/channel-groups", GetChannelGroupsAsync);
@@ -222,8 +222,8 @@ public static class PanelAdminApiEndpoints
         secured.MapDelete("/bot-channel-categories/{id:int}", DeleteBotChannelCategoryAsync);
         secured.MapGet("/bot-channels", GetBotChannelsPageAsync);
         secured.MapGet("/bot-channels/{id:int}", GetBotChannelDetailAsync);
-        secured.MapGet("/bot-channels/{id:int}/admins", GetBotChannelAdminsAsync);
-        secured.MapPut("/bot-channels/{id:int}", UpdateBotChannelAsync).DisableAntiforgery();
+        secured.MapGet("/bot-channels/{id:int}/admins", GetBotChannelAdminsAsync).AddEndpointFilter(HandleChannelOperationAsync);
+        secured.MapPut("/bot-channels/{id:int}", UpdateBotChannelAsync).DisableAntiforgery().AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPatch("/bot-channels/{id:int}/category", SetBotChannelCategoryAsync);
         secured.MapPost("/bot-channels/batch/category", BatchSetBotChannelCategoryAsync);
         secured.MapPost("/bot-channels/batch/delete", BatchDeleteBotChannelsAsync);
@@ -246,7 +246,7 @@ public static class PanelAdminApiEndpoints
         secured.MapPost("/bot-channels/tasks/admins-by-account", CreateBotAdminsByAccountTaskAsync);
         secured.MapPost("/bot-channels/tasks/admins-by-bot", CreateBotAdminsByBotTaskAsync);
         secured.MapPost("/bot-channels/sync", SyncBotChannelsAsync);
-        secured.MapPost("/bot-channels/{id:int}/export-link", ExportBotChannelLinkAsync);
+        secured.MapPost("/bot-channels/{id:int}/export-link", ExportBotChannelLinkAsync).AddEndpointFilter(HandleChannelOperationAsync);
 
         secured.MapGet("/tasks", GetTasksAsync);
         secured.MapGet("/tasks/{id:int}", GetTaskAsync);
@@ -3313,6 +3313,59 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(ToDetailDto(channel, memberships));
     }
 
+    private static async ValueTask<object?> HandleChannelOperationAsync(
+        EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var http = context.HttpContext;
+        try
+        {
+            return await next(context);
+        }
+        catch (Exception ex) when (!http.RequestAborted.IsCancellationRequested)
+        {
+            var (status, message) = ex switch
+            {
+                Microsoft.AspNetCore.Http.BadHttpRequestException badRequest => (badRequest.StatusCode, "频道请求无效，请检查提交内容和文件大小"),
+                JsonException or InvalidDataException => (400, "频道请求格式错误，请检查提交内容"),
+                DbUpdateException => (409, "本地保存失败，请先同步频道核对 Telegram 上的实际结果"),
+                TimeoutException or OperationCanceledException or { InnerException: TimeoutException } => (504, "Telegram 请求超时，请检查代理并同步频道核对结果"),
+                TL.RpcException or InvalidOperationException when ChannelOperationMessage(ex) is { } reason => (400, reason),
+                HttpRequestException or System.Net.Sockets.SocketException or IOException or WTelegram.WTException
+                    or { InnerException: System.Net.Sockets.SocketException or IOException } => (502, "Telegram 通信失败，请检查账号连接和代理"),
+                _ => (500, $"频道操作异常，请查看服务日志，请求编号 {http.TraceIdentifier}")
+            };
+            var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(PanelAdminApiEndpoints));
+            logger.Log(status >= 500 ? LogLevel.Error : LogLevel.Warning, ex,
+                "频道操作失败 {Method} {Path}，请求编号 {TraceId}", http.Request.Method, http.Request.Path, http.TraceIdentifier);
+            return Results.Json(new OperationResultDto(false, message), statusCode: status);
+        }
+    }
+
+    private static string? ChannelOperationMessage(Exception ex)
+    {
+        // 只返回可展示的摘要，避免将会话路径、代理或 Bot 请求详情带到页面。
+        var message = ex.Message;
+        if (message is "CHANNEL_PRIVATE" or "CHANNEL_INVALID" || message.Contains("chat not found", StringComparison.OrdinalIgnoreCase))
+            return "执行账号无法访问该频道，请同步频道并检查账号是否仍在频道内";
+        if (message.Contains("not enough rights", StringComparison.OrdinalIgnoreCase))
+            return "机器人权限不足，请检查频道管理员权限";
+        if (message.StartsWith("执行账号找不到该频道", StringComparison.Ordinal)
+            || message.StartsWith("公开用户名不可用", StringComparison.Ordinal)
+            || message.StartsWith("不支持的图片格式", StringComparison.Ordinal)
+            || message.StartsWith("暂不支持 TIFF/BigTIFF", StringComparison.Ordinal)
+            || message is "该机器人已停用" or "无法导出邀请链接（可能无权限）")
+            return message;
+
+        var (summary, _) = AccountTelegramToolsService.MapTelegramException(ex);
+        if (summary != "连接失败")
+            return summary;
+        if (ex is TL.RpcException && Regex.IsMatch(message, "^[A-Z0-9_]+$"))
+            return $"Telegram 拒绝了频道操作（{message}）";
+        if (message.StartsWith("Bot API 调用失败", StringComparison.Ordinal))
+            return "机器人操作失败，请检查机器人是否仍在频道内并拥有所需权限";
+        return null;
+    }
+
     private static async Task<IResult> GetChannelAdminsAsync(
         int id,
         ChannelManagementService channelManagement,
@@ -3688,6 +3741,9 @@ public static class PanelAdminApiEndpoints
         var title = (request.Title ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(title))
             return Results.BadRequest(new OperationResultDto(false, "频道名称不能为空"));
+        var username = request.IsPublic ? NormalizeUsername(request.Username) : null;
+        if (request.IsPublic && username == null)
+            return Results.BadRequest(new OperationResultDto(false, "公开频道需要设置用户名"));
         if (request.CategoryId is > 0 && await channelGroupManagement.GetGroupAsync(request.CategoryId.Value) == null)
             return Results.BadRequest(new OperationResultDto(false, "所选频道分组不存在，请刷新页面后重试"));
 
@@ -3695,9 +3751,20 @@ public static class PanelAdminApiEndpoints
         if (accountId is not > 0)
             return Results.BadRequest(new OperationResultDto(false, "该频道暂无可用执行账号"));
 
-        var about = NormalizeNullable(request.About);
-        await channelService.UpdateChannelInfoAsync(accountId.Value, channel.TelegramId, title, about);
-        await channelService.SetChannelVisibilityAsync(accountId.Value, channel.TelegramId, request.IsPublic, request.IsPublic ? NormalizeUsername(request.Username) : null);
+        var about = request.About == null ? channel.About : NormalizeNullable(request.About);
+        var aboutChanged = about != channel.About;
+        if (title != channel.Title || aboutChanged)
+        {
+            var newAbout = aboutChanged ? about ?? string.Empty : null;
+            await channelService.UpdateChannelInfoAsync(accountId.Value, channel.TelegramId, title, newAbout);
+        }
+
+        if (!string.Equals(username, NormalizeUsername(channel.Username), StringComparison.OrdinalIgnoreCase))
+        {
+            var updated = await channelService.SetChannelVisibilityAsync(accountId.Value, channel.TelegramId, request.IsPublic, username);
+            if (!updated)
+                return Results.BadRequest(new OperationResultDto(false, "执行账号找不到该频道，请同步频道后核对公开状态"));
+        }
         if (request.ForwardingAllowed.HasValue)
             await channelService.SetForwardingAllowedAsync(accountId.Value, channel.TelegramId, request.ForwardingAllowed.Value);
         if (request.Photo != null && request.Photo.Length > 0)
@@ -3708,7 +3775,7 @@ public static class PanelAdminApiEndpoints
 
         channel.Title = title;
         channel.About = about;
-        channel.Username = request.IsPublic ? NormalizeUsername(request.Username) : null;
+        channel.Username = username;
         channel.GroupId = request.CategoryId is > 0 ? request.CategoryId : null;
         await channelManagement.UpdateChannelAsync(channel);
         return Results.Ok(ToDto(channel));

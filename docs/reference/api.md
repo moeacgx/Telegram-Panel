@@ -352,12 +352,20 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 
 - `GET /api/panel/channels` / `GET /api/panel/groups`：列表和筛选
 - `GET /api/panel/channels/{id}` / `GET /api/panel/groups/{id}`：详情
+- `PUT /api/panel/channels/{id}`：修改频道资料、公开状态、分组、转发权限或头像
 - `POST /api/panel/channels` / `POST /api/panel/groups`：创建
 - `POST /api/panel/groups/{id}/admins/{userId}/kick`：从群组详情移除非创建者管理员并踢出成员
 - `GET /api/panel/bots`：Bot 列表
 - `GET /api/panel/bot-channels`：Bot 频道列表
 
 批量邀请、管理员变更、退出和解散等端点可在对应 Vue API 调用或 Endpoint 文件中查看。
+
+当前开发版的账号频道编辑接口接受表单或 JSON。标题必填，公开频道须提供用户名。
+`about` 缺省或为 `null` 时保留原简介，空字符串表示清空。保存成功返回 `200` 和频道记录。
+账号与 Bot 频道的编辑、读取管理员、导出链接，以及账号频道的退出和解散接口，
+失败时通过 `success=false` 和 `message` 说明原因。权限不足等业务错误返回 `400`，
+本地写入冲突返回 `409`，连接异常或超时可返回 `502` 或 `504`。
+遇到 `500` 时可用消息中的请求编号查服务日志。
 
 自当前开发版起，群组详情的管理员表可对非创建者执行
 `POST /api/panel/groups/{id}/admins/{userId}/kick`。端点不接受用户名、访问哈希或永久封禁
