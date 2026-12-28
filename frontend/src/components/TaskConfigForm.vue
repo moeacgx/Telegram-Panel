@@ -27,6 +27,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.userChatActive.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts([], parseAccountNumbers(forms.userChatActive.accountNumbersText))" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -208,6 +209,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.privateCreate.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts([], parseAccountNumbers(forms.privateCreate.accountNumbersText))" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -291,6 +293,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.publicize.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts([], parseAccountNumbers(forms.publicize.accountNumbersText))" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -442,6 +445,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.autoLoginEmail.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts([], parseAccountNumbers(forms.autoLoginEmail.accountNumbersText))" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -505,6 +509,7 @@ import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'v
 import { ElButton, ElCol, ElFormItem, ElInputNumber, ElOption, ElRadioButton, ElRadioGroup, ElRow, ElSelect, ElText, ElUpload, ElMessage } from 'element-plus'
 import type { UploadFile } from 'element-plus'
 import { panelApi } from '@/api/panel'
+import SelectedAccountAvatars from './SelectedAccountAvatars.vue'
 import type { AccountCategory, DataDictionary, OperationAccount, SimpleCategory } from '@/api/types'
 
 type AvatarSource = 'none' | 'fixed' | 'dictionary'

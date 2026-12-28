@@ -24,7 +24,14 @@
         <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </div>
       <el-table v-loading="loading" :data="rows" stripe>
-        <el-table-column v-if="isColumnVisible('name')" prop="name" label="名称" min-width="180" />
+        <el-table-column v-if="isColumnVisible('name')" label="名称" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar kind="bot" :id="row.id" :name="row.name" :version="row.lastSyncAt" />
+              <div class="cell-main">{{ row.name }}</div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column v-if="isColumnVisible('username')" label="用户名" min-width="160">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
         </el-table-column>
@@ -50,7 +57,13 @@
 
     <el-dialog v-model="edit.visible" title="编辑机器人" width="520px">
       <el-form label-width="88px">
-        <el-form-item label="名称"><el-input v-model="edit.form.name" /></el-form-item>
+        <el-form-item label="名称">
+          <div v-if="edit.row" class="tg-identity edit-title">
+            <TelegramAvatar kind="bot" :id="edit.row.id" :name="edit.form.name || edit.row.name" :version="edit.row.lastSyncAt" />
+            <el-input v-model="edit.form.name" />
+          </div>
+          <el-input v-else v-model="edit.form.name" />
+        </el-form-item>
         <el-form-item label="用户名"><el-input v-model="edit.form.username" /></el-form-item>
         <el-form-item label="新 Token"><el-input v-model="edit.form.token" show-password placeholder="留空则不修改 Token" /></el-form-item>
       </el-form>
@@ -69,6 +82,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type { BotManagementItem } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { usePersistentColumnVisibility, type ColumnVisibilityOption } from '@/utils/columnVisibility'
@@ -197,5 +211,14 @@ onMounted(load)
 
 .ml-2 {
   margin-left: 8px;
+}
+
+.edit-title {
+  width: 100%;
+}
+
+.edit-title :deep(.el-input) {
+  flex: 1;
+  min-width: 0;
 }
 </style>

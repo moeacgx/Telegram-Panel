@@ -2,10 +2,9 @@
   <el-card shadow="never" class="page-card create-card">
     <el-form label-width="104px">
       <el-form-item label="选择账号">
-        <el-select v-model="form.accountId" class="full">
+        <OperationAccountSelect v-model="form.accountId" class="full" :accounts="accounts">
           <el-option label="-- 请选择账号 --" :value="0" />
-          <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-        </el-select>
+        </OperationAccountSelect>
       </el-form-item>
       <el-form-item :label="`${kindName}分类`">
         <el-select v-model="form.categoryId" class="full">
@@ -52,6 +51,7 @@ import { ElMessage } from 'element-plus'
 import { panelApi } from '@/api/panel'
 import { extractApiErrorMessage } from '@/api/client'
 import { showRiskWarning } from '@/utils/riskWarning'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { OperationAccount, SimpleCategory } from '@/api/types'
 
 type Kind = 'channel' | 'group'
@@ -72,11 +72,6 @@ const form = reactive({
   username: '',
   allowForwarding: true,
 })
-
-function accountLabel(account: OperationAccount) {
-  const name = account.nickname || account.displayPhone
-  return account.username ? `#${account.displayNumber} ${name} (@${account.username})` : `#${account.displayNumber} ${name}`
-}
 
 async function loadMeta() {
   accounts.value = (await panelApi.operationAccounts()).filter((x) => x.isActive)
@@ -154,4 +149,5 @@ onMounted(loadMeta)
 .full {
   width: 100%;
 }
+
 </style>

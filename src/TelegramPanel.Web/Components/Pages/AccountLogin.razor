@@ -156,7 +156,10 @@
                         <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">
                             登录成功并保存到数据库！
                         </MudAlert>
-                        <MudText Typo="Typo.body2" Class="mt-2"><strong>手机号：</strong>@phoneNumber</MudText>
+                        <MudText Typo="Typo.body2" Class="mt-2">
+                            <EntityAvatar Kind="account" Id="savedAccountId" Name="@(username ?? phoneNumber)" Class="mr-2" />
+                            <strong>手机号：</strong>@phoneNumber
+                        </MudText>
                         <MudText Typo="Typo.body2"><strong>用户名：</strong>@(username ?? "无")</MudText>
                         <MudText Typo="Typo.body2"><strong>用户ID：</strong>@userId</MudText>
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/accounts" Class="mt-3">
@@ -222,6 +225,7 @@
     private string? username = "";
     private long userId = 0;
     private int accountId = 0;
+    private int savedAccountId;
     private LoginStep currentStep = LoginStep.Phone;
 
     private bool ProxyRouteLocked =>
@@ -404,6 +408,7 @@
         }
 
         accountId = 0;
+        savedAccountId = 0;
         phoneNumber = "";
         verificationCode = "";
         password = "";
@@ -707,6 +712,7 @@
                 _pageCts.Token);
 
             // 设置显示信息
+            savedAccountId = stagedAccount.Id;
             username = accountInfo.Username;
             userId = accountInfo.TelegramUserId;
 

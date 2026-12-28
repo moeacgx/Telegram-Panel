@@ -1,4 +1,5 @@
 import { api } from './client'
+import { refreshAvatar } from './avatars'
 import type {
   AccountCategory,
   AccessTokenOverview,
@@ -174,7 +175,10 @@ export const panelApi = {
   updateAccount: (id: number, payload: { remark?: string | null; twoFactorPassword?: string | null; categoryId?: number | null; deviceProfileKey?: string | null }) =>
     api.put<AccountDetail>(`/accounts/${id}`, payload).then((r) => r.data),
   setAccountActive: (id: number, isActive: boolean) =>
-    api.patch<OperationResult>(`/accounts/${id}/active`, { isActive }).then((r) => r.data),
+    api.patch<OperationResult>(`/accounts/${id}/active`, { isActive }).then(({ data }) => {
+      refreshAvatar('account', id)
+      return data
+    }),
   deleteAccount: (id: number) => api.delete<OperationResult>(`/accounts/${id}`).then((r) => r.data),
   refreshTelegramStatus: (id: number) =>
     api.post<TelegramStatus>(`/accounts/${id}/telegram-status`, { probeCreateChannel: false }, { timeout: 300_000 }).then((r) => r.data),
@@ -218,7 +222,10 @@ export const panelApi = {
   createChatMembershipTask: (payload: CreateChatMembershipTaskRequest) =>
     api.post<BatchTask>('/accounts/chat-membership/tasks', payload).then((r) => r.data),
   updateAccountProfile: (id: number, form: FormData) =>
-    api.post<OperationResult>(`/accounts/${id}/profile`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.post<OperationResult>(`/accounts/${id}/profile`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('avatar')) refreshAvatar('account', id)
+      return data
+    }),
   batchUpdateProfile: (payload: {
     accountIds: number[]
     mode: 'nickname' | 'bio' | 'username'
@@ -229,7 +236,12 @@ export const panelApi = {
     appendPhoneLast4WhenDuplicate?: boolean | null
   }) => api.post<AccountBatchOperationResult>('/accounts/batch/profile', payload, { timeout: 120_000 }).then((r) => r.data),
   batchUpdateAvatar: (form: FormData) =>
-    api.post<AccountBatchOperationResult>('/accounts/batch/avatar', form, { timeout: 300_000 }).then((r) => r.data),
+    api.post<AccountBatchOperationResult>('/accounts/batch/avatar', form, { timeout: 300_000 }).then(({ data }) => {
+      for (const item of data.items) {
+        if (item.success) refreshAvatar('account', item.accountId)
+      }
+      return data
+    }),
   changeTwoFactorPassword: (payload: {
     accountIds: number[]
     currentPassword?: string | null
@@ -455,7 +467,10 @@ export const panelApi = {
     ignoreRiskWarning: boolean
   }) => api.post<ChannelListItem>('/channels', payload, { timeout: 120_000 }).then((r) => r.data),
   updateChannel: (id: number, form: FormData) =>
-    api.put<ChannelListItem>(`/channels/${id}`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.put<ChannelListItem>(`/channels/${id}`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('photo')) refreshAvatar('channel', id)
+      return data
+    }),
   setChannelGroup: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/channels/${id}/group`, { categoryId }).then((r) => r.data),
   deleteChannel: (id: number) => api.delete<OperationResult>(`/channels/${id}`).then((r) => r.data),
@@ -519,7 +534,10 @@ export const panelApi = {
     ignoreRiskWarning: boolean
   }) => api.post<GroupListItem>('/groups', payload, { timeout: 120_000 }).then((r) => r.data),
   updateGroup: (id: number, form: FormData) =>
-    api.put<GroupListItem>(`/groups/${id}`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.put<GroupListItem>(`/groups/${id}`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('photo')) refreshAvatar('group', id)
+      return data
+    }),
   setGroupCategory: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/groups/${id}/category`, { categoryId }).then((r) => r.data),
   deleteGroup: (id: number) => api.delete<OperationResult>(`/groups/${id}`).then((r) => r.data),
@@ -563,9 +581,15 @@ export const panelApi = {
   createBot: (payload: { name: string; token: string; username?: string | null }) =>
     api.post<BotManagementItem>('/bots', payload, { timeout: 120_000 }).then((r) => r.data),
   updateBot: (id: number, payload: { name: string; token?: string | null; username?: string | null }) =>
-    api.put<BotManagementItem>(`/bots/${id}`, payload, { timeout: 120_000 }).then((r) => r.data),
+    api.put<BotManagementItem>(`/bots/${id}`, payload, { timeout: 120_000 }).then(({ data }) => {
+      if (payload.token) refreshAvatar('bot', id)
+      return data
+    }),
   setBotActive: (id: number, isActive: boolean) =>
-    api.patch<OperationResult>(`/bots/${id}/active`, { isActive }, { timeout: 120_000 }).then((r) => r.data),
+    api.patch<OperationResult>(`/bots/${id}/active`, { isActive }, { timeout: 120_000 }).then(({ data }) => {
+      refreshAvatar('bot', id)
+      return data
+    }),
   deleteBot: (id: number) => api.delete<OperationResult>(`/bots/${id}`).then((r) => r.data),
 
   botChannelCategories: () => api.get<SimpleCategory[]>('/bot-channel-categories').then((r) => r.data),
@@ -588,7 +612,10 @@ export const panelApi = {
   botChannelAdmins: (id: number, botId: number) =>
     api.get<ChatAdmin[]>(`/bot-channels/${id}/admins`, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
   updateBotChannel: (id: number, botId: number, form: FormData) =>
-    api.put<BotChannelListItem>(`/bot-channels/${id}`, form, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
+    api.put<BotChannelListItem>(`/bot-channels/${id}`, form, { params: { botId }, timeout: 120_000 }).then(({ data }) => {
+      if (form.has('avatar')) refreshAvatar('bot-channel', id)
+      return data
+    }),
   setBotChannelCategory: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/bot-channels/${id}/category`, { categoryId }).then((r) => r.data),
   batchSetBotChannelCategory: (ids: number[], categoryId: number | null) =>
@@ -646,7 +673,11 @@ export const panelApi = {
   createBotAdminsByBotTask: (payload: { botId: number; ids: number[]; userIds: number[]; rights: BotAdminRightsPayload }) =>
     api.post<BatchTask>('/bot-channels/tasks/admins-by-bot', payload).then((r) => r.data),
   syncBotChannels: (botId: number) =>
-    api.post<OperationResult>('/bot-channels/sync', { botId }, { timeout: 120_000 }).then((r) => r.data),
+    api.post<OperationResult>('/bot-channels/sync', { botId }, { timeout: 120_000 }).then(({ data }) => {
+      refreshAvatar('bot', botId)
+      refreshAvatar('bot-channel')
+      return data
+    }),
   exportBotChannelLink: (id: number, botId: number) =>
     api.post<LinkResult>(`/bot-channels/${id}/export-link`, {}, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
 }

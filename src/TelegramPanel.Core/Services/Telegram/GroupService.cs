@@ -21,6 +21,7 @@ public class GroupService : IGroupService
     private readonly IAccountProxyResolver _proxyResolver;
     private readonly ILogger<GroupService> _logger;
     private readonly ISessionPathResolver _sessionPathResolver;
+    private readonly TelegramAvatarCache _avatars;
 
     public GroupService(
         ITelegramClientPool clientPool,
@@ -28,7 +29,8 @@ public class GroupService : IGroupService
         IConfiguration configuration,
         IAccountProxyResolver proxyResolver,
         ILogger<GroupService> logger,
-        ISessionPathResolver sessionPathResolver)
+        ISessionPathResolver sessionPathResolver,
+        TelegramAvatarCache avatars)
     {
         _clientPool = clientPool;
         _accountManagement = accountManagement;
@@ -36,6 +38,7 @@ public class GroupService : IGroupService
         _proxyResolver = proxyResolver;
         _logger = logger;
         _sessionPathResolver = sessionPathResolver;
+        _avatars = avatars;
     }
 
     public async Task<List<GroupInfo>> GetOwnedGroupsAsync(int accountId)
@@ -113,12 +116,14 @@ public class GroupService : IGroupService
         var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
 
         var groups = new List<GroupInfo>();
+        var startedAt = DateTime.UtcNow;
         var dialogs = await ExecuteTelegramRequestAsync(
             accountId,
             "拉取频道/群组对话列表",
             () => client.Messages_GetAllDialogs(),
             cancellationToken,
             resetClientOnTimeout: true);
+        _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt);
 
         foreach (var (_, chat) in dialogs.chats)
         {
@@ -497,6 +502,7 @@ public class GroupService : IGroupService
                 flags = InputChatUploadedPhoto.Flags.has_file,
                 file = uploaded
             });
+            _avatars.Uploaded(TelegramAvatarCache.ChatKey(group.id, group: true), encoded, chat: true);
 
             return true;
         }
@@ -1329,7 +1335,7 @@ public class GroupService : IGroupService
                     LastName: u?.last_name,
                     IsCreator: isCreator,
                     Rank: null
-                ));
+                ) { AvatarPeer = u });
             }
 
             return list
@@ -1373,7 +1379,7 @@ public class GroupService : IGroupService
                     LastName: u?.last_name,
                     IsCreator: isCreator,
                     Rank: rank
-                ));
+                ) { AvatarPeer = u });
             }
 
             return list

@@ -36,10 +36,13 @@
                     <MudStack Spacing="1">
                         @foreach (var bot in options)
                         {
-                            <MudCheckBox T="bool"
-                                         Label="@BuildBotLabel(bot)"
-                                         Value="@IsChecked(bot.Id)"
-                                         ValueChanged="@(value => SetChecked(bot.Id, value))" />
+                            <div class="d-flex align-center">
+                                <EntityAvatar Kind="bot" Id="bot.Id" Name="@bot.Name" Size="24" Version="bot.LastSyncAt" Class="mr-2" />
+                                <MudCheckBox T="bool"
+                                             Label="@BuildBotLabel(bot)"
+                                             Value="@IsChecked(bot.Id)"
+                                             ValueChanged="@(value => SetChecked(bot.Id, value))" />
+                            </div>
                         }
                     </MudStack>
                 </MudPaper>

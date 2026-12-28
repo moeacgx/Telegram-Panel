@@ -528,6 +528,7 @@ public sealed class AccountLoginProxyCoordinator
         if (existing == null)
             return null;
 
+        using var connection = await TelegramConnectionGate.EnterAsync(existing.Id, cancellationToken);
         await _accountManagement.SetAccountActiveStatusAsync(existing.Id, false);
         try
         {

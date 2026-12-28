@@ -3,8 +3,20 @@
     <el-card shadow="never" class="page-card">
       <div class="toolbar">
         <el-select v-model="filters.botId" class="resource-filter" placeholder="选择机器人" @change="onBotFilterChanged">
+          <template #label="{ label, value }">
+            <span v-if="findBot(value)" class="tg-identity compact select-identity">
+              <TelegramAvatar kind="bot" :id="Number(value)" :name="botAvatarName(value)" :version="findBot(value)?.lastSyncAt" :size="24" />
+              <span class="select-label-text">{{ label }}</span>
+            </span>
+            <span v-else class="select-label-text">{{ label }}</span>
+          </template>
           <el-option label="全部机器人" :value="0" />
-          <el-option v-for="bot in bots" :key="bot.id" :label="bot.name" :value="bot.id" />
+          <el-option v-for="bot in bots" :key="bot.id" :label="bot.name" :value="bot.id">
+            <div class="tg-identity compact option-identity">
+              <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :version="bot.lastSyncAt" :size="24" />
+              <span class="option-label-text">{{ bot.name }}</span>
+            </div>
+          </el-option>
         </el-select>
         <el-select v-model="filters.categoryId" class="filter" placeholder="分类" @change="reloadFirst">
           <el-option label="全部分类" :value="0" />
@@ -57,8 +69,24 @@
 
       <el-table ref="tableRef" v-loading="loading" :data="rows" stripe row-key="id" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="46" />
-        <el-table-column v-if="isColumnVisible('title')" label="频道名称" min-width="220">
-          <template #default="{ row }"><div class="cell-main">{{ row.title }}</div></template>
+        <el-table-column v-if="isColumnVisible('title')" label="频道名称" min-width="260">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar kind="bot-channel" :id="row.id" :name="row.title" :version="row.syncedAt" />
+              <div class="resource-title">
+                <div class="cell-main">{{ row.title }}</div>
+                <div v-if="row.boundBots?.length" class="bound-bots">
+                  <span v-for="bot in visibleBoundBots(row)" :key="bot.id" class="bound-bot">
+                    <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :size="24" />
+                    <span class="bound-bot-name">{{ bot.name }}</span>
+                  </span>
+                  <el-tooltip v-if="row.boundBots.length > 2" :content="hiddenBoundBotsTitle(row)" placement="top">
+                    <span class="bound-bot-more">+{{ row.boundBots.length - 2 }}</span>
+                  </el-tooltip>
+                </div>
+              </div>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column v-if="isColumnVisible('username')" label="用户名" width="150">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
@@ -150,7 +178,12 @@
       <el-skeleton v-if="detail.loading" :rows="8" animated />
       <template v-else-if="detail.row">
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="频道名称">{{ detail.remoteInfo?.title || detail.row.title }}</el-descriptions-item>
+        <el-descriptions-item label="频道名称">
+          <div class="tg-identity">
+            <TelegramAvatar kind="bot-channel" :id="detail.row.id" :name="detail.remoteInfo?.title || detail.row.title" :version="detail.row.syncedAt" :size="56" />
+            <span class="detail-title">{{ detail.remoteInfo?.title || detail.row.title }}</span>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="Telegram ID">{{ detail.remoteInfo?.telegramId || detail.row.telegramId }}</el-descriptions-item>
         <el-descriptions-item label="用户名">{{ (detail.remoteInfo?.username || detail.row.username) ? `@${detail.remoteInfo?.username || detail.row.username}` : '-' }}</el-descriptions-item>
         <el-descriptions-item label="类型">{{ detail.row.isBroadcast ? '频道' : '群组' }}</el-descriptions-item>
@@ -160,6 +193,15 @@
         <el-descriptions-item label="状态说明">{{ statusTitle(detail.row) }}</el-descriptions-item>
         <el-descriptions-item label="最后同步">{{ formatTime(detail.row.syncedAt) }}</el-descriptions-item>
         <el-descriptions-item label="简介">{{ detail.remoteInfo?.description || detail.row.about || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="已绑定 Bot" :span="2">
+          <div v-if="detail.row.boundBots?.length" class="bound-bots">
+            <span v-for="bot in detail.row.boundBots" :key="bot.id" class="bound-bot">
+              <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :size="24" />
+              <span class="bound-bot-name">{{ botLabel(bot) }}</span>
+            </span>
+          </div>
+          <span v-else>-</span>
+        </el-descriptions-item>
       </el-descriptions>
 
       <el-divider content-position="left">管理员</el-divider>
@@ -173,7 +215,14 @@
             <el-tag size="small" :type="row.isCreator ? 'success' : 'primary'">{{ row.isCreator ? '创建者' : '管理员' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="昵称" min-width="160" prop="displayName" />
+        <el-table-column label="昵称" min-width="180">
+          <template #default="{ row }">
+            <div class="tg-identity compact">
+              <TelegramAvatar kind="bot-channel" :id="detail.row?.id" :user-id="row.userId" :name="row.displayName" :version="detail.adminsVersion" :size="24" />
+              <span>{{ row.displayName }}</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="用户名" min-width="150">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
         </el-table-column>
@@ -195,7 +244,11 @@
     <el-dialog v-model="channelEditor.visible" title="编辑频道" width="620px" destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="频道标题">
-          <el-input v-model="channelEditor.title" />
+          <div v-if="channelEditor.row" class="tg-identity edit-title">
+            <TelegramAvatar kind="bot-channel" :id="channelEditor.row.id" :name="channelEditor.title || channelEditor.row.title" :version="channelEditor.row.syncedAt" />
+            <el-input v-model="channelEditor.title" />
+          </div>
+          <el-input v-else v-model="channelEditor.title" />
         </el-form-item>
         <el-form-item label="频道简介（可选）">
           <el-input v-model="channelEditor.about" type="textarea" :rows="4" />
@@ -249,9 +302,7 @@
           <div v-if="inviteDialog.accountMode === 'auto'" class="muted mt-2">自动模式会按 Bot 频道管理员匹配可执行账号。</div>
         </el-form-item>
         <el-form-item v-if="inviteDialog.accountMode === 'account'" label="执行账号">
-          <el-select v-model="inviteDialog.selectedAccountId" class="full" filterable>
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          <OperationAccountSelect v-model="inviteDialog.selectedAccountId" class="full" filterable :accounts="accounts" />
         </el-form-item>
         <el-form-item v-if="inviteDialog.accountMode === 'category'" label="账号分组">
           <el-select v-model="inviteDialog.accountCategoryId" class="full" filterable>
@@ -300,10 +351,9 @@
           </div>
         </el-form-item>
         <el-form-item label="执行账号">
-          <el-select v-model="adminsByAccount.selectedAccountId" class="full">
+          <OperationAccountSelect v-model="adminsByAccount.selectedAccountId" class="full" :accounts="accounts">
             <el-option label="自动选择（按频道）" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          </OperationAccountSelect>
         </el-form-item>
         <el-form-item label="管理员用户名">
           <el-input v-model="adminsByAccount.usernamesText" type="textarea" :rows="6" placeholder="每行一个 username 或 @username" />
@@ -422,10 +472,9 @@
         </el-alert>
         <template v-if="banDialog.executeMode === 'account'">
           <el-form-item label="执行账号">
-            <el-select v-model="banDialog.selectedAccountId" class="full">
+            <OperationAccountSelect v-model="banDialog.selectedAccountId" class="full" :accounts="accounts">
               <el-option label="自动选择（按频道）" :value="0" />
-              <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-            </el-select>
+            </OperationAccountSelect>
           </el-form-item>
           <el-alert
             class="mb-3"
@@ -455,7 +504,10 @@
         </div>
         <el-checkbox-group v-model="deleteBindings.selectedBotIds" class="delete-bot-list">
           <el-checkbox v-for="bot in deleteBindings.bots" :key="bot.id" :value="bot.id">
-            {{ botLabel(bot) }}
+            <span class="tg-identity compact">
+              <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :size="24" />
+              <span>{{ botLabel(bot) }}</span>
+            </span>
           </el-checkbox>
         </el-checkbox-group>
       </template>
@@ -483,6 +535,8 @@ import type { UploadFile } from 'element-plus'
 import { ArrowDown, CircleCheck, Delete, Edit, Link, MoreFilled, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { BotBinding, BotChannelListItem, BotChannelRemoteInfo, BotManagementItem, ChatAdmin, NumberPreset, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
@@ -564,6 +618,7 @@ const detail = reactive({
   visible: false,
   loading: false,
   adminsLoading: false,
+  adminsVersion: 0,
   row: null as BotChannelListItem | null,
   remoteInfo: null as BotChannelRemoteInfo | null,
   admins: [] as ChatAdmin[],
@@ -767,9 +822,21 @@ function statusTitle(row: BotChannelListItem) {
   return `最近检测：${checkedAt}；失败原因：${row.channelStatusError || '检测失败'}`
 }
 
-function accountLabel(account: OperationAccount) {
-  const name = account.nickname || account.displayPhone
-  return account.username ? `#${account.displayNumber} ${name} (@${account.username})` : `#${account.displayNumber} ${name}`
+function findBot(value: unknown) {
+  const id = Number(value)
+  return id > 0 ? bots.value.find((bot) => bot.id === id) : undefined
+}
+
+function botAvatarName(value: unknown) {
+  return findBot(value)?.name || ''
+}
+
+function visibleBoundBots(row: BotChannelListItem) {
+  return row.boundBots.slice(0, 2)
+}
+
+function hiddenBoundBotsTitle(row: BotChannelListItem) {
+  return row.boundBots.slice(2).map((bot) => botLabel(bot)).join('、')
 }
 
 async function sync() {
@@ -827,29 +894,38 @@ function checkSelectedStatus() {
 }
 
 async function openDetail(row: BotChannelListItem) {
+  const botId = filters.botId
   detail.row = row
   detail.remoteInfo = null
   detail.admins = []
+  detail.adminsLoading = false
   detail.visible = true
-  if (filters.botId <= 0) return
-  detail.loading = true
+  detail.loading = botId > 0
+  if (botId <= 0) return
   try {
-    const payload = await panelApi.botChannelDetail(row.id, filters.botId)
+    const payload = await panelApi.botChannelDetail(row.id, botId)
+    if (detail.row?.id !== row.id || filters.botId !== botId) return
     detail.row = payload.channel
     detail.remoteInfo = payload.remoteInfo || null
   } finally {
-    detail.loading = false
+    if (detail.row?.id === row.id) detail.loading = false
   }
   await loadDetailAdmins()
 }
 
 async function loadDetailAdmins() {
   if (!detail.row || filters.botId <= 0) return
+  const id = detail.row.id
+  const botId = filters.botId
   detail.adminsLoading = true
   try {
-    detail.admins = await panelApi.botChannelAdmins(detail.row.id, filters.botId)
+    const admins = await panelApi.botChannelAdmins(id, botId)
+    if (detail.row?.id === id && filters.botId === botId) {
+      detail.admins = admins
+      detail.adminsVersion = Date.now()
+    }
   } finally {
-    detail.adminsLoading = false
+    if (detail.row?.id === id) detail.adminsLoading = false
   }
 }
 
@@ -1506,5 +1582,75 @@ onMounted(async () => {
 
 .mt-2 {
   margin-top: 8px;
+}
+
+.resource-title {
+  min-width: 0;
+}
+
+.detail-title {
+  font-weight: 600;
+}
+
+.edit-title {
+  width: 100%;
+}
+
+.edit-title :deep(.el-input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.bound-bots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+
+.bound-bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.bound-bot-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bound-bot-more {
+  font-size: 12px;
+  color: var(--el-color-primary);
+  cursor: default;
+}
+
+.select-label-text,
+.option-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-identity {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.option-identity {
+  height: 34px;
+}
+
+@media (max-width: 640px) {
+  .bound-bot-name {
+    max-width: 84px;
+  }
 }
 </style>

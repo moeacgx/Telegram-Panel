@@ -489,6 +489,7 @@ builder.Services.AddSingleton<IManagedWarpProvisioner>(sp => sp.GetRequiredServi
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WgcfWarpService>());
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<DataSyncService>();
+builder.Services.AddScoped<PanelAvatarService>();
 builder.Services.AddScoped<UiPreferencesService>();
 builder.Services.AddScoped<BotAdminPresetsService>();
 builder.Services.AddScoped<BotChannelAdminDefaultsService>();
@@ -535,7 +536,8 @@ builder.Services.AddHostedService<AccountOnlineBackgroundService>();
 builder.Services.AddHostedService<AccountStatusAutoRefreshBackgroundService>();
 builder.Services.AddHostedService<BotAutoSyncBackgroundService>();
 builder.Services.AddHostedService<TelegramPanel.Web.Services.WebhookRegistrationService>();
-builder.Services.AddHttpClient<TelegramBotApiClient>();
+// Bot API 路径中包含令牌，关闭默认的完整 URL 日志。
+builder.Services.AddHttpClient<TelegramBotApiClient>().RemoveAllLoggers();
 builder.Services.AddHttpClient<TelegramPanel.Web.Services.CloudMailClient>();
 builder.Services.AddHttpClient(nameof(TelegramPanelAiService));
 builder.Services.AddScoped<TelegramPanel.Modules.ITelegramEmailCodeService, TelegramPanel.Web.Services.TelegramEmailCodeService>();

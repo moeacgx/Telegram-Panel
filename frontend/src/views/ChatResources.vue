@@ -2,10 +2,9 @@
   <div>
     <el-card shadow="never" class="page-card">
       <div class="toolbar">
-        <el-select v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" @change="onAccountFilterChanged">
+        <OperationAccountSelect v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" @change="onAccountFilterChanged" :accounts="accounts">
           <el-option label="全部账号" :value="0" />
-          <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-        </el-select>
+        </OperationAccountSelect>
         <el-select v-model="filters.type" class="filter" :placeholder="`${kindName}类型`" @change="reloadFirst">
           <el-option label="全部" value="all" />
           <el-option label="公开" value="public" />
@@ -63,10 +62,15 @@
 
       <el-table ref="tableRef" v-loading="loading" :data="rows" stripe row-key="id" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="46" />
-        <el-table-column v-if="isColumnVisible('title')" :label="`${kindName}名称`" min-width="240">
+        <el-table-column v-if="isColumnVisible('title')" :label="`${kindName}名称`" min-width="260">
           <template #default="{ row }">
-            <div class="cell-main">{{ row.title }}</div>
-            <div v-if="row.about" class="cell-sub">{{ truncate(row.about, 56) }}</div>
+            <div class="tg-identity">
+              <TelegramAvatar :kind="kind" :id="row.id" :name="row.title" :version="row.syncedAt" />
+              <div class="resource-title">
+                <div class="cell-main">{{ row.title }}</div>
+                <div v-if="row.about" class="cell-sub">{{ truncate(row.about, 56) }}</div>
+              </div>
+            </div>
           </template>
         </el-table-column>
         <el-table-column v-if="isColumnVisible('username')" label="用户名" min-width="140">
@@ -91,8 +95,14 @@
             <el-tag size="small" :type="roleTagType(currentRole(row))">{{ currentRoleText(row) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="isColumnVisible('creator')" label="创建账号" min-width="130">
-          <template #default="{ row }">{{ row.creatorDisplayPhone || (row.creatorAccountId ? `账号 ${row.creatorAccountId}` : '-') }}</template>
+        <el-table-column v-if="isColumnVisible('creator')" label="创建账号" min-width="150">
+          <template #default="{ row }">
+            <div v-if="row.creatorAccountId" class="tg-identity compact">
+              <TelegramAvatar kind="account" :id="row.creatorAccountId" :name="row.creatorDisplayPhone || `账号 ${row.creatorAccountId}`" :size="24" />
+              <span>{{ row.creatorDisplayPhone || `账号 ${row.creatorAccountId}` }}</span>
+            </div>
+            <span v-else>-</span>
+          </template>
         </el-table-column>
         <el-table-column v-if="isColumnVisible('syncedAt')" label="最后同步" width="180">
           <template #default="{ row }">{{ formatTime(row.syncedAt) }}</template>
@@ -147,12 +157,23 @@
       <el-skeleton v-if="detail.loading" :rows="8" animated />
       <template v-else-if="detail.row">
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="名称">{{ detail.row.title }}</el-descriptions-item>
+        <el-descriptions-item label="名称">
+          <div class="tg-identity">
+            <TelegramAvatar :kind="kind" :id="detail.row.id" :name="detail.row.title" :version="detail.row.syncedAt" :size="56" />
+            <span class="detail-title">{{ detail.row.title }}</span>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="Telegram ID">{{ detail.row.telegramId }}</el-descriptions-item>
         <el-descriptions-item label="用户名">{{ detail.row.username ? `@${detail.row.username}` : '-' }}</el-descriptions-item>
         <el-descriptions-item label="分类">{{ rowCategoryName(detail.row) || '未分类' }}</el-descriptions-item>
         <el-descriptions-item label="成员数">{{ detail.row.memberCount }}</el-descriptions-item>
-        <el-descriptions-item label="创建者">{{ detail.row.creatorDisplayPhone || (detail.row.creatorAccountId ? `账号 ${detail.row.creatorAccountId}` : '（非系统创建）') }}</el-descriptions-item>
+        <el-descriptions-item label="创建者">
+          <div v-if="detail.row.creatorAccountId" class="tg-identity compact">
+            <TelegramAvatar kind="account" :id="detail.row.creatorAccountId" :name="detail.row.creatorDisplayPhone || `账号 ${detail.row.creatorAccountId}`" :size="24" />
+            <span>{{ detail.row.creatorDisplayPhone || `账号 ${detail.row.creatorAccountId}` }}</span>
+          </div>
+          <span v-else>（非系统创建）</span>
+        </el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ formatTime(detail.row.createdAt || detail.row.systemCreatedAtUtc) }}</el-descriptions-item>
         <el-descriptions-item label="最后同步">{{ formatTime(detail.row.syncedAt) }}</el-descriptions-item>
         <el-descriptions-item label="简介">{{ detail.row.about || '-' }}</el-descriptions-item>
@@ -160,7 +181,7 @@
 
       <el-divider content-position="left">管理员</el-divider>
       <div class="toolbar compact mb-3">
-        <el-button :icon="Refresh" :loading="detail.adminsLoading" :disabled="detail.adminKickLoadingGroupId !== null" @click="loadDetailAdmins">刷新</el-button>
+        <el-button :icon="Refresh" :loading="detail.adminsLoading" :disabled="detail.adminKickLoadingGroupId !== null" @click="loadDetailAdmins()">刷新</el-button>
         <span class="muted">{{ detail.admins.length ? `共 ${detail.admins.length} 个管理员` : '暂无管理员数据（或无权限获取）' }}</span>
       </div>
       <el-table v-if="detail.admins.length" :data="detail.admins" stripe max-height="240">
@@ -169,7 +190,14 @@
             <el-tag size="small" :type="row.isCreator ? 'success' : 'primary'">{{ row.isCreator ? '创建者' : '管理员' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="昵称" min-width="160" prop="displayName" />
+        <el-table-column label="昵称" min-width="180">
+          <template #default="{ row }">
+            <div class="tg-identity compact">
+              <TelegramAvatar :kind="kind" :id="detail.row?.id" :user-id="row.userId" :name="row.displayName" :version="detail.adminsVersion" :size="24" />
+              <span>{{ row.displayName }}</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="用户名" min-width="150">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
         </el-table-column>
@@ -200,8 +228,13 @@
         <span class="muted">{{ detail.accounts.length ? `共 ${detail.accounts.length} 个本系统账号` : '暂无本系统账号关联' }}</span>
       </div>
       <el-table v-if="detail.accounts.length" :data="detail.accounts" stripe max-height="240">
-        <el-table-column label="手机号" min-width="160">
-          <template #default="{ row }">{{ row.displayPhone || `账号 ${row.accountId}` }}</template>
+        <el-table-column label="手机号" min-width="180">
+          <template #default="{ row }">
+            <div class="tg-identity compact">
+              <TelegramAvatar kind="account" :id="row.accountId" :name="row.displayPhone || `账号 ${row.accountId}`" :version="row.syncedAt" :size="24" />
+              <span>{{ row.displayPhone || `账号 ${row.accountId}` }}</span>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column label="角色" width="110">
           <template #default="{ row }">
@@ -220,10 +253,9 @@
         </el-alert>
         <el-form label-position="top">
           <el-form-item label="执行账号">
-            <el-select v-model="detail.kickAccountId" class="full">
+            <OperationAccountSelect v-model="detail.kickAccountId" class="full" :accounts="accounts">
               <el-option :label="`自动选择（按${kindName}）`" :value="0" />
-              <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-            </el-select>
+            </OperationAccountSelect>
           </el-form-item>
           <el-form-item label="用户名或用户 ID">
             <el-input v-model="detail.kickTarget" placeholder="@username、username 或数字用户 ID" />
@@ -243,8 +275,13 @@
     <el-dialog v-model="systemAccounts.visible" title="本系统账号" width="760px">
       <div class="muted mb-3">共 {{ systemAccounts.accounts.length }} 个本系统账号</div>
       <el-table v-if="systemAccounts.accounts.length" :data="systemAccounts.accounts" stripe max-height="420">
-        <el-table-column label="手机号" min-width="160">
-          <template #default="{ row }">{{ row.displayPhone || `账号 ${row.accountId}` }}</template>
+        <el-table-column label="手机号" min-width="180">
+          <template #default="{ row }">
+            <div class="tg-identity compact">
+              <TelegramAvatar kind="account" :id="row.accountId" :name="row.displayPhone || `账号 ${row.accountId}`" :version="row.syncedAt" :size="24" />
+              <span>{{ row.displayPhone || `账号 ${row.accountId}` }}</span>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column label="角色" width="110">
           <template #default="{ row }">
@@ -265,7 +302,13 @@
 
     <el-dialog v-model="edit.visible" :title="`编辑${kindName}`" width="620px" destroy-on-close>
       <el-form label-width="96px">
-        <el-form-item :label="`${kindName}名称`"><el-input v-model="edit.form.title" /></el-form-item>
+        <el-form-item :label="`${kindName}名称`">
+          <div v-if="edit.row" class="tg-identity edit-title">
+            <TelegramAvatar :kind="kind" :id="edit.row.id" :name="edit.form.title || edit.row.title" :version="edit.row.syncedAt" />
+            <el-input v-model="edit.form.title" />
+          </div>
+          <el-input v-else v-model="edit.form.title" />
+        </el-form-item>
         <el-form-item label="简介"><el-input v-model="edit.form.about" type="textarea" :rows="3" /></el-form-item>
         <el-form-item label="公开"><el-switch v-model="edit.form.isPublic" /></el-form-item>
         <el-form-item v-if="edit.form.isPublic" label="用户名"><el-input v-model="edit.form.username" placeholder="不带 @" /></el-form-item>
@@ -325,23 +368,19 @@
           class="mb-3"
         />
         <el-form-item label="当前创建者账号">
-          <el-select v-model="transferOwner.accountId" class="full" :disabled="!!transferOwner.row?.creatorAccountId" @change="onTransferExecutorChanged">
-            <el-option v-if="transferOwner.row?.creatorAccountId" :label="transferExecutorLabel" :value="transferOwner.row.creatorAccountId" />
+          <OperationAccountSelect v-model="transferOwner.accountId" class="full" :disabled="!!transferOwner.row?.creatorAccountId" @change="onTransferExecutorChanged" :accounts="transferOwner.row?.creatorAccountId ? [] : accounts">
+            <el-option v-if="transferOwner.row?.creatorAccountId" :label="transferExecutorLabel" :value="transferOwner.row.creatorAccountId">
+              <div class="tg-identity compact">
+                <TelegramAvatar kind="account" :id="transferOwner.row.creatorAccountId" :name="transferOwner.row.creatorDisplayPhone || transferExecutorLabel" :size="24" />
+                <span>{{ transferExecutorLabel }}</span>
+              </div>
+            </el-option>
             <el-option v-else label="请选择当前创建者账号" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          </OperationAccountSelect>
           <div class="muted mt-2">优先使用本地记录的创建者账号；没有创建者记录时需要手动选择真实创建者。</div>
         </el-form-item>
         <el-form-item label="新所有者（本系统账号）">
-          <el-select v-model="transferOwner.targetAccountId" class="full" filterable clearable placeholder="可选：选择系统账号" @change="onTransferTargetAccountChanged">
-            <el-option
-              v-for="account in accounts"
-              :key="account.id"
-              :disabled="!account.username"
-              :label="accountLabel(account)"
-              :value="account.id"
-            />
-          </el-select>
+          <OperationAccountSelect v-model="transferOwner.targetAccountId" class="full" filterable clearable placeholder="可选：选择系统账号" @change="onTransferTargetAccountChanged" :accounts="accounts" require-username />
           <div class="muted mt-2">选择系统账号会自动填入该账号的用户名，并在成功后更新本地创建者记录。</div>
         </el-form-item>
         <el-form-item label="新所有者用户名">
@@ -403,9 +442,7 @@
           <div v-if="channelInvite.accountMode === 'auto'" class="muted mt-2">自动模式会按每个{{ kindName }}的创建账号/可执行账号处理。</div>
         </el-form-item>
         <el-form-item v-if="channelInvite.accountMode === 'account'" label="执行账号">
-          <el-select v-model="channelInvite.accountId" class="full" filterable>
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          <OperationAccountSelect v-model="channelInvite.accountId" class="full" filterable :accounts="accounts" />
         </el-form-item>
         <el-form-item v-if="channelInvite.accountMode === 'category'" label="账号分组">
           <el-select v-model="channelInvite.accountCategoryId" class="full" filterable>
@@ -448,10 +485,9 @@
           <el-button type="danger" plain :disabled="!channelAdmins.presetName" @click="deleteAdminPreset">删除预设</el-button>
         </div>
         <el-form-item label="执行账号">
-          <el-select v-model="channelAdmins.accountId" class="full">
+          <OperationAccountSelect v-model="channelAdmins.accountId" class="full" :accounts="accounts">
             <el-option :label="`每个${kindName}创建账号（默认）`" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          </OperationAccountSelect>
         </el-form-item>
         <el-form-item label="管理员用户名">
           <el-input v-model="channelAdmins.usernamesText" type="textarea" :rows="6" placeholder="每行一个 username 或 @username" />
@@ -496,10 +532,9 @@
     <el-dialog v-model="channelKick.visible" title="踢人" width="460px">
       <el-form label-position="top">
         <el-form-item label="执行账号">
-          <el-select v-model="channelKick.accountId" class="full">
+          <OperationAccountSelect v-model="channelKick.accountId" class="full" :accounts="accounts">
             <el-option :label="`自动选择（按${kindName}）`" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
+          </OperationAccountSelect>
         </el-form-item>
         <el-form-item label="用户名或用户 ID">
           <el-input v-model="channelKick.target" placeholder="@username、username 或数字用户 ID" />
@@ -522,6 +557,8 @@ import { ElMessage, ElMessageBox, type TableInstance, type UploadUserFile } from
 import { ArrowDown, Delete, Edit, Folder, MoreFilled, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { ChannelListItem, ChatAdmin, ChatMembershipAccount, GroupListItem, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
@@ -580,6 +617,7 @@ const detail = reactive({
   visible: false,
   loading: false,
   adminsLoading: false,
+  adminsVersion: 0,
   accountsLoading: false,
   row: null as Row | null,
   admins: [] as ChatAdmin[],
@@ -926,7 +964,10 @@ async function loadDetailAdmins(expectedResourceId?: number) {
     const admins = props.kind === 'channel'
       ? await panelApi.channelAdmins(resourceId)
       : await panelApi.groupAdmins(resourceId)
-    if (detail.row?.id === resourceId) detail.admins = admins
+    if (detail.row?.id === resourceId) {
+      detail.admins = admins
+      detail.adminsVersion = Date.now()
+    }
   } finally {
     if (detail.row?.id === resourceId) detail.adminsLoading = false
   }
@@ -1614,6 +1655,24 @@ onMounted(async () => {
   align-items: center;
   gap: 2px;
 }
+
+.resource-title {
+  min-width: 0;
+}
+
+.detail-title {
+  font-weight: 600;
+}
+
+.edit-title {
+  width: 100%;
+}
+
+.edit-title :deep(.el-input) {
+  flex: 1;
+  min-width: 0;
+}
+
 
 .rights-grid {
   display: grid;

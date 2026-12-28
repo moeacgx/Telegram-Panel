@@ -48,7 +48,7 @@
                         <MudTh>原因</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="账号">@context.Phone</MudTd>
+                        <MudTd DataLabel="账号"><AccountIdentity Account="context.Account" /></MudTd>
                         <MudTd DataLabel="新用户名">@context.NewUsername</MudTd>
                         <MudTd DataLabel="结果">
                             <MudChip T="string" Size="Size.Small" Color="@(context.Success ? Color.Success : Color.Error)">
@@ -204,7 +204,7 @@
                 {
                     processed++;
                     failed++;
-                    results.Add(new ResultRow(account.DisplayPhone, string.Empty, false, $"用户名模板解析失败：{ex.Message}"));
+                    results.Add(new ResultRow(account, string.Empty, false, $"用户名模板解析失败：{ex.Message}"));
                     StateHasChanged();
                     continue;
                 }
@@ -213,7 +213,7 @@
                 {
                     processed++;
                     failed++;
-                    results.Add(new ResultRow(account.DisplayPhone, newUsername, false, prepareError ?? "生成用户名失败"));
+                    results.Add(new ResultRow(account, newUsername, false, prepareError ?? "生成用户名失败"));
                     StateHasChanged();
                     continue;
                 }
@@ -229,7 +229,7 @@
                 else
                     failed++;
 
-                results.Add(new ResultRow(account.DisplayPhone, newUsername, ok, err));
+                results.Add(new ResultRow(account, newUsername, ok, err));
 
                 if (ok)
                 {
@@ -297,5 +297,5 @@
 
     private void Cancel() => MudDialog.Close();
 
-    private sealed record ResultRow(string Phone, string NewUsername, bool Success, string? Error);
+    private sealed record ResultRow(Account Account, string NewUsername, bool Success, string? Error);
 }

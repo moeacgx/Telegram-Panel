@@ -4,7 +4,13 @@
 <MudDialog>
     <DialogContent>
         <MudStack Spacing="2">
-            <MudText Typo="Typo.subtitle1">编辑机器人</MudText>
+            <div class="d-flex align-center mb-1">
+                @if (Bot != null)
+                {
+                    <EntityAvatar Kind="bot" Id="Bot.Id" Name="@Bot.Name" Size="56" Version="Bot.LastSyncAt" Class="mr-3" />
+                }
+                <MudText Typo="Typo.subtitle1">编辑机器人</MudText>
+            </div>
 
             <MudTextField T="string" @bind-Value="name" Label="名称" Variant="Variant.Outlined" Required="true" />
             <MudTextField T="string" @bind-Value="username" Label="用户名（可选）" Variant="Variant.Outlined" Placeholder="bot_username" />
@@ -68,4 +74,3 @@
 
     public sealed record EditBotModel(string Name, string? Username, string? NewToken);
 }
-

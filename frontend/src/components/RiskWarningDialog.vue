@@ -30,7 +30,10 @@
       <div class="section-title">风险账号列表：</div>
       <div class="risk-account-list">
         <el-tag v-for="account in riskyAccounts" :key="account.id" type="warning" effect="plain">
-          {{ accountLabel(account) }}
+          <span class="tg-identity compact">
+            <TelegramAvatar kind="account" :id="account.id" :name="account.displayPhone" :size="24" />
+            <span>{{ accountLabel(account) }}</span>
+          </span>
         </el-tag>
       </div>
     </template>
@@ -48,6 +51,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ElAlert, ElButton, ElDialog, ElTag } from 'element-plus'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type { RiskAccount } from '@/api/types'
 
 const props = withDefaults(
@@ -134,5 +138,10 @@ function accountLabel(account: RiskAccount) {
   border: 1px solid var(--el-border-color);
   border-radius: 4px;
   background: var(--el-fill-color-lighter);
+}
+
+.risk-account-list :deep(.el-tag) {
+  height: auto;
+  padding: 2px 9px 2px 4px;
 }
 </style>

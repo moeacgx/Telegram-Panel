@@ -122,7 +122,12 @@
                 <MudTh Style="min-width: 180px;">操作</MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd DataLabel="手机号">@context.DisplayPhone</MudTd>
+                <MudTd DataLabel="手机号">
+                    <div class="d-flex align-center">
+                        <EntityAvatar Kind="account" Id="context.Id" Name="@(string.IsNullOrWhiteSpace(context.Nickname) ? (string.IsNullOrWhiteSpace(context.Username) ? context.DisplayPhone : context.Username) : context.Nickname)" Size="38" Version="AvatarVersion(context)" Class="mr-2" />
+                        <span>@context.DisplayPhone</span>
+                    </div>
+                </MudTd>
                 <MudTd DataLabel="昵称">@(context.Nickname ?? "-")</MudTd>
                 <MudTd DataLabel="用户名">@(context.Username ?? "-")</MudTd>
                 <MudTd DataLabel="备注">
@@ -228,6 +233,15 @@
     private int filterCategoryId = 0;
     private bool onlyWaste;
     private readonly Dictionary<int, TelegramAccountStatusResult> telegramStatus = new();
+    private readonly Dictionary<int, DateTime> avatarEdits = new();
+
+    private DateTime AvatarVersion(Account account)
+    {
+        var updated = avatarEdits.GetValueOrDefault(account.Id);
+        if (telegramStatus.TryGetValue(account.Id, out var status) && status.CheckedAtUtc > updated)
+            updated = status.CheckedAtUtc;
+        return updated > account.LastSyncAt ? updated : account.LastSyncAt;
+    }
     private HashSet<Account> selectedAccounts = new();
     private readonly CancellationTokenSource _pageCts = new();
     private CancellationTokenSource? _searchDebounceCts;
@@ -419,7 +433,10 @@
         var dialog = DialogService.Show<TelegramPanel.Web.Components.Dialogs.EditUserProfileDialog>("编辑用户资料", parameters, options)!;
         var result = await dialog.Result;
         if (result is { Canceled: false })
+        {
+            avatarEdits[account.Id] = DateTime.UtcNow;
             await ReloadTable();
+        }
     }
 
     private async Task OpenBatchChangeTwoFactorPassword()
@@ -556,9 +573,11 @@
         };
         var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };
         var dialog = DialogService.Show<TelegramPanel.Web.Components.Dialogs.BatchChangeAvatarDialog>("批量修改头像", parameters, options)!;
-        var result = await dialog.Result;
-        if (result is { Canceled: false })
-            await ReloadTable();
+        await dialog.Result;
+        var editedAt = DateTime.UtcNow;
+        foreach (var id in ids)
+            avatarEdits[id] = editedAt;
+        await ReloadTable();
     }
 
     private async Task OpenBatchChangeUsername()

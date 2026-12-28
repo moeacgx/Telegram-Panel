@@ -48,6 +48,18 @@ public class TelegramBotApiClient
         return result.Clone();
     }
 
+    internal async Task<byte[]> DownloadPhotoAsync(string token, string fileId, CancellationToken cancellationToken)
+    {
+        var result = await CallAsync(token, "getFile", new Dictionary<string, string?> { ["file_id"] = fileId }, cancellationToken);
+        var path = result.GetProperty("file_path").GetString();
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidDataException("Telegram 未返回头像文件路径");
+
+        // 令牌和文件地址只在服务端使用。
+        var url = $"https://api.telegram.org/file/bot{Uri.EscapeDataString(token.Trim())}/{path}";
+        return await _http.GetByteArrayAsync(url, cancellationToken);
+    }
+
     /// <summary>
     /// 调用 Bot API 并上传文件（使用 multipart/form-data）
     /// </summary>

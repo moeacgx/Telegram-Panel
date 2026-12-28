@@ -9,6 +9,9 @@ public record ChannelAdminInfo(
     string? Rank
 )
 {
+    // 仅供服务端按管理员列表中的本人访问头像，不向面板传输 Telegram 访问凭据。
+    internal TL.User? AvatarPeer { get; init; }
+
     public string DisplayName
     {
         get

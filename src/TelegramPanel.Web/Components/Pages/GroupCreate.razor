@@ -1,4 +1,4 @@
-﻿@page "/groups/create"
+@page "/groups/create"
 @inject IGroupService GroupService
 @inject AccountManagementService AccountManagement
 @inject TelegramPanel.Core.Services.AccountRiskService RiskService
@@ -22,7 +22,12 @@
                     <MudSelectItem Value="0">-- 请选择账号 --</MudSelectItem>
                     @foreach (var account in accounts)
                     {
-                        <MudSelectItem Value="@account.Id">@FormatAccountLabel(account)</MudSelectItem>
+                        <MudSelectItem Value="@account.Id">
+                            <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                                <EntityAvatar Kind="account" Id="account.Id" Name="@(string.IsNullOrWhiteSpace(account.Nickname) ? (string.IsNullOrWhiteSpace(account.Username) ? account.DisplayPhone : account.Username) : account.Nickname)" Size="24" Version="account.LastSyncAt" />
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@FormatAccountLabel(account)</span>
+                            </span>
+                        </MudSelectItem>
                     }
                 </MudSelect>
 
@@ -246,5 +251,3 @@
         return namePart;
     }
 }
-
-

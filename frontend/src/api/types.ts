@@ -306,6 +306,7 @@ export interface TelegramAuthorization {
 
 export interface AccountChatMembership {
   id: number
+  telegramId?: number
   title: string
   username?: string | null
   isCreator: boolean
@@ -598,6 +599,7 @@ export interface UpdateModeResult {
 
 export interface ImportResult {
   success: boolean
+  accountId?: number | null
   phone?: string | null
   userId?: number | null
   username?: string | null

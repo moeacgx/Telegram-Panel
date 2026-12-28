@@ -14,6 +14,7 @@
         else
         {
             <MudStack Spacing="2">
+                <EntityAvatar Kind="bot-channel" Id="ChannelId" Name="@title" Size="56" />
                 <MudTextField @bind-Value="title" Label="频道标题" Variant="Variant.Outlined" Required="true" />
                 <MudTextField @bind-Value="about" Label="频道简介（可选）" Variant="Variant.Outlined" Lines="4" />
 
@@ -56,6 +57,7 @@
 {
     [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public int BotId { get; set; }
+    [Parameter] public int ChannelId { get; set; }
     [Parameter] public long ChannelTelegramId { get; set; }
 
     private bool loading = true;

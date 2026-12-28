@@ -69,6 +69,7 @@ public static class PanelAdminApiEndpoints
         secured.MapProxyManagementApi();
         secured.MapAccessTokens();
         secured.MapModuleRepositoryApi();
+        secured.MapGet("/avatars/{kind}/{id:int}", PanelAvatarService.GetAsync);
 
         secured.MapGet("/summary", GetSummaryAsync);
 
@@ -3391,6 +3392,7 @@ public static class PanelAdminApiEndpoints
     private static async Task<IResult> GetChannelAdminsAsync(
         int id,
         ChannelManagementService channelManagement,
+        PanelAvatarService avatars,
         IChannelService channelService)
     {
         var channel = await channelManagement.GetChannelAsync(id);
@@ -3402,6 +3404,7 @@ public static class PanelAdminApiEndpoints
             return Results.BadRequest(new OperationResultDto(false, "该频道暂无可用执行账号（请先同步频道关联账号，或确保至少有一个账号是管理员）"));
 
         var admins = await channelService.GetAdminsAsync(accountId.Value, channel.TelegramId);
+        avatars.RememberAdmins("channel", id, accountId.Value, admins);
         return Results.Ok(admins.Select(ToDto).ToList());
     }
 
@@ -3421,6 +3424,7 @@ public static class PanelAdminApiEndpoints
     private static async Task<IResult> GetGroupAdminsAsync(
         int id,
         GroupManagementService groupManagement,
+        PanelAvatarService avatars,
         IGroupService groupService)
     {
         var group = await groupManagement.GetGroupAsync(id);
@@ -3432,6 +3436,7 @@ public static class PanelAdminApiEndpoints
             return Results.BadRequest(new OperationResultDto(false, "该群组暂无可用执行账号（请先同步群组关联账号，或确保至少有一个账号是管理员）"));
 
         var admins = await groupService.GetAdminsAsync(accountId.Value, group.TelegramId);
+        avatars.RememberAdmins("group", id, accountId.Value, admins);
         return Results.Ok(admins.Select(ToDto).ToList());
     }
 
@@ -4819,6 +4824,7 @@ public static class PanelAdminApiEndpoints
     private static async Task<IResult> GetBotChannelAdminsAsync(
         int id,
         int botId,
+        PanelAvatarService avatars,
         BotManagementService botManagement,
         BotTelegramService botTelegram,
         CancellationToken cancellationToken)
@@ -4831,6 +4837,7 @@ public static class PanelAdminApiEndpoints
             return Results.NotFound(new OperationResultDto(false, "Bot 频道不存在"));
 
         var admins = await botTelegram.GetChatAdminsAsync(botId, channel.TelegramId, cancellationToken);
+        avatars.RememberBotAdmins(id, botId, admins);
         return Results.Ok(admins.Select(ToDto).ToList());
     }
 
@@ -6508,7 +6515,8 @@ public static class PanelAdminApiEndpoints
             membership.IsAdmin,
             group.Category?.Name,
             group.MemberCount,
-            membership.SyncedAt);
+            membership.SyncedAt,
+            group.TelegramId);
     }
 
     private static BatchTaskDto ToDto(BatchTask task, ModuleTaskRuntimeState? runtime = null) =>
@@ -7262,6 +7270,7 @@ public static class PanelAdminApiEndpoints
             .ToList();
 
         var accounts = new List<AccountListItemDto>();
+        var accountIds = new Dictionary<string, int>();
         foreach (var phone in resultList
                      .Where(x => x.Success && !string.IsNullOrWhiteSpace(x.Phone))
                      .Select(x => PhoneNumberFormatter.NormalizeToDigits(x.Phone))
@@ -7270,11 +7279,16 @@ public static class PanelAdminApiEndpoints
         {
             var account = await accountManagement.GetAccountByPhoneAsync(phone);
             if (account != null)
+            {
                 accounts.Add(ToDto(account));
+                accountIds[phone] = account.Id;
+            }
         }
 
         return new ImportAccountsResponseDto(
-            resultList,
+            resultList.Select(item => item.Success && !string.IsNullOrWhiteSpace(item.Phone)
+                && accountIds.TryGetValue(PhoneNumberFormatter.NormalizeToDigits(item.Phone), out var accountId)
+                    ? item with { AccountId = accountId } : item).ToList(),
             accounts
                 .GroupBy(x => x.Id)
                 .Select(x => x.First())
@@ -8507,7 +8521,8 @@ public sealed record AccountGroupMembershipDto(
     bool IsAdmin,
     string? CategoryName,
     int MemberCount,
-    DateTime SyncedAt);
+    DateTime SyncedAt,
+    long TelegramId);
 
 public sealed record AccountOperationItemDto(
     int AccountId,
@@ -8579,7 +8594,8 @@ public sealed record ImportResultDto(
     int? ProxyLine = null,
     int? ProxyId = null,
     string? ProxyName = null,
-    string? ProxyEgressIp = null);
+    string? ProxyEgressIp = null,
+    int? AccountId = null);
 public sealed record ImportAccountsResponseDto(
     IReadOnlyList<ImportResultDto> Results,
     IReadOnlyList<AccountListItemDto> Accounts);

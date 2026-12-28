@@ -86,7 +86,12 @@
                         <MudSelectItem Value="0">全部账号</MudSelectItem>
                         @foreach (var account in accounts)
                         {
-                            <MudSelectItem Value="@account.Id">@FormatAccountLabel(account)</MudSelectItem>
+                            <MudSelectItem Value="@account.Id">
+                                <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                                    <EntityAvatar Kind="account" Id="account.Id" Name="@(string.IsNullOrWhiteSpace(account.Nickname) ? (string.IsNullOrWhiteSpace(account.Username) ? account.DisplayPhone : account.Username) : account.Nickname)" Size="24" Version="account.LastSyncAt" />
+                                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@FormatAccountLabel(account)</span>
+                                </span>
+                            </MudSelectItem>
                         }
                     </MudSelect>
                 </MudStack>
@@ -101,9 +106,26 @@
                         <MudTh>当前分类</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="群组名称">@context.Title</MudTd>
+                        <MudTd DataLabel="群组名称">
+                            <div class="d-flex align-center">
+                                <EntityAvatar Kind="group" Id="context.Id" Name="@context.Title" Size="38" Version="context.SyncedAt" Class="mr-2" />
+                                <span>@context.Title</span>
+                            </div>
+                        </MudTd>
                         <MudTd DataLabel="用户名">@(string.IsNullOrWhiteSpace(context.Username) ? "-" : context.Username)</MudTd>
-                        <MudTd DataLabel="创建账号">@(context.CreatorAccount?.Phone ?? (context.CreatorAccountId?.ToString() ?? "（非系统创建）"))</MudTd>
+                        <MudTd DataLabel="创建账号">
+                            @if (context.CreatorAccount != null)
+                            {
+                                <span class="d-flex align-center">
+                                    <EntityAvatar Kind="account" Id="context.CreatorAccount.Id" Name="@(string.IsNullOrWhiteSpace(context.CreatorAccount.Nickname) ? (string.IsNullOrWhiteSpace(context.CreatorAccount.Username) ? context.CreatorAccount.DisplayPhone : context.CreatorAccount.Username) : context.CreatorAccount.Nickname)" Size="24" Version="context.CreatorAccount.LastSyncAt" Class="mr-2" />
+                                    <span>@context.CreatorAccount.Phone</span>
+                                </span>
+                            }
+                            else
+                            {
+                                @(context.CreatorAccountId?.ToString() ?? "（非系统创建）")
+                            }
+                        </MudTd>
                         <MudTd DataLabel="当前分类">@(context.Category?.Name ?? "未分类")</MudTd>
                     </RowTemplate>
                     <NoRecordsContent>
