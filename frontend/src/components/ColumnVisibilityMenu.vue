@@ -1,5 +1,5 @@
 <template>
-  <el-dropdown trigger="click" :hide-on-click="false" :disabled="disabled">
+  <el-dropdown trigger="click" :hide-on-click="false" :disabled="disabled" max-height="48vh">
     <el-button :icon="Grid">
       显示列<el-icon class="el-icon--right"><ArrowDown /></el-icon>
     </el-button>

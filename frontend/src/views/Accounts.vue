@@ -1,127 +1,91 @@
 <template>
-  <div class="accounts-page">
+  <div class="resource-list accounts-page">
     <el-card shadow="never" class="page-card">
-      <div class="toolbar">
-        <el-select v-model="filters.categoryId" placeholder="全部分类" clearable class="filter">
-          <el-option label="全部分类" :value="null" />
-          <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
-        </el-select>
-        <el-checkbox v-model="filters.onlyWaste">只看废号</el-checkbox>
-        <el-input
-          v-model="filters.search"
-          placeholder="搜索账号..."
-          clearable
-          class="search"
-          :prefix-icon="Search"
-          @keyup.enter="load"
-        />
-        <el-button type="primary" :icon="Refresh" :loading="loading" @click="reload">刷新列表</el-button>
-      </div>
-    </el-card>
-
-    <div class="action-bar">
-      <el-button :icon="selectionIcon" :disabled="loading || rows.length === 0" @click="cycleSelection">
-        {{ selectionText }}
-      </el-button>
-      <el-button
-        :icon="Refresh"
-        :loading="selectedStatusRefreshing"
-        :disabled="loading || selectedIds.length === 0 || selectedStatusRefreshing"
-        @click="batchRefreshStatus"
-      >
-        刷新已选状态
-      </el-button>
-      <el-button :icon="Monitor" :disabled="loading || selectedMutationDisabled" @click="batchKickDevices">
-        踢出其他设备（已选）
-      </el-button>
-      <el-button type="danger" :icon="Delete" :disabled="loading || selectedMutationDisabled" @click="cleanupWaste('selected')">
-        清理废号（已选）
-      </el-button>
-      <el-button v-if="filters.onlyWaste" type="danger" :icon="Delete" :disabled="loading || rows.length === 0 || statusRefreshCount > 0" @click="cleanupWaste('filtered')">
-        清理废号（筛选）
-      </el-button>
-      <el-button type="danger" :icon="Delete" :disabled="loading || statusRefreshCount > 0" @click="cleanupWaste('all')">
-        清理所有废号
-      </el-button>
-
-      <el-dropdown trigger="click" :disabled="loading" @command="handleBatchCommand">
-        <el-button :icon="MoreFilled">
-          批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="batch-join" :disabled="selectedMutationDisabled">批量加群/订阅/启用Bot（已选）</el-dropdown-item>
-            <el-dropdown-item command="batch-leave" :disabled="selectedMutationDisabled">批量退群/退订/停用Bot（已选）</el-dropdown-item>
-            <el-dropdown-item command="two-factor" :disabled="selectedMutationDisabled">修改二级密码（已选）</el-dropdown-item>
-            <el-dropdown-item command="recovery-email" :disabled="selectedMutationDisabled">批量换绑邮箱（找回+登录）（Cloud Mail）（已选）</el-dropdown-item>
-            <el-dropdown-item command="kick-devices" :disabled="selectedMutationDisabled">批量踢出所有其他设备（已选）</el-dropdown-item>
-            <el-dropdown-item command="category" :disabled="selectedMutationDisabled">批量修改分类（已选）</el-dropdown-item>
-            <el-dropdown-item command="proxy" :disabled="selectedMutationDisabled">批量切换代理（已选）</el-dropdown-item>
-            <el-dropdown-item command="nickname" :disabled="selectedMutationDisabled">批量改昵称（已选）</el-dropdown-item>
-            <el-dropdown-item command="avatar" :disabled="selectedMutationDisabled">批量改头像（已选）</el-dropdown-item>
-            <el-dropdown-item command="username" :disabled="selectedMutationDisabled">批量改用户名（已选）</el-dropdown-item>
-            <el-dropdown-item command="bio" :disabled="selectedMutationDisabled">批量改Bio（已选）</el-dropdown-item>
-            <el-dropdown-item command="delete" :disabled="selectedMutationDisabled">删除已选</el-dropdown-item>
-            <el-dropdown-item command="export-selected">导出已选</el-dropdown-item>
+      <div class="list-tools">
+        <div class="toolbar list-filters">
+          <el-select v-model="filters.categoryId" placeholder="全部分类" clearable class="filter">
+            <el-option label="全部分类" :value="null" />
+            <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
+          </el-select>
+          <el-checkbox v-model="filters.onlyWaste">只看废号</el-checkbox>
+          <el-input
+            v-model="filters.search"
+            placeholder="搜索账号..."
+            clearable
+            class="search"
+            :prefix-icon="Search"
+            @keyup.enter="load"
+          />
+          <el-button type="primary" :icon="Refresh" :loading="loading" @click="reload">刷新列表</el-button>
+        </div>
+        <div class="toolbar list-actions">
+          <el-button :icon="selectionIcon" :disabled="loading || rows.length === 0" @click="cycleSelection">
+            {{ selectionText }}
+          </el-button>
+          <ListActionMenu
+            label="批量操作"
+            :title="'已选 ' + selectedIds.length + ' 个账号'"
+            :disabled="loading"
+            @command="handleBatchCommand"
+          >
+            <li class="menu-group" role="presentation">已选账号</li>
+            <el-dropdown-item command="refresh" :disabled="!selectedIds.length || selectedStatusRefreshing">刷新已选状态</el-dropdown-item>
+            <el-dropdown-item command="kick-devices" :disabled="selectedMutationDisabled">踢出所有其他设备</el-dropdown-item>
+            <el-dropdown-item command="category" :disabled="selectedMutationDisabled">修改分类</el-dropdown-item>
+            <el-dropdown-item command="proxy" :disabled="selectedMutationDisabled">切换代理</el-dropdown-item>
+            <el-dropdown-item command="batch-join" :disabled="selectedMutationDisabled">加群/订阅/启用Bot</el-dropdown-item>
+            <el-dropdown-item command="batch-leave" :disabled="selectedMutationDisabled">退群/退订/停用Bot</el-dropdown-item>
+            <el-dropdown-item command="two-factor" :disabled="selectedMutationDisabled">修改二级密码</el-dropdown-item>
+            <el-dropdown-item command="recovery-email" :disabled="selectedMutationDisabled">换绑邮箱（Cloud Mail）</el-dropdown-item>
+            <li class="menu-group" role="presentation">修改资料</li>
+            <el-dropdown-item command="nickname" :disabled="selectedMutationDisabled">改昵称</el-dropdown-item>
+            <el-dropdown-item command="avatar" :disabled="selectedMutationDisabled">改头像</el-dropdown-item>
+            <el-dropdown-item command="username" :disabled="selectedMutationDisabled">改用户名</el-dropdown-item>
+            <el-dropdown-item command="bio" :disabled="selectedMutationDisabled">改 Bio</el-dropdown-item>
+            <li class="menu-group" role="presentation">导出</li>
+            <el-dropdown-item command="export-selected" :disabled="!selectedIds.length">导出已选</el-dropdown-item>
             <el-dropdown-item command="export-page">导出当前页</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+            <li class="menu-group" role="presentation">清理与删除</li>
+            <el-dropdown-item class="danger" command="cleanup-selected" :disabled="selectedMutationDisabled">清理废号（已选）</el-dropdown-item>
+            <el-dropdown-item class="danger" command="delete" :disabled="selectedMutationDisabled">删除已选</el-dropdown-item>
+            <el-dropdown-item v-if="filters.onlyWaste" class="danger" command="cleanup-filtered" :disabled="!rows.length || statusRefreshCount > 0">清理废号（筛选）</el-dropdown-item>
+            <el-dropdown-item class="danger" command="cleanup-all" :disabled="statusRefreshCount > 0">清理所有废号</el-dropdown-item>
+          </ListActionMenu>
+          <ColumnVisibilityMenu
+            v-model="visibleColumnKeys"
+            :columns="accountColumns"
+            :disabled="loading"
+            @reset="resetColumns"
+            @show-all="showAllColumns"
+          />
 
-      <ColumnVisibilityMenu
-        v-model="visibleColumnKeys"
-        :columns="accountColumns"
-        :disabled="loading"
-        @reset="resetColumns"
-        @show-all="showAllColumns"
-      />
-
-      <el-tag v-if="selectedIds.length > 0" type="info">已选 {{ selectedIds.length }}</el-tag>
-      <el-tag v-if="statusRefreshCount > 0" type="warning">后台刷新中 {{ statusRefreshCount }} 个</el-tag>
-      <span v-if="selectedIds.length === 0 && statusRefreshCount === 0" class="muted">共 {{ total }} 个账号</span>
-    </div>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <el-table
+          <el-tag v-if="selectedIds.length > 0" type="info">已选 {{ selectedIds.length }}</el-tag>
+          <el-tag v-if="statusRefreshCount > 0" type="warning">后台刷新中 {{ statusRefreshCount }} 个</el-tag>
+          <span v-if="selectedIds.length === 0 && statusRefreshCount === 0" class="muted">共 {{ total }} 个账号</span>
+        </div>
+      </div>
+      <ResponsiveList
         ref="tableRef"
         v-loading="loading"
         :data="rows"
-        stripe
-        row-key="id"
-        class="accounts-table"
+        :columns="listColumns"
+        reserve-selection
         @selection-change="onSelectionChange"
       >
-        <el-table-column type="selection" width="48" reserve-selection />
-        <el-table-column v-if="isColumnVisible('displayNumber')" prop="displayNumber" label="编号" :width="showsAccountAvatarIn('displayNumber') ? 160 : 96">
-          <template #default="{ row }">
-            <div v-if="showsAccountAvatarIn('displayNumber')" class="tg-identity">
-              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
-              <div class="cell-main">#{{ row.displayNumber }}</div>
+        <template #cell="{ row, column, compact }">
+          <div v-if="column === avatarColumn" class="tg-identity">
+            <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" :size="compact ? 26 : 34" />
+            <div>
+              <div v-if="isColumnVisible('nickname') && row.nickname" class="cell-main">{{ row.nickname }}</div>
+              <div v-if="column === 'phone'" :class="{ 'cell-sub': isColumnVisible('nickname') && row.nickname }">{{ row.displayPhone }}</div>
+              <span v-else-if="column === 'displayNumber'">#{{ row.displayNumber }}</span>
+              <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
+              <span v-else-if="column === 'remark'">{{ row.remark || '-' }}</span>
+              <span v-else-if="!row.nickname">-</span>
             </div>
-            <template v-else>#{{ row.displayNumber }}</template>
-          </template>
-        </el-table-column>
-
-        <el-table-column v-if="isColumnVisible('phone')" prop="displayPhone" label="手机号" :min-width="isCompactList ? 264 : 200">
-          <template #default="{ row }">
-            <div class="tg-identity">
-              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
-              <div>{{ row.displayPhone }}</div>
-            </div>
-            <template v-if="isCompactList && isColumnVisible('proxy')">
-              <div v-if="row.proxy" class="mobile-account-proxy">
-                <el-tag size="small" :type="proxyKindTagType(row.proxy.kind)">{{ proxyKindLabel(row.proxy.kind) }}</el-tag>
-                <el-tooltip :content="row.proxy.name || `代理 #${row.proxy.id}`" placement="top">
-                  <span class="proxy-name">#{{ row.proxy.id }}</span>
-                </el-tooltip>
-                <span class="cell-sub">{{ row.proxy.egressIp || '出口未检测' }}</span>
-              </div>
-              <div v-else class="cell-sub">{{ row.useGlobalProxy ? '全局代理设置' : '直连' }}</div>
-            </template>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('proxy') && (!isCompactList || !isColumnVisible('phone'))" label="代理" min-width="170">
-          <template #default="{ row }">
+          </div>
+          <span v-else-if="column === 'displayNumber'">#{{ row.displayNumber }}</span>
+          <template v-else-if="column === 'proxy'">
             <div v-if="row.proxy" class="proxy-cell">
               <div>
                 <el-tag size="small" :type="proxyKindTagType(row.proxy.kind)">{{ proxyKindLabel(row.proxy.kind) }}</el-tag>
@@ -133,127 +97,60 @@
             </div>
             <el-tag v-else type="info" size="small">{{ row.useGlobalProxy ? '全局代理设置' : '直连' }}</el-tag>
           </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('nickname')" prop="nickname" label="昵称" :min-width="showsAccountAvatarIn('nickname') ? 190 : 130">
-          <template #default="{ row }">
-            <div v-if="showsAccountAvatarIn('nickname')" class="tg-identity">
-              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
-              <div class="cell-main">{{ row.nickname || '-' }}</div>
-            </div>
-            <template v-else>{{ row.nickname || '-' }}</template>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('username')" prop="username" label="用户名" :min-width="showsAccountAvatarIn('username') ? 190 : 130">
-          <template #default="{ row }">
-            <div v-if="showsAccountAvatarIn('username')" class="tg-identity">
-              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
-              <div class="cell-main">{{ row.username ? `@${row.username}` : '-' }}</div>
-            </div>
-            <template v-else>{{ row.username ? `@${row.username}` : '-' }}</template>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('remark')" prop="remark" label="备注" :min-width="showsAccountAvatarIn('remark') ? 220 : 170">
-          <template #default="{ row }">
-            <div v-if="showsAccountAvatarIn('remark')" class="tg-identity">
-              <TelegramAvatar kind="account" :id="row.id" :name="accountAvatarName(row)" :version="row.lastSyncAt" />
-              <div class="cell-main">
-                <el-tooltip v-if="row.remark" :content="row.remark" placement="top">
-                  <span class="ellipsis">{{ row.remark }}</span>
-                </el-tooltip>
-                <span v-else>-</span>
-              </div>
-            </div>
-            <template v-else>
-              <el-tooltip v-if="row.remark" :content="row.remark" placement="top">
-                <span class="ellipsis">{{ row.remark }}</span>
-              </el-tooltip>
-              <span v-else>-</span>
-            </template>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('userId')" prop="userId" label="用户ID" min-width="120" />
-        <el-table-column v-if="isColumnVisible('category')" label="分类" min-width="130">
-          <template #default="{ row }">
+          <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
+          <span v-else-if="column === 'remark'" class="remark" :title="row.remark">{{ row.remark || '-' }}</span>
+          <span v-else-if="column === 'userId'">{{ row.userId }}</span>
+          <template v-else-if="column === 'category'">
             <el-tag v-if="row.category" class="account-category-tag" effect="plain" :style="accountCategoryTagStyle(row.category)">
               {{ row.category.name }}
             </el-tag>
             <span v-else>未分类</span>
           </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('chatCounts')" label="频道/群组" width="110">
-          <template #default="{ row }">{{ row.channelCount }} / {{ row.groupCount }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('telegramStatus')" label="Telegram 状态" min-width="180">
-          <template #default="{ row }">
-            <el-tooltip :content="buildStatusTitle(row)" placement="top">
-              <el-tag :type="telegramStatusTagType(row)" size="small">{{ telegramStatusText(row) }}</el-tag>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('registrationAt')" label="注册时间（估算，非百分百正确）" min-width="210">
-          <template #default="{ row }">{{ formatTime(row.estimatedRegistrationAt, '-') }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('lastSyncAt')" label="最后数据同步" min-width="170">
-          <template #default="{ row }">{{ formatTime(row.lastSyncAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" :width="isCompactList ? 70 : 180" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-tooltip v-if="!isCompactList" content="查看详情" placement="top">
-                <el-button link type="primary" :icon="InfoFilled" @click="openDetails(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="编辑用户资料" placement="top">
-                <el-button link type="primary" :icon="Edit" :disabled="loading || isStatusRefreshing(row.id)" @click="openProfile(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="刷新 Telegram 状态" placement="top">
-                <el-button
-                  link
-                  type="primary"
-                  :icon="Refresh"
-                  :loading="isStatusRefreshing(row.id)"
-                  :disabled="loading || isStatusRefreshing(row.id)"
-                  @click="refreshStatus(row)"
-                />
-              </el-tooltip>
-              <el-dropdown trigger="click" @command="(command: string | number | object) => handleRowCommand(String(command), row)">
-                <el-button link :icon="MoreFilled" />
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-if="isCompactList" command="details" :icon="InfoFilled">查看详情</el-dropdown-item>
-                    <el-dropdown-item v-if="isCompactList" command="profile" :icon="Edit" :disabled="loading || isStatusRefreshing(row.id)">编辑用户资料</el-dropdown-item>
-                    <el-dropdown-item
-                      v-if="isCompactList"
-                      command="refresh"
-                      :icon="Refresh"
-                      :disabled="loading || isStatusRefreshing(row.id)"
-                    >刷新 Telegram 状态</el-dropdown-item>
-                    <el-dropdown-item command="join" :icon="UserFilled" :disabled="isStatusRefreshing(row.id)">加群/订阅</el-dropdown-item>
-                    <el-dropdown-item command="leave" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">退群/退订</el-dropdown-item>
-                    <el-dropdown-item command="channels" :icon="Promotion">查看加入的频道</el-dropdown-item>
-                    <el-dropdown-item command="groups" :icon="ChatDotRound">查看加入的群组</el-dropdown-item>
-                    <el-dropdown-item command="inbox" :icon="Message" :disabled="isStatusRefreshing(row.id)">系统通知（验证码）</el-dropdown-item>
-                    <el-dropdown-item command="devices" :icon="Monitor" :disabled="isStatusRefreshing(row.id)">在线设备</el-dropdown-item>
-                    <el-dropdown-item divided command="proxy" :icon="Connection" :disabled="isStatusRefreshing(row.id)">切换代理</el-dropdown-item>
-                    <el-dropdown-item
-                      command="proxy-egress"
-                      :icon="Position"
-                      :disabled="!row.proxy?.isEnabled || proxyEgressCheckingIds.has(row.id)"
-                    >{{ proxyEgressCheckingIds.has(row.id) ? '检测代理出口中' : '检测代理出口' }}</el-dropdown-item>
-                    <el-dropdown-item divided command="two-factor" :icon="Lock" :disabled="isStatusRefreshing(row.id)">修改二级密码</el-dropdown-item>
-                    <el-dropdown-item command="recovery-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑找回邮箱</el-dropdown-item>
-                    <el-dropdown-item command="login-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑登录邮箱</el-dropdown-item>
-                    <el-dropdown-item divided command="toggle" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">{{ row.isActive ? '停用' : '启用' }}</el-dropdown-item>
-                    <el-dropdown-item command="delete" :icon="Delete" :disabled="isStatusRefreshing(row.id)">删除账号</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
+          <span v-else-if="column === 'chatCounts'">{{ row.channelCount }} / {{ row.groupCount }}</span>
+          <el-tooltip v-else-if="column === 'telegramStatus'" :content="buildStatusTitle(row)" placement="top">
+            <el-tag :type="telegramStatusTagType(row)" size="small">{{ telegramStatusText(row) }}</el-tag>
+          </el-tooltip>
+          <span v-else-if="column === 'registrationAt'">{{ formatTime(row.estimatedRegistrationAt, '-') }}</span>
+          <span v-else-if="column === 'lastSyncAt'">{{ formatTime(row.lastSyncAt) }}</span>
+        </template>
+        <template #actions="{ row }">
+          <ListActionMenu :title="'账号 #' + row.displayNumber" @command="handleRowCommand($event, row)">
+            <li class="menu-group" role="presentation">常用</li>
+            <el-dropdown-item command="details" :icon="InfoFilled">查看详情</el-dropdown-item>
+            <el-dropdown-item command="profile" :icon="Edit" :disabled="loading || isStatusRefreshing(row.id)">编辑用户资料</el-dropdown-item>
+            <el-dropdown-item
+              command="refresh"
+              :icon="Refresh"
+              :disabled="loading || isStatusRefreshing(row.id)"
+            >刷新 Telegram 状态</el-dropdown-item>
+            <el-dropdown-item command="inbox" :icon="Message" :disabled="isStatusRefreshing(row.id)">系统通知（验证码）</el-dropdown-item>
+            <li class="menu-group" role="presentation">群组与频道</li>
+            <el-dropdown-item command="join" :icon="UserFilled" :disabled="isStatusRefreshing(row.id)">加群/订阅</el-dropdown-item>
+            <el-dropdown-item command="leave" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">退群/退订</el-dropdown-item>
+            <el-dropdown-item command="channels" :icon="Promotion">查看加入的频道</el-dropdown-item>
+            <el-dropdown-item command="groups" :icon="ChatDotRound">查看加入的群组</el-dropdown-item>
+            <li class="menu-group" role="presentation">设备与代理</li>
+            <el-dropdown-item command="devices" :icon="Monitor" :disabled="isStatusRefreshing(row.id)">在线设备</el-dropdown-item>
+            <el-dropdown-item command="proxy" :icon="Connection" :disabled="isStatusRefreshing(row.id)">切换代理</el-dropdown-item>
+            <el-dropdown-item
+              command="proxy-egress"
+              :icon="Position"
+              :disabled="!row.proxy?.isEnabled || proxyEgressCheckingIds.has(row.id)"
+            >{{ proxyEgressCheckingIds.has(row.id) ? '检测代理出口中' : '检测代理出口' }}</el-dropdown-item>
+            <li class="menu-group" role="presentation">账号安全</li>
+            <el-dropdown-item command="two-factor" :icon="Lock" :disabled="isStatusRefreshing(row.id)">修改二级密码</el-dropdown-item>
+            <el-dropdown-item command="recovery-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑找回邮箱</el-dropdown-item>
+            <el-dropdown-item command="login-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑登录邮箱</el-dropdown-item>
+            <li class="menu-group" role="presentation">账号管理</li>
+            <el-dropdown-item command="toggle" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">{{ row.isActive ? '停用' : '启用' }}</el-dropdown-item>
+            <el-dropdown-item class="danger" command="delete" :icon="Delete" :disabled="isStatusRefreshing(row.id)">删除账号</el-dropdown-item>
+          </ListActionMenu>
+        </template>
+      </ResponsiveList>
 
       <div class="pager">
         <el-pagination
+          :pager-count="5"
           v-model:current-page="page"
           v-model:page-size="pageSize"
           :total="total"
@@ -793,7 +690,6 @@ import { loginEmailDisplay } from '@/utils/loginEmailDisplay'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import {
-  ArrowDown,
   ChatDotRound,
   CollectionTag,
   Connection,
@@ -803,7 +699,6 @@ import {
   Lock,
   Message,
   Monitor,
-  MoreFilled,
   Picture,
   Position,
   Promotion,
@@ -814,13 +709,15 @@ import {
   SwitchButton,
   UserFilled,
 } from '@element-plus/icons-vue'
-import type { TableInstance, UploadFile } from 'element-plus'
+import type { UploadFile } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { canShareProxy } from '@/utils/proxyRows'
 import { panelApi } from '@/api/panel'
 import BatchChatMembershipDialog from '@/components/BatchChatMembershipDialog.vue'
 import BatchRecoveryEmailDialog from '@/components/BatchRecoveryEmailDialog.vue'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import ListActionMenu from '@/components/ListActionMenu.vue'
+import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import { refreshAvatar } from '@/api/avatars'
 import { confirmChatMembershipRisk } from '@/utils/riskWarning'
@@ -846,8 +743,8 @@ import type {
 import { formatTime } from '@/utils/format'
 import { isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
-import { usePersistentColumnVisibility, type ColumnVisibilityOption } from '@/utils/columnVisibility'
-import { useMediaQuery } from '@/utils/useMediaQuery'
+import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
+import type { ListColumn } from '@/utils/listLayout'
 
 type Row = AccountListItem & { busy?: boolean }
 type SelectionMode = 'select' | 'invert' | 'clear'
@@ -862,7 +759,7 @@ const warpStatus = ref<WgcfRuntimeStatus | null>(null)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
-const tableRef = ref<TableInstance>()
+const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const batchChatMembershipRef = ref<InstanceType<typeof BatchChatMembershipDialog>>()
 const batchRecoveryEmailRef = ref<InstanceType<typeof BatchRecoveryEmailDialog>>()
 const selectedRows = ref<Row[]>([])
@@ -874,26 +771,25 @@ const statusRefreshOwners = new Map<number, symbol>()
 const latestStatusById = new Map<number, TelegramStatus>()
 const proxyEgressCheckingIds = reactive(new Set<number>())
 const selectionMode = ref<SelectionMode>('select')
-const isCompactList = useMediaQuery('(max-width: 640px)')
 const filters = reactive({
   categoryId: null as number | null,
   search: '',
   onlyWaste: false,
 })
 
-const accountColumns: ColumnVisibilityOption[] = [
-  { key: 'displayNumber', label: '编号' },
-  { key: 'phone', label: '手机号' },
-  { key: 'proxy', label: '代理' },
-  { key: 'nickname', label: '昵称' },
-  { key: 'username', label: '用户名' },
-  { key: 'remark', label: '备注' },
-  { key: 'userId', label: '用户ID' },
-  { key: 'category', label: '分类' },
-  { key: 'chatCounts', label: '频道/群组' },
-  { key: 'telegramStatus', label: 'Telegram 状态' },
-  { key: 'registrationAt', label: '注册时间' },
-  { key: 'lastSyncAt', label: '最后数据同步' },
+const accountColumns: ListColumn[] = [
+  { key: 'displayNumber', label: '编号', width: 68, priority: 9 },
+  { key: 'phone', label: '手机号', width: 200, priority: 0 },
+  { key: 'proxy', label: '代理', width: 152, priority: 2 },
+  { key: 'nickname', label: '昵称', width: 196, priority: 0 },
+  { key: 'username', label: '用户名', width: 134, priority: 4 },
+  { key: 'remark', label: '备注', width: 130, priority: 6 },
+  { key: 'userId', label: '用户ID', width: 118, priority: 7 },
+  { key: 'category', label: '分类', width: 108, priority: 3 },
+  { key: 'chatCounts', label: '频道/群组', width: 104, priority: 5 },
+  { key: 'telegramStatus', label: 'Telegram 状态', width: 104, priority: 1 },
+  { key: 'registrationAt', label: '注册时间', width: 158, priority: 10 },
+  { key: 'lastSyncAt', label: '最后数据同步', width: 158, priority: 8 },
 ]
 
 const { visibleColumnKeys, isColumnVisible, resetColumns, showAllColumns } = usePersistentColumnVisibility(
@@ -938,10 +834,18 @@ function accountAvatarName(account: { nickname?: string | null; username?: strin
 }
 
 const accountAvatarColumnPriority = ['phone', 'nickname', 'displayNumber', 'username', 'remark'] as const
-
-function showsAccountAvatarIn(column: (typeof accountAvatarColumnPriority)[number]) {
-  return accountAvatarColumnPriority.find((key) => isColumnVisible(key)) === column
-}
+const avatarColumn = computed(() => accountAvatarColumnPriority.find(isColumnVisible))
+const listColumns = computed(() => {
+  const merged = isColumnVisible('phone') && isColumnVisible('nickname')
+  return accountColumns
+    .filter(column => isColumnVisible(column.key) && !(merged && column.key === 'nickname'))
+    .map(column => {
+      if (column.key === 'telegramStatus') return { ...column, label: '状态' }
+      if (column.key === 'registrationAt') return { ...column, label: '注册时间（估算）' }
+      if (column.key !== avatarColumn.value) return column
+      return { ...column, label: merged ? '账号' : column.label, priority: 0, width: 200 }
+    })
+})
 
 const details = reactive({
   visible: false,
@@ -2151,6 +2055,10 @@ async function refreshDevicesAfterKick(removedHashes: ReadonlySet<string>) {
 }
 
 function handleBatchCommand(command: string) {
+  if (command === 'refresh') return batchRefreshStatus()
+  if (command === 'cleanup-selected') return cleanupWaste('selected')
+  if (command === 'cleanup-filtered') return cleanupWaste('filtered')
+  if (command === 'cleanup-all') return cleanupWaste('all')
   if (command !== 'export-page' && command !== 'export-selected' && !ensureSelected()) return
   const ids = selectedIds.value
   const nonConflictingCommands = new Set(['export-selected', 'export-page'])
@@ -2319,25 +2227,6 @@ onMounted(async () => {
   min-width: 0;
 }
 
-.action-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-  max-width: 100%;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-
-.action-bar :deep(.el-button) {
-  margin-left: 0;
-  flex: 0 0 auto;
-}
-
-.accounts-table {
-  width: 100%;
-}
 
 .account-category-tag {
   border-radius: 999px;
@@ -2367,35 +2256,11 @@ onMounted(async () => {
   width: 100%;
 }
 
-.mobile-account-proxy {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  margin-top: 4px;
-  white-space: nowrap;
-}
-
-.mobile-account-proxy .proxy-name {
-  max-width: 72px;
-  margin-left: 0;
+.remark {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.ellipsis {
-  display: inline-block;
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
 }
 
 .dialog-account {

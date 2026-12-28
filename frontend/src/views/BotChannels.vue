@@ -1,146 +1,115 @@
 <template>
-  <div>
+  <div class="resource-list">
     <el-card shadow="never" class="page-card">
-      <div class="toolbar">
-        <el-select v-model="filters.botId" class="resource-filter" placeholder="选择机器人" @change="onBotFilterChanged">
-          <template #label="{ label, value }">
-            <span v-if="findBot(value)" class="tg-identity compact select-identity">
-              <TelegramAvatar kind="bot" :id="Number(value)" :name="botAvatarName(value)" :version="findBot(value)?.lastSyncAt" :size="24" />
-              <span class="select-label-text">{{ label }}</span>
-            </span>
-            <span v-else class="select-label-text">{{ label }}</span>
-          </template>
-          <el-option label="全部机器人" :value="0" />
-          <el-option v-for="bot in bots" :key="bot.id" :label="bot.name" :value="bot.id">
-            <div class="tg-identity compact option-identity">
-              <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :version="bot.lastSyncAt" :size="24" />
-              <span class="option-label-text">{{ bot.name }}</span>
-            </div>
-          </el-option>
-        </el-select>
-        <el-select v-model="filters.categoryId" class="filter" placeholder="分类" @change="reloadFirst">
-          <el-option label="全部分类" :value="0" />
-          <el-option label="未分类" :value="-1" />
-          <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
-        </el-select>
-        <el-select v-model="filters.status" class="filter" placeholder="频道状态" @change="reloadFirst">
-          <el-option label="全部状态" :value="0" />
-          <el-option label="正常" :value="1" />
-          <el-option label="异常" :value="2" />
-          <el-option label="未检测" :value="3" />
-        </el-select>
-        <el-button :icon="Plus" :disabled="bots.length === 0" @click="openCategory()">新建分类</el-button>
-        <el-button :icon="Edit" :disabled="filters.categoryId <= 0" @click="openCategory(currentCategory)">编辑分类</el-button>
-        <el-button :icon="Delete" :disabled="filters.categoryId <= 0" @click="deleteCategory">删除分类</el-button>
-        <el-input v-model="filters.search" class="search" placeholder="搜索频道..." clearable @input="debouncedLoad" />
-      </div>
-    </el-card>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <div class="toolbar mb-3">
-        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
-        <el-button :icon="Refresh" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
-        <el-dropdown :disabled="loading">
-          <el-button>批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="exportInvites">导出邀请（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openInviteDialog(selectedIds)">批量邀请成员（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByAccountDialog(selectedIds)">批量设置管理员（账号执行）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByBotDialog(selectedIds)">批量设置管理员（机器人/ID）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">批量设置分类（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openBanDialog(selectedIds)">踢出用户（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchDelete">删除频道（已选）</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <ColumnVisibilityMenu
-          v-model="visibleColumnKeys"
-          :columns="botChannelColumns"
-          :disabled="loading"
-          @reset="resetColumns"
-          @show-all="showAllColumns"
-        />
-        <el-tag v-if="selectedIds.length" type="primary" effect="plain">已选 {{ selectedIds.length }}</el-tag>
-        <span v-else class="muted">频道 ({{ total }})</span>
-      </div>
-
-      <el-table ref="tableRef" v-loading="loading" :data="rows" stripe row-key="id" @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="46" />
-        <el-table-column v-if="isColumnVisible('title')" label="频道名称" min-width="260">
-          <template #default="{ row }">
-            <div class="tg-identity">
-              <TelegramAvatar kind="bot-channel" :id="row.id" :name="row.title" :version="row.syncedAt" />
-              <div class="resource-title">
-                <div class="cell-main">{{ row.title }}</div>
-                <div v-if="row.boundBots?.length" class="bound-bots">
-                  <span v-for="bot in visibleBoundBots(row)" :key="bot.id" class="bound-bot">
-                    <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :size="24" />
-                    <span class="bound-bot-name">{{ bot.name }}</span>
-                  </span>
-                  <el-tooltip v-if="row.boundBots.length > 2" :content="hiddenBoundBotsTitle(row)" placement="top">
-                    <span class="bound-bot-more">+{{ row.boundBots.length - 2 }}</span>
-                  </el-tooltip>
-                </div>
+      <div class="list-tools">
+        <div class="toolbar list-filters">
+          <el-select v-model="filters.botId" class="resource-filter" placeholder="选择机器人" @change="onBotFilterChanged">
+            <template #label="{ label, value }">
+              <span v-if="findBot(value)" class="tg-identity compact select-identity">
+                <TelegramAvatar kind="bot" :id="Number(value)" :name="botAvatarName(value)" :version="findBot(value)?.lastSyncAt" :size="24" />
+                <span class="select-label-text">{{ label }}</span>
+              </span>
+              <span v-else class="select-label-text">{{ label }}</span>
+            </template>
+            <el-option label="全部机器人" :value="0" />
+            <el-option v-for="bot in bots" :key="bot.id" :label="bot.name" :value="bot.id">
+              <div class="tg-identity compact option-identity">
+                <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :version="bot.lastSyncAt" :size="24" />
+                <span class="option-label-text">{{ bot.name }}</span>
               </div>
+            </el-option>
+          </el-select>
+          <el-select v-model="filters.categoryId" class="filter" placeholder="分类" @change="reloadFirst">
+            <el-option label="全部分类" :value="0" />
+            <el-option label="未分类" :value="-1" />
+            <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
+          </el-select>
+          <el-select v-model="filters.status" class="filter" placeholder="频道状态" @change="reloadFirst">
+            <el-option label="全部状态" :value="0" />
+            <el-option label="正常" :value="1" />
+            <el-option label="异常" :value="2" />
+            <el-option label="未检测" :value="3" />
+          </el-select>
+          <ListActionMenu label="分类管理" title="频道分类">
+            <el-dropdown-item :icon="Plus" :disabled="bots.length === 0" @click="openCategory()">新建分类</el-dropdown-item>
+            <el-dropdown-item :icon="Edit" :disabled="filters.categoryId <= 0" @click="openCategory(currentCategory)">编辑分类</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Delete" :disabled="filters.categoryId <= 0" @click="deleteCategory">删除分类</el-dropdown-item>
+          </ListActionMenu>
+          <el-input v-model="filters.search" class="search" placeholder="搜索频道..." clearable @input="debouncedLoad" />
+        </div>
+        <div class="toolbar list-actions">
+          <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+          <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
+          <el-button :icon="Refresh" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
+          <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个频道'" :disabled="loading">
+            <li class="menu-group" role="presentation">频道管理</li>
+            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="exportInvites">导出邀请</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">设置分类</el-dropdown-item>
+            <li class="menu-group" role="presentation">成员与权限</li>
+            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openInviteDialog(selectedIds)">邀请成员</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByAccountDialog(selectedIds)">设置管理员（账号执行）</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByBotDialog(selectedIds)">设置管理员（机器人/ID）</el-dropdown-item>
+            <li class="menu-group" role="presentation">移除</li>
+            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openBanDialog(selectedIds)">踢出用户</el-dropdown-item>
+            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchDelete">删除频道</el-dropdown-item>
+          </ListActionMenu>
+          <ColumnVisibilityMenu
+            v-model="visibleColumnKeys"
+            :columns="botChannelColumns"
+            :disabled="loading"
+            @reset="resetColumns"
+            @show-all="showAllColumns"
+          />
+          <el-tag v-if="selectedIds.length" type="primary" effect="plain">已选 {{ selectedIds.length }}</el-tag>
+          <span v-else class="muted">频道 ({{ total }})</span>
+        </div>
+      </div>
+
+      <ResponsiveList ref="tableRef" v-loading="loading" :data="rows" :columns="listColumns" @selection-change="onSelectionChange">
+        <template #cell="{ row, column, compact }">
+          <div v-if="column === 'title'" class="tg-identity">
+            <TelegramAvatar kind="bot-channel" :id="row.id" :name="row.title" :version="row.syncedAt" :size="compact ? 26 : 34" />
+            <div class="resource-title">
+              <div class="cell-main">{{ row.title }}</div>
+              <div v-if="isColumnVisible('username') && row.username" class="cell-sub">@{{ row.username }}</div>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('username')" label="用户名" width="150">
-          <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('category')" label="分类" width="130">
-          <template #default="{ row }">{{ row.categoryName || '未分类' }}</template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('status')" label="频道状态" width="120">
-          <template #default="{ row }">
-            <el-tooltip :content="statusTitle(row)" placement="top">
-              <el-tag size="small" :type="statusType(row)">{{ statusText(row) }}</el-tag>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('syncedAt')" label="最后同步" width="180">
-          <template #default="{ row }">{{ formatTime(row.syncedAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" :width="isCompactList ? 70 : 190" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-tooltip v-if="!isCompactList" content="检测状态" placement="top">
-                <el-button link :icon="CircleCheck" :disabled="filters.botId <= 0" @click="checkStatus([row.id])" />
+          </div>
+          <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
+          <template v-else-if="column === 'boundBots'">
+            <div v-if="row.boundBots?.length" class="bound-bots">
+              <span v-for="bot in visibleBoundBots(row)" :key="bot.id" class="bound-bot">
+                <TelegramAvatar kind="bot" :id="bot.id" :name="bot.name" :size="24" />
+                <span class="bound-bot-name">{{ bot.name }}</span>
+              </span>
+              <el-tooltip v-if="row.boundBots.length > 2" :content="hiddenBoundBotsTitle(row)" placement="top">
+                <span class="bound-bot-more">+{{ row.boundBots.length - 2 }}</span>
               </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="复制链接" placement="top">
-                <el-button link :icon="Link" :disabled="filters.botId <= 0" @click="copyLink(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="查看详情" placement="top">
-                <el-button link :icon="View" @click="openDetail(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="编辑频道" placement="top">
-                <el-button link type="primary" :icon="Edit" :disabled="filters.botId <= 0" @click="openEditChannel(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" content="删除频道" placement="top">
-                <el-button link type="danger" :icon="Delete" @click="openDeleteBindings([row])" />
-              </el-tooltip>
-              <el-dropdown v-if="isCompactList" trigger="click">
-                <el-button link :icon="MoreFilled" />
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item :icon="CircleCheck" :disabled="filters.botId <= 0" @click="checkStatus([row.id])">检测状态</el-dropdown-item>
-                    <el-dropdown-item :icon="Link" :disabled="filters.botId <= 0" @click="copyLink(row)">复制链接</el-dropdown-item>
-                    <el-dropdown-item :icon="View" @click="openDetail(row)">查看详情</el-dropdown-item>
-                    <el-dropdown-item :icon="Edit" :disabled="filters.botId <= 0" @click="openEditChannel(row)">编辑频道</el-dropdown-item>
-                    <el-dropdown-item divided :icon="Delete" @click="openDeleteBindings([row])">删除频道</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
             </div>
+            <span v-else>-</span>
           </template>
-        </el-table-column>
-      </el-table>
+          <span v-else-if="column === 'category'">{{ row.categoryName || '未分类' }}</span>
+          <el-tooltip v-else-if="column === 'status'" :content="statusTitle(row)" placement="top">
+            <el-tag size="small" :type="statusType(row)">{{ statusText(row) }}</el-tag>
+          </el-tooltip>
+          <span v-else-if="column === 'syncedAt'">{{ formatTime(row.syncedAt) }}</span>
+        </template>
+        <template #actions="{ row }">
+          <ListActionMenu :title="row.title">
+            <li class="menu-group" role="presentation">常用</li>
+            <el-dropdown-item :icon="View" @click="openDetail(row)">查看详情</el-dropdown-item>
+            <el-dropdown-item :icon="CircleCheck" :disabled="filters.botId <= 0" @click="checkStatus([row.id])">检测状态</el-dropdown-item>
+            <el-dropdown-item :icon="Link" :disabled="filters.botId <= 0" @click="copyLink(row)">复制链接</el-dropdown-item>
+            <el-dropdown-item :icon="Edit" :disabled="filters.botId <= 0" @click="openEditChannel(row)">编辑频道</el-dropdown-item>
+            <li class="menu-group" role="presentation">绑定管理</li>
+            <el-dropdown-item class="danger" :icon="Delete" @click="openDeleteBindings([row])">删除频道</el-dropdown-item>
+          </ListActionMenu>
+        </template>
+      </ResponsiveList>
 
       <div class="pager">
         <el-pagination
+          :pager-count="5"
           v-model:current-page="page"
           v-model:page-size="pageSize"
           :page-sizes="[20, 50, 100, 200]"
@@ -530,18 +499,20 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
-import { ArrowDown, CircleCheck, Delete, Edit, Link, MoreFilled, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
+import { CircleCheck, Delete, Edit, Link, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import ListActionMenu from '@/components/ListActionMenu.vue'
+import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { BotBinding, BotChannelListItem, BotChannelRemoteInfo, BotManagementItem, ChatAdmin, NumberPreset, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
-import { usePersistentColumnVisibility, type ColumnVisibilityOption } from '@/utils/columnVisibility'
-import { useMediaQuery } from '@/utils/useMediaQuery'
+import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
+import type { ListColumn } from '@/utils/listLayout'
 
 const route = useRoute()
 const router = useRouter()
@@ -556,11 +527,10 @@ const categories = ref<SimpleCategory[]>([])
 const invitePresets = ref<TextPreset[]>([])
 const channelAdminPresets = ref<TextPreset[]>([])
 const botAdminPresets = ref<NumberPreset[]>([])
-const tableRef = ref<TableInstance>()
+const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const selectedRows = ref<BotChannelListItem[]>([])
-const isCompactList = useMediaQuery('(max-width: 640px)')
 let searchTimer: number | undefined
-let selectionMode: 'select' | 'invert' | 'clear' = 'select'
+const selectionMode = ref<'select' | 'invert' | 'clear'>('select')
 
 const filters = reactive({
   botId: Number(route.query.botId || 0),
@@ -569,18 +539,28 @@ const filters = reactive({
   search: '',
 })
 
-const botChannelColumns: ColumnVisibilityOption[] = [
-  { key: 'title', label: '频道名称' },
-  { key: 'username', label: '用户名' },
-  { key: 'category', label: '分类' },
-  { key: 'status', label: '频道状态' },
-  { key: 'syncedAt', label: '最后同步' },
+const botChannelColumns: ListColumn[] = [
+  { key: 'title', label: '频道名称', width: 238, priority: 0 },
+  { key: 'username', label: '用户名', width: 150, priority: 2 },
+  { key: 'category', label: '分类', width: 120, priority: 3 },
+  { key: 'status', label: '频道状态', width: 98, priority: 1 },
+  { key: 'syncedAt', label: '最后同步', width: 158, priority: 4 },
 ]
 
 const { visibleColumnKeys, isColumnVisible, resetColumns, showAllColumns } = usePersistentColumnVisibility(
   'telegram-panel.bot-channels.columns',
   botChannelColumns,
 )
+const listColumns = computed(() => {
+  const columns = botChannelColumns.filter(column => isColumnVisible(column.key))
+  // 关联机器人沿用频道名称的可见性，窄屏时可以单独移入展开区。
+  if (!isColumnVisible('title')) return columns
+  return [
+    columns[0],
+    { key: 'boundBots', label: '关联 Bot', width: 178, priority: 2 },
+    ...columns.filter(column => column.key !== 'title' && column.key !== 'username'),
+  ]
+})
 
 const channelRightMask = {
   changeInfo: 1,
@@ -708,7 +688,7 @@ const botRights = reactive({
   promoteMembers: false,
 })
 const selectedIds = computed(() => selectedRows.value.map((x) => x.id))
-const selectionText = computed(() => selectionMode === 'select' ? '全选本页' : selectionMode === 'invert' ? '反选本页' : '清空选择')
+const selectionText = computed(() => selectionMode.value === 'select' ? '全选本页' : selectionMode.value === 'invert' ? '反选本页' : '清空选择')
 const currentCategory = computed(() => categories.value.find((x) => x.id === filters.categoryId))
 const accountCategoryOptions = computed(() => {
   const grouped = new Map<number, { id: number; name: string; count: number }>()
@@ -758,6 +738,7 @@ async function load() {
     rows.value = result.items
     total.value = result.total
     selectedRows.value = []
+    selectionMode.value = 'select'
   } finally {
     loading.value = false
   }
@@ -791,15 +772,15 @@ function onSelectionChange(selection: BotChannelListItem[]) {
 
 function toggleSelection() {
   if (!tableRef.value) return
-  if (selectionMode === 'select') {
+  if (selectionMode.value === 'select') {
     rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
-    selectionMode = 'invert'
-  } else if (selectionMode === 'invert') {
+    selectionMode.value = 'invert'
+  } else if (selectionMode.value === 'invert') {
     rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, !selectedIds.value.includes(row.id)))
-    selectionMode = 'clear'
+    selectionMode.value = 'clear'
   } else {
     tableRef.value.clearSelection()
-    selectionMode = 'select'
+    selectionMode.value = 'select'
   }
 }
 
@@ -1565,12 +1546,6 @@ onMounted(async () => {
 .compact {
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
 }
 
 .rights-grid {

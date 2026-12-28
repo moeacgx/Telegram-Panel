@@ -28,7 +28,8 @@ test('账号列表批量代理一对一需要代理文本并走批量接口', ()
 })
 
 test('账号列表使用代理编号作为主要标识并保留名称提示', () => {
-  assert.equal(source.match(/#\{\{ row\.proxy\.id \}\}/g)?.length, 2)
-  assert.equal(source.match(/:content="row\.proxy\.name \|\| `代理 #\$\{row\.proxy\.id\}`"/g)?.length, 2)
+  assert.match(source, /column === 'proxy'/)
+  assert.match(source, /#\{\{ row\.proxy\.id \}\}/g)
+  assert.match(source, /:content="row\.proxy\.name \|\| `代理 #\$\{row\.proxy\.id\}`"/g)
   assert.doesNotMatch(source, /<span class="proxy-name">\{\{ row\.proxy\.name \}\}<\/span>/)
 })
