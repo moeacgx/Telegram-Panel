@@ -33,7 +33,9 @@ telegrampanel chats --account 128 -u --json
 包含接入页改版的开发版（基于 v1.31.91）默认打开 **API 管理 → MCP 接入**。选择 Cursor 或 Codex，
 把令牌保存到客户端能读取的环境变量 `TGPANEL_TOKEN`，再复制配置并重新加载客户端。
 其他客户端可使用 Streamable HTTP，地址填 `https://panel.example/mcp`，添加请求头
-`Authorization: Bearer <访问令牌>`。调用 `telegram_context` 应能看到授权账号和工具。
+`Authorization: Bearer <访问令牌>`。调用 `telegram_context` 查看授权账号和工具。
+面板会提示助手按「ID · 昵称」列出账号，例如「128 · 运营助手」。若仍只看到数字，重新连接 MCP 并检查
+`accounts` 字段。旧版面板可以调用 `telegram_accounts` 查看昵称。
 
 **HTTP API** 提供 cURL 和 Python 示例，**命令行** 提供 Bash 和 PowerShell 命令。
 **复制接入说明** 会带上当前站点地址、所选客户端配置和操作步骤，令牌位置使用环境变量。

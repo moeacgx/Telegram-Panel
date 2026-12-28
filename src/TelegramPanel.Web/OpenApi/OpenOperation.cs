@@ -35,6 +35,7 @@ internal sealed record OpenOperation(string Name, string Method, string Path, st
 }
 
 internal sealed class OpenCall(IServiceProvider services, OpenToken token,
+    IReadOnlyDictionary<int, OpenAccountIdentity> accounts,
     IReadOnlyDictionary<string, object> args, CancellationToken cancellationToken)
 {
     public T Get<T>() where T : notnull => services.GetRequiredService<T>();
@@ -49,13 +50,20 @@ internal sealed class OpenCall(IServiceProvider services, OpenToken token,
     public int? OptionalNumber(string name) => args.TryGetValue(name, out var v) ? (int)v : null;
     public int Number(string name, int fallback = 0) => OptionalNumber(name) ?? fallback;
     public bool Flag(string name, bool fallback = false) => args.TryGetValue(name, out var v) ? (bool)v : fallback;
-    public object Context() => new
+    public object Context()
     {
-        account_ids = AccountIds,
-        scopes = token.Scopes,
-        tools = OpenCatalog.All.Where(op => op.Allowed(token)).Select(op => op.Name),
-        operations = OpenCatalog.All.Where(op => op.Allowed(token)).Select(op => op.Describe())
-    };
+        var ids = AccountIds;
+        return new
+        {
+            accounts = token.Scopes.Contains("accounts:read")
+                ? ids.Select(id => new { id, nickname = accounts[id].DisplayName }).ToArray()
+                : [],
+            account_ids = ids,
+            scopes = token.Scopes,
+            tools = OpenCatalog.All.Where(op => op.Allowed(token)).Select(op => op.Name),
+            operations = OpenCatalog.All.Where(op => op.Allowed(token)).Select(op => op.Describe())
+        };
+    }
 
     public static Dictionary<string, object> Parse(OpenOperation op, JsonElement body,
         IEnumerable<KeyValuePair<string, string?>>? parameters = null)
@@ -109,7 +117,7 @@ internal static class OpenCatalog
 
     private static IEnumerable<OpenOperation> Build()
     {
-        OpenOperation context = new("telegram_context", "GET", "/context", "", "查看令牌授权和接口目录", [],
+        OpenOperation context = new("telegram_context", "GET", "/context", "", "查看授权账号（ID · 昵称）、权限和接口目录", [],
             c => Task.FromResult(c.Context()));
         return new[] { context }.Concat(OpenResourceOperations.All()).Concat(OpenChatOperations.All())
             .Concat(OpenTaskOperations.All()).Concat(OpenSystemOperations.All());

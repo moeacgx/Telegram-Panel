@@ -1,4 +1,6 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 using TelegramPanel.Web.Services;
 
 namespace TelegramPanel.Web.OpenApi;
@@ -17,9 +19,10 @@ internal static class OpenMcp
         if (http.Request.Headers.TryGetValue("MCP-Protocol-Version", out var version) && !Protocols.Contains(version.ToString()))
             return Results.BadRequest(new { error = "unsupported_protocol_version" });
         JsonElement message;
+        IReadOnlyDictionary<int, OpenAccountIdentity> accounts;
         try
         {
-            message = await OpenApiEndpoints.ReadBodyAsync(http, token);
+            (message, accounts) = await OpenApiEndpoints.ReadBodyAsync(http, token);
         }
         catch (JsonException)
         {
@@ -43,7 +46,7 @@ internal static class OpenMcp
                     protocolVersion = Protocols.FirstOrDefault(v => v == requested) ?? Protocols[0],
                     capabilities = new { tools = new { listChanged = false } },
                     serverInfo = new { name = "telegram-panel", version = VersionService.Version },
-                    instructions = "先用 telegram_context 查询授权范围。写操作请指定唯一 request_id，重试时沿用原编号和参数。"
+                    instructions = "先用 telegram_context 查询授权范围。展示授权账号时，默认使用 accounts 中的「ID · 昵称」（id · nickname），操作时用 id 指定账号。写操作请指定唯一 request_id，重试时沿用原编号和参数。"
                 });
             case "ping":
                 return Success(new { });
@@ -59,7 +62,7 @@ internal static class OpenMcp
                 var operation = OpenCatalog.All.FirstOrDefault(op => op.Name == name);
                 if (operation == null) return Error(id, -32602, "工具不存在");
                 args.TryGetProperty("arguments", out var arguments);
-                var response = await OpenApiEndpoints.InvokeAsync(http, token, operation, arguments);
+                var response = await OpenApiEndpoints.InvokeAsync(http, token, accounts, operation, arguments);
                 return Success(new
                 {
                     content = new[] { new { type = "text", text = JsonSerializer.Serialize(response.Body, JsonOptions) } },
@@ -71,7 +74,11 @@ internal static class OpenMcp
         }
     }
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    // MCP 文本内容本身是 JSON 字符串，保留中文便于只读取文本的客户端直接展示昵称。
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All)
+    };
 
     private static string? Text(JsonElement value, string property) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(property, out var item)

@@ -18,7 +18,11 @@
 选择 **全部账号** 时提交概览中所有可选账号的 ID，**全选** 权限时提交当前全部权限键。
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
 
-`GET /api/v1/context` 返回 `account_ids`、`scopes`、`tools` 和 `operations`。
+`GET /api/v1/context`、MCP 的 `telegram_context` 和 `telegrampanel context` 返回同一份授权摘要。
+支持账号昵称的开发版在 `account_ids`、`scopes`、`tools` 和 `operations` 之外增加 `accounts`，
+例如 `[{"id":128,"nickname":"运营助手"}]`。具备 `accounts:read` 时按 `account_ids` 的顺序返回授权账号。
+昵称为空时显示 `@用户名`，缺少用户名时显示「未命名账号」。操作账号时使用 `id`。
+
 操作目录列出方法、相对路径、所需权限与输入参数，`GET /api/v1/openapi.json` 返回按当前权限过滤的 OpenAPI 3.1 定义。
 MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `tools/list` 或 `tools/call`。
 每次请求都需带令牌。[安装命令行工具](../getting-started/faq.md) 后，`telegrampanel` 从相同目录获取命令。
