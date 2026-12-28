@@ -20,7 +20,7 @@
           </template>
           <div class="quick-actions">
             <el-button type="primary" :icon="Upload" @click="router.push('/accounts/import')">导入账号</el-button>
-            <el-button type="primary" :icon="Plus" @click="router.push('/channels/create')">创建频道</el-button>
+            <el-button type="primary" :icon="Plus" @click="router.push('/channels?panel=create')">创建频道</el-button>
             <el-button type="primary" :icon="Refresh" :loading="syncing" @click="syncAll">同步频道/群组数据</el-button>
           </div>
         </el-card>

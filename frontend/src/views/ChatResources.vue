@@ -1,147 +1,113 @@
 <template>
-  <div>
+  <div class="resource-list">
+    <div class="resource-heading">
+      <h1 v-if="route.query.embed !== '1'" class="page-title">{{ kindName }}列表</h1>
+      <div class="heading-actions">
+        <el-button :icon="Folder" :disabled="!metaReady" :loading="openingCategories" @click="openCategories">分类管理</el-button>
+        <el-button type="primary" :icon="Plus" :disabled="!metaReady || openingCategories" @click="panel = 'create'">创建{{ kindName }}</el-button>
+      </div>
+    </div>
     <el-card shadow="never" class="page-card">
-      <div class="toolbar">
-        <OperationAccountSelect v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" @change="onAccountFilterChanged" :accounts="accounts">
-          <el-option label="全部账号" :value="0" />
-        </OperationAccountSelect>
-        <el-select v-model="filters.type" class="filter" :placeholder="`${kindName}类型`" @change="reloadFirst">
-          <el-option label="全部" value="all" />
-          <el-option label="公开" value="public" />
-          <el-option label="私密" value="private" />
-        </el-select>
-        <el-select v-model="filters.role" class="filter" placeholder="账号角色" @change="reloadFirst">
-          <el-option label="全部角色" value="all" />
-          <el-option :label="kind === 'group' ? '我创建' : '创建者'" value="creator" />
-          <el-option :label="kind === 'group' ? '我管理' : '管理员'" value="admin" />
-          <el-option label="非管理员" value="member" />
-        </el-select>
-        <el-select v-model="filters.categoryId" class="filter" :placeholder="`${kindName}分类`" @change="reloadFirst">
-          <el-option label="全部分类" :value="-1" />
-          <el-option label="未分类" :value="0" />
-          <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
-        </el-select>
-        <el-input v-model="filters.search" class="search" :placeholder="`搜索${kindName}...`" clearable @input="debouncedLoad" />
-      </div>
-    </el-card>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <div class="toolbar mb-3">
-        <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
-        <el-button v-if="kind === 'group'" :icon="Plus" @click="router.push('/groups/create')">创建群组</el-button>
-        <el-button v-if="kind === 'group'" :icon="Folder" @click="router.push('/groups/categories')">分类管理</el-button>
-        <el-button :icon="Refresh" :disabled="loading || filters.accountId <= 0" @click="syncCurrent">同步当前</el-button>
-        <el-button :icon="Refresh" :disabled="loading" @click="syncAll">同步全部</el-button>
-        <el-dropdown :disabled="loading">
-          <el-button>
-            批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatInvite(selectedIds)">批量邀请（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchCopyLinks">批量复制{{ linkName }}（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchExportInvites">批量导出{{ linkName }}（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatAdmins(selectedIds)">批量设置管理员（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">批量修改分类（已选）</el-dropdown-item>
-              <el-dropdown-item divided :disabled="selectedIds.length === 0" @click="batchLeave">批量退出{{ kindName }}（已选）</el-dropdown-item>
-              <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchDisband">批量解散{{ kindName }}（已选）</el-dropdown-item>
-              <el-dropdown-item v-if="kind === 'group'" :disabled="selectedIds.length === 0" @click="batchDelete">批量删除（已选）</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <ColumnVisibilityMenu
-          v-model="visibleColumnKeys"
-          :columns="chatResourceColumns"
-          :disabled="loading"
-          @reset="resetColumns"
-          @show-all="showAllColumns"
-        />
-        <el-tag v-if="selectedIds.length" type="primary" effect="plain">已选 {{ selectedIds.length }}</el-tag>
-        <span v-else class="muted">{{ kindName }} ({{ total }})</span>
+      <div class="list-tools">
+        <div class="toolbar list-filters">
+          <OperationAccountSelect v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" @change="onAccountFilterChanged" :accounts="accounts">
+            <el-option label="全部账号" :value="0" />
+          </OperationAccountSelect>
+          <el-select v-model="filters.type" class="filter" :placeholder="`${kindName}类型`" @change="reloadFirst">
+            <el-option label="全部" value="all" />
+            <el-option label="公开" value="public" />
+            <el-option label="私密" value="private" />
+          </el-select>
+          <el-select v-model="filters.role" class="filter" placeholder="账号角色" @change="reloadFirst">
+            <el-option label="全部角色" value="all" />
+            <el-option :label="kind === 'group' ? '我创建' : '创建者'" value="creator" />
+            <el-option :label="kind === 'group' ? '我管理' : '管理员'" value="admin" />
+            <el-option label="非管理员" value="member" />
+          </el-select>
+          <el-select v-model="filters.categoryId" class="filter" :placeholder="`${kindName}分类`" @change="reloadFirst">
+            <el-option label="全部分类" :value="-1" />
+            <el-option label="未分类" :value="0" />
+            <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
+          </el-select>
+          <el-input v-model="filters.search" class="search" :placeholder="`搜索${kindName}...`" clearable @input="debouncedLoad" />
+        </div>
+        <div class="toolbar list-actions">
+          <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
+          <el-button :icon="Refresh" :disabled="loading || filters.accountId <= 0" @click="syncCurrent">同步当前</el-button>
+          <el-button :icon="Refresh" :disabled="loading" @click="syncAll">同步全部</el-button>
+          <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个' + kindName" :disabled="loading">
+            <li class="menu-group" role="presentation">成员与分类</li>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatInvite(selectedIds)">批量邀请</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatAdmins(selectedIds)">批量设置管理员</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">批量修改分类</el-dropdown-item>
+            <li class="menu-group" role="presentation">链接</li>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchCopyLinks">批量复制{{ linkName }}</el-dropdown-item>
+            <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchExportInvites">批量导出{{ linkName }}</el-dropdown-item>
+            <li class="menu-group" role="presentation">退出与删除</li>
+            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchLeave">批量退出{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchDisband">批量解散{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" v-if="kind === 'group'" :disabled="selectedIds.length === 0" @click="batchDelete">批量删除</el-dropdown-item>
+          </ListActionMenu>
+          <ColumnVisibilityMenu
+            v-model="visibleColumnKeys"
+            :columns="chatResourceColumns"
+            :disabled="loading"
+            @reset="resetColumns"
+            @show-all="showAllColumns"
+          />
+          <el-tag v-if="selectedIds.length" type="primary" effect="plain">已选 {{ selectedIds.length }}</el-tag>
+          <span v-else class="muted">{{ kindName }} ({{ total }})</span>
+        </div>
       </div>
 
-      <el-table ref="tableRef" v-loading="loading" :data="rows" stripe row-key="id" @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="46" />
-        <el-table-column v-if="isColumnVisible('title')" :label="`${kindName}名称`" min-width="260">
-          <template #default="{ row }">
-            <div class="tg-identity">
-              <TelegramAvatar :kind="kind" :id="row.id" :name="row.title" :version="row.syncedAt" />
-              <div class="resource-title">
-                <div class="cell-main">{{ row.title }}</div>
-                <div v-if="row.about" class="cell-sub">{{ truncate(row.about, 56) }}</div>
-              </div>
+      <ResponsiveList ref="tableRef" v-loading="loading" :data="rows" :columns="listColumns" @selection-change="onSelectionChange">
+        <template #cell="{ row, column, compact }">
+          <div v-if="column === 'title'" class="tg-identity">
+            <TelegramAvatar :kind="kind" :id="row.id" :name="row.title" :version="row.syncedAt" :size="compact ? 26 : 34" />
+            <div class="resource-title">
+              <div class="cell-main">{{ row.title }}</div>
+              <div v-if="isColumnVisible('username') && row.username" class="cell-sub">@{{ row.username }}</div>
+              <div v-if="row.about" class="cell-sub" :title="row.about">{{ truncate(row.about, 56) }}</div>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('username')" label="用户名" min-width="140">
-          <template #default="{ row }">
-            <el-tag v-if="row.username" size="small">@{{ row.username }}</el-tag>
-            <span v-else>-</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('type')" label="类型" width="90">
-          <template #default="{ row }">
-            <el-tag :type="row.username ? 'success' : 'warning'" size="small">{{ row.username ? '公开' : '私密' }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('category')" label="分类" min-width="120">
-          <template #default="{ row }">
-            <el-tag :type="rowCategoryId(row) ? 'primary' : 'info'" size="small">{{ rowCategoryName(row) || '未分类' }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('memberCount')" prop="memberCount" label="成员数" width="90" />
-        <el-table-column v-if="filters.accountId > 0 && isColumnVisible('currentRole')" label="当前账号角色" width="120">
-          <template #default="{ row }">
-            <el-tag size="small" :type="roleTagType(currentRole(row))">{{ currentRoleText(row) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('creator')" label="创建账号" min-width="150">
-          <template #default="{ row }">
+          </div>
+          <span v-else-if="column === 'username'">{{ row.username ? '@' + row.username : '-' }}</span>
+          <el-tag v-else-if="column === 'type'" :type="row.username ? 'success' : 'warning'" size="small">{{ row.username ? '公开' : '私密' }}</el-tag>
+          <el-tag v-else-if="column === 'category'" :type="rowCategoryId(row) ? 'primary' : 'info'" size="small">{{ rowCategoryName(row) || '未分类' }}</el-tag>
+          <span v-else-if="column === 'memberCount'">{{ row.memberCount }}</span>
+          <el-tag v-else-if="column === 'currentRole'" size="small" :type="roleTagType(currentRole(row))">{{ currentRoleText(row) }}</el-tag>
+          <template v-else-if="column === 'creator'">
             <div v-if="row.creatorAccountId" class="tg-identity compact">
               <TelegramAvatar kind="account" :id="row.creatorAccountId" :name="row.creatorDisplayPhone || `账号 ${row.creatorAccountId}`" :size="24" />
               <span>{{ row.creatorDisplayPhone || `账号 ${row.creatorAccountId}` }}</span>
             </div>
             <span v-else>-</span>
           </template>
-        </el-table-column>
-        <el-table-column v-if="isColumnVisible('syncedAt')" label="最后同步" width="180">
-          <template #default="{ row }">{{ formatTime(row.syncedAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" :width="isCompactList ? 70 : 280" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-tooltip v-if="!isCompactList" content="查看详情" placement="top">
-                <el-button link type="primary" :icon="View" @click="showDetails(row)" />
-              </el-tooltip>
-              <el-tooltip v-if="!isCompactList" :content="`编辑${kindName}`" placement="top">
-                <el-button link type="primary" :icon="Edit" @click="openEdit(row)" />
-              </el-tooltip>
-              <el-dropdown>
-                <el-button link :icon="MoreFilled" />
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-if="isCompactList" :icon="View" @click="showDetails(row)">查看详情</el-dropdown-item>
-                    <el-dropdown-item v-if="isCompactList" :icon="Edit" @click="openEdit(row)">编辑{{ kindName }}</el-dropdown-item>
-                    <el-dropdown-item @click="openChatInvite([row.id])">邀请成员</el-dropdown-item>
-                    <el-dropdown-item @click="openChatAdmins([row.id])">设置管理员</el-dropdown-item>
-                    <el-dropdown-item @click="openChatKick([row.id])">踢人</el-dropdown-item>
-                    <el-dropdown-item @click="openSingleCategory(row)">修改分类</el-dropdown-item>
-                    <el-dropdown-item @click="showSystemAccounts(row)">本系统账号</el-dropdown-item>
-                    <el-dropdown-item @click="copyLink(row)">复制链接</el-dropdown-item>
-                    <el-dropdown-item divided @click="openTransferOwner(row)">转让所有权</el-dropdown-item>
-                    <el-dropdown-item @click="leaveOne(row)">退出{{ kindName }}</el-dropdown-item>
-                    <el-dropdown-item @click="disbandOne(row)">解散{{ kindName }}</el-dropdown-item>
-                    <el-dropdown-item @click="deleteOne(row)">删除{{ kindName }}</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
+          <span v-else-if="column === 'syncedAt'">{{ formatTime(row.syncedAt) }}</span>
+        </template>
+        <template #actions="{ row }">
+          <ListActionMenu :title="row.title">
+            <li class="menu-group" role="presentation">常用</li>
+            <el-dropdown-item :icon="View" @click="showDetails(row)">查看详情</el-dropdown-item>
+            <el-dropdown-item :icon="Edit" @click="openEdit(row)">编辑{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item @click="copyLink(row)">复制链接</el-dropdown-item>
+            <el-dropdown-item @click="openSingleCategory(row)">修改分类</el-dropdown-item>
+            <li class="menu-group" role="presentation">成员管理</li>
+            <el-dropdown-item @click="openChatInvite([row.id])">邀请成员</el-dropdown-item>
+            <el-dropdown-item @click="openChatAdmins([row.id])">设置管理员</el-dropdown-item>
+            <el-dropdown-item @click="showSystemAccounts(row)">本系统账号</el-dropdown-item>
+            <el-dropdown-item class="danger" @click="openChatKick([row.id])">踢人</el-dropdown-item>
+            <li class="menu-group" role="presentation">所有权与退出</li>
+            <el-dropdown-item class="danger" @click="openTransferOwner(row)">转让所有权</el-dropdown-item>
+            <el-dropdown-item class="danger" @click="leaveOne(row)">退出{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" @click="disbandOne(row)">解散{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" @click="deleteOne(row)">删除{{ kindName }}</el-dropdown-item>
+          </ListActionMenu>
+        </template>
+      </ResponsiveList>
 
       <div class="pager">
         <el-pagination
+          :pager-count="5"
           v-model:current-page="page"
           v-model:page-size="pageSize"
           :page-sizes="[20, 50, 100, 200]"
@@ -152,6 +118,25 @@
         />
       </div>
     </el-card>
+
+    <ChatCreate
+      v-if="metaReady && panel === 'create'"
+      :kind="kind"
+      :accounts="accounts"
+      :categories="categories"
+      :account-id="filters.accountId"
+      :category-id="filters.categoryId"
+      @created="refreshResources"
+      @closed="panel = null"
+    />
+    <ChatCategories
+      v-if="metaReady && panel === 'categories'"
+      :kind="kind"
+      :accounts="accounts"
+      :categories="categories"
+      :refresh="refreshResources"
+      @closed="panel = null"
+    />
 
     <el-dialog v-model="detail.visible" :title="`${kindName}详情`" width="860px">
       <el-skeleton v-if="detail.loading" :rows="8" animated />
@@ -553,17 +538,21 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type TableInstance, type UploadUserFile } from 'element-plus'
-import { ArrowDown, Delete, Edit, Folder, MoreFilled, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
+import { Delete, Edit, Folder, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
+import ChatCreate from './ChatCreate.vue'
+import ChatCategories from './ChatCategories.vue'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
+import ListActionMenu from '@/components/ListActionMenu.vue'
+import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type { ChannelListItem, ChatAdmin, ChatMembershipAccount, GroupListItem, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
-import { usePersistentColumnVisibility, type ColumnVisibilityOption } from '@/utils/columnVisibility'
-import { useMediaQuery } from '@/utils/useMediaQuery'
+import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
+import type { ListColumn } from '@/utils/listLayout'
 
 type Kind = 'channel' | 'group'
 type Row = ChannelListItem | GroupListItem
@@ -581,13 +570,15 @@ const page = ref(1)
 const pageSize = ref(20)
 const accounts = ref<OperationAccount[]>([])
 const categories = ref<SimpleCategory[]>([])
+const metaReady = ref(false)
+const openingCategories = ref(false)
+const panel = ref<'create' | 'categories' | null>(null)
 const invitePresets = ref<TextPreset[]>([])
 const adminPresets = ref<TextPreset[]>([])
-const tableRef = ref<TableInstance>()
+const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const selectedRows = ref<Row[]>([])
-const isCompactList = useMediaQuery('(max-width: 640px)')
 let searchTimer: number | undefined
-let selectionMode: 'select' | 'invert' | 'clear' = 'select'
+const selectionMode = ref<'select' | 'invert' | 'clear'>('select')
 
 const filters = reactive({
   accountId: readPositiveQueryNumber(route.query.accountId),
@@ -597,21 +588,26 @@ const filters = reactive({
   search: '',
 })
 
-const chatResourceColumns: ColumnVisibilityOption[] = [
-  { key: 'title', label: `${kindName.value}名称` },
-  { key: 'username', label: '用户名' },
-  { key: 'type', label: '类型' },
-  { key: 'category', label: '分类' },
-  { key: 'memberCount', label: '成员数' },
-  { key: 'currentRole', label: '当前账号角色' },
-  { key: 'creator', label: '创建账号' },
-  { key: 'syncedAt', label: '最后同步' },
+const chatResourceColumns: ListColumn[] = [
+  { key: 'title', label: `${kindName.value}名称`, width: 240, priority: 0 },
+  { key: 'username', label: '用户名', width: 146, priority: 2 },
+  { key: 'type', label: '类型', width: 80, priority: 5 },
+  { key: 'category', label: '分类', width: 110, priority: 3 },
+  { key: 'memberCount', label: '成员数', width: 90, priority: 1 },
+  { key: 'currentRole', label: '当前账号角色', width: 116, priority: 4 },
+  { key: 'creator', label: '创建账号', width: 180, priority: 6 },
+  { key: 'syncedAt', label: '最后同步', width: 160, priority: 7 },
 ]
 
 const { visibleColumnKeys, isColumnVisible, resetColumns, showAllColumns } = usePersistentColumnVisibility(
   `telegram-panel.${props.kind}.columns`,
   chatResourceColumns,
 )
+const listColumns = computed(() => chatResourceColumns.filter(column => {
+  if (column.key === 'currentRole' && filters.accountId <= 0) return false
+  if (column.key === 'username' && isColumnVisible('title')) return false
+  return isColumnVisible(column.key)
+}))
 
 const detail = reactive({
   visible: false,
@@ -701,7 +697,7 @@ const channelKick = reactive({
 })
 
 const selectedIds = computed(() => selectedRows.value.map((x) => x.id))
-const selectionText = computed(() => selectionMode === 'select' ? '全选本页' : selectionMode === 'invert' ? '反选本页' : '清空选择')
+const selectionText = computed(() => selectionMode.value === 'select' ? '全选本页' : selectionMode.value === 'invert' ? '反选本页' : '清空选择')
 const accountCategoryOptions = computed(() => {
   const grouped = new Map<number, { id: number; name: string; count: number }>()
   for (const account of accounts.value) {
@@ -727,11 +723,41 @@ const transferExecutorLabel = computed(() => {
 
 async function loadMeta() {
   accounts.value = await panelApi.operationAccounts()
-  categories.value = props.kind === 'channel' ? await panelApi.channelGroups() : await panelApi.groupCategories()
+  await loadCategories()
+  metaReady.value = true
   await Promise.all([loadChannelPresets(), loadChannelAdminDefaults()])
 }
 
+async function loadCategories() {
+  categories.value = props.kind === 'channel' ? await panelApi.channelGroups() : await panelApi.groupCategories()
+  if (filters.categoryId > 0 && !categories.value.some(category => category.id === filters.categoryId)) {
+    filters.categoryId = -1
+  }
+}
+
+async function refreshResources() {
+  try {
+    await loadCategories()
+  } finally {
+    await load()
+  }
+}
+
+async function openCategories() {
+  openingCategories.value = true
+  const previousCategory = filters.categoryId
+  try {
+    await loadCategories()
+    if (previousCategory !== filters.categoryId) await load()
+    panel.value = 'categories'
+  } finally {
+    openingCategories.value = false
+  }
+}
+
+let loadVersion = 0
 async function load() {
+  const version = ++loadVersion
   loading.value = true
   try {
     const params = {
@@ -745,11 +771,13 @@ async function load() {
     const result = props.kind === 'channel'
       ? await panelApi.channels({ ...params, groupId: filters.categoryId })
       : await panelApi.groups({ ...params, categoryId: filters.categoryId })
+    if (version !== loadVersion) return
     rows.value = result.items
     total.value = result.total
     selectedRows.value = []
+    selectionMode.value = 'select'
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
@@ -817,18 +845,18 @@ function onSelectionChange(selection: Row[]) {
 
 function toggleSelection() {
   if (!tableRef.value) return
-  if (selectionMode === 'select') {
+  if (selectionMode.value === 'select') {
     rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
-    selectionMode = 'invert'
+    selectionMode.value = 'invert'
     return
   }
-  if (selectionMode === 'invert') {
+  if (selectionMode.value === 'invert') {
     rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, !selectedIds.value.includes(row.id)))
-    selectionMode = 'clear'
+    selectionMode.value = 'clear'
     return
   }
   tableRef.value.clearSelection()
-  selectionMode = 'select'
+  selectionMode.value = 'select'
 }
 
 async function syncCurrent() {
@@ -1604,6 +1632,19 @@ function readPositiveQueryNumber(value: unknown) {
 }
 
 watch(
+  () => route.query.panel,
+  (value) => {
+    if (value !== 'create' && value !== 'categories') return
+    panel.value = value
+    // 只消费一次入口参数，保留账号筛选和嵌入模式。
+    const query = { ...route.query }
+    delete query.panel
+    router.replace({ query, hash: route.hash })
+  },
+  { immediate: true },
+)
+
+watch(
   () => route.query.accountId,
   (value) => {
     const next = readPositiveQueryNumber(value)
@@ -1620,6 +1661,35 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.resource-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.resource-heading .page-title {
+  width: auto;
+  margin: 0;
+}
+
+.heading-actions {
+  display: flex;
+  margin-left: auto;
+}
+
+@media (max-width: 640px) {
+  .resource-heading .page-title {
+    font-size: 22px;
+  }
+
+  .heading-actions .el-button {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+}
+
 .resource-filter {
   width: 240px;
 }
@@ -1648,12 +1718,6 @@ onMounted(async () => {
 
 .full {
   width: 100%;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
 }
 
 .resource-title {

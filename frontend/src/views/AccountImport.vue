@@ -10,7 +10,7 @@
       <template #title>Telegram API 当前不可用，Session 文件和 StringSession 暂不能导入。</template>
       <div class="import-api-warning">
         <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
-        <el-button size="small" type="primary" @click="router.push('/settings')">去系统设置</el-button>
+        <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
       </div>
     </el-alert>
 

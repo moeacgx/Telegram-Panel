@@ -16,5 +16,6 @@ test('Telegram API 回到系统设置且设备指纹保留独立入口', async (
   assert.doesNotMatch(source, /label: 'Telegram API'/)
   assert.match(source, /label: '设备指纹'/)
   assert.match(routerSource, /path: 'telegram-api', redirect: '\/settings'/)
-  assert.match(settingsSource, /<template #header>Telegram API<\/template>/)
+  assert.match(settingsSource, /key: 'telegram', group: 'Telegram API'.*title: 'Telegram API 池'/)
+  assert.match(settingsSource, /if \(fromApi\) openEditor\('telegram'\)/)
 })
