@@ -4,6 +4,7 @@ using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Services.Proxy;
+using TelegramPanel.Data.Repositories;
 using TL;
 using WTelegram;
 
@@ -27,6 +28,7 @@ public class ChannelService : IChannelService
     private readonly ILogger<ChannelService> _logger;
     private readonly ISessionPathResolver _sessionPathResolver;
     private readonly TelegramAvatarCache _avatars;
+    private readonly IChannelRepository _channels;
 
     public ChannelService(
         ITelegramClientPool clientPool,
@@ -35,7 +37,8 @@ public class ChannelService : IChannelService
         IAccountProxyResolver proxyResolver,
         ILogger<ChannelService> logger,
         ISessionPathResolver sessionPathResolver,
-        TelegramAvatarCache avatars)
+        TelegramAvatarCache avatars,
+        IChannelRepository channels)
     {
         _clientPool = clientPool;
         _accountManagement = accountManagement;
@@ -44,6 +47,7 @@ public class ChannelService : IChannelService
         _logger = logger;
         _sessionPathResolver = sessionPathResolver;
         _avatars = avatars;
+        _channels = channels;
     }
 
     public async Task<List<ChannelInfo>> GetOwnedChannelsAsync(int accountId)
@@ -391,46 +395,39 @@ public class ChannelService : IChannelService
         };
     }
 
-    public async Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username = null)
+    public Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username = null)
+        => SetChannelVisibilityAsync(accountId, channelId, isPublic, username, null);
+
+    public async Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username, string? expectedUsername)
     {
-        var (client, channel) = await FindChannelAsync(accountId, channelId);
+        var (client, channel) = await FindChannelAsync(accountId, channelId, forEdit: true);
         if (channel == null) return false;
 
-        if (isPublic)
+        var target = isPublic ? (username ?? string.Empty).Trim().TrimStart('@') : string.Empty;
+        if (isPublic && target.Length == 0)
+            throw new ArgumentException("公开频道需要设置用户名", nameof(username));
+        if (!isPublic && channel.usernames?.Any(x => x.flags.HasFlag(Username.Flags.active) && !x.flags.HasFlag(Username.Flags.editable)) == true)
+            throw new ChannelAccessException("频道有其他已启用的公开别名，请先在 Telegram 中停用别名再转私密");
+        var current = channel.MainUsername ?? string.Empty;
+        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (expectedUsername != null && !string.Equals(current, expectedUsername, StringComparison.OrdinalIgnoreCase))
+            throw new ChannelAccessException("频道公开链接已变化，请先同步频道并重新预览");
+
+        // 写入本身会检查占用，额外预查不能保证提交时用户名仍可用。
+        try
         {
-            if (string.IsNullOrEmpty(username))
-                throw new ArgumentException("Username is required for public channels");
-
-            username = username.Trim().TrimStart('@');
-            var current = (channel.MainUsername ?? string.Empty).Trim();
-            if (string.Equals(current, username, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            // 检查用户名是否可用
-            var available = await client.Channels_CheckUsername(channel, username);
-            if (!available)
-                throw new InvalidOperationException("公开用户名不可用，请换一个用户名");
-
-            try
-            {
-                await client.Channels_UpdateUsername(channel, username);
-            }
-            catch (RpcException ex) when (ex.Message.Contains("USERNAME_NOT_MODIFIED", StringComparison.OrdinalIgnoreCase))
-            {
-                // 有些情况下虽然 username 相同，Telegram 仍会返回该错误；视为成功即可
-                return true;
-            }
+            return await client.Channels_UpdateUsername(channel, target);
         }
-        else
+        catch (RpcException ex) when (ex.Message == "USERNAME_NOT_MODIFIED")
         {
-            if (string.IsNullOrWhiteSpace(channel.MainUsername))
-                return true;
-
-            // 移除用户名使频道变为私密
-            await client.Channels_UpdateUsername(channel, string.Empty);
+            return true;
         }
-
-        return true;
+        catch (RpcException ex) when (ex.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal))
+        {
+            var operation = isPublic ? "设置公开用户名" : "清除公开用户名";
+            throw new ChannelAccessException(TelegramRpcErrorTranslator.FloodWaitMessage(operation, ex), ex);
+        }
     }
 
     public Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username) =>
@@ -882,7 +879,7 @@ public class ChannelService : IChannelService
 
     public async Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string? title, string? about)
     {
-        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId, forEdit: true);
 
         if (title != null)
         {
@@ -920,7 +917,7 @@ public class ChannelService : IChannelService
         string fileName,
         CancellationToken cancellationToken = default)
     {
-        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId, cancellationToken);
+        var (client, channel) = await GetRequiredChannelAsync(accountId, channelId, cancellationToken, forEdit: true);
 
         if (fileStream == null)
             throw new ArgumentException("头像文件为空", nameof(fileStream));
@@ -1079,36 +1076,69 @@ public class ChannelService : IChannelService
     }
 
     private async Task<(Client Client, Channel Channel)> GetRequiredChannelAsync(
-        int accountId, long channelId, CancellationToken cancellationToken = default)
+        int accountId, long channelId, CancellationToken cancellationToken = default, bool forEdit = false)
     {
-        var (client, channel) = await FindChannelAsync(accountId, channelId, cancellationToken);
+        var (client, channel) = await FindChannelAsync(accountId, channelId, cancellationToken, forEdit);
         if (channel == null)
             throw new ChannelAccessException("找不到该频道，请同步频道并检查账号是否仍在频道内");
         return (client, channel);
     }
 
-    private Task<(Client Client, Channel? Channel)> FindChannelAsync(
-        int accountId, long channelId, CancellationToken cancellationToken = default)
+    private async Task<(Client Client, Channel? Channel)> FindChannelAsync(
+        int accountId, long channelId, CancellationToken cancellationToken = default, bool forEdit = false)
     {
+        long? accessHash = null;
+        if (forEdit)
+        {
+            // 只复用当前账号的访问凭据，用户名等可变资料仍从 Telegram 读取。
+            var key = TelegramAvatarCache.ChatKey(channelId, group: false);
+            accessHash = _avatars.TryReadDialogs(accountId, key, out var peer) && peer is Channel { access_hash: not 0 } cached
+                ? cached.access_hash
+                : await _channels.GetAccessHashAsync(channelId);
+        }
         // 只重试读取频道，确保后续写操作使用重连后的客户端且只执行一次。
-        return TelegramTransientConnectionRetry.ExecuteAsync(
+        return await TelegramTransientConnectionRetry.ExecuteAsync(
             async () =>
             {
                 var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
-                var channel = await GetChannelByIdAsync(client, channelId);
-                return (client, channel);
+                try
+                {
+                    var channel = await GetChannelByIdAsync(client, accountId, channelId, accessHash);
+                    return (client, channel);
+                }
+                catch (RpcException ex) when (ex.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal))
+                {
+                    throw new ChannelAccessException(TelegramRpcErrorTranslator.FloodWaitMessage("读取频道", ex), ex);
+                }
             },
             () => _clientPool.RemoveClientAsync(accountId),
             cancellationToken,
             ex => _logger.LogWarning(ex, "账号 {AccountId} 读取频道 {ChannelId} 时连接中断，重建连接后重试一次", accountId, channelId));
     }
 
-    private async Task<Channel?> GetChannelByIdAsync(Client client, long channelId)
+    private async Task<Channel?> GetChannelByIdAsync(Client client, int accountId, long channelId, long? accessHash)
     {
+        if (accessHash is long hash && hash != 0)
+        {
+            var id = channelId <= -1000000000000L ? -1000000000000L - channelId : channelId;
+            try
+            {
+                var result = await client.Channels_GetChannels([new InputChannel(id, hash)]);
+                if (result.chats.TryGetValue(id, out var chat) && chat is Channel channel)
+                    return channel;
+            }
+            catch (RpcException ex) when (ex.Message is "CHANNEL_INVALID" or "CHANNEL_PRIVATE")
+            {
+                // 旧记录或其他账号同步的访问哈希可能不适用于当前会话，回到原有查找路径。
+            }
+        }
+
         var candidates = GetCandidateChannelIds(channelId);
         var candidateSet = candidates.Count == 1 ? null : candidates.ToHashSet();
 
+        var startedAt = DateTime.UtcNow;
         var dialogs = await client.Messages_GetAllDialogs();
+        _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt, syncAvatars: false);
         return dialogs.chats.Values
             .OfType<Channel>()
             .FirstOrDefault(c => candidateSet?.Contains(c.id) ?? c.id == channelId);

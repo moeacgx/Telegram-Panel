@@ -171,6 +171,7 @@ public static class PanelAdminApiEndpoints
         secured.MapGet("/channels/{id:int}/admins", GetChannelAdminsAsync).AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPost("/channels", CreateChannelAsync);
         secured.MapPut("/channels/{id:int}", UpdateChannelAsync).DisableAntiforgery().AddEndpointFilter(HandleChannelOperationAsync);
+        secured.MapPatch("/channels/{id:int}/profile", PatchChannelProfileAsync).AddEndpointFilter(HandleChannelOperationAsync);
         secured.MapPatch("/channels/{id:int}/group", SetChannelGroupAsync);
         secured.MapDelete("/channels/{id:int}", DeleteChannelAsync);
         secured.MapPost("/channels/batch/group", BatchSetChannelGroupAsync);
@@ -3346,6 +3347,16 @@ public static class PanelAdminApiEndpoints
         }
         catch (Exception ex) when (!http.RequestAborted.IsCancellationRequested)
         {
+            if (ex.GetBaseException() is TL.RpcException rpc && rpc.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal))
+            {
+                var seconds = TelegramRpcErrorTranslator.FloodWaitSeconds(rpc);
+                if (seconds > 0) http.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+                var reason = ex is ChannelAccessException ? ex.Message : TelegramRpcErrorTranslator.FloodWaitMessage("操作频道", rpc);
+                http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(PanelAdminApiEndpoints))
+                    .LogWarning(ex, "频道操作限流 {Path} {Reason}，请求编号 {TraceId}", http.Request.Path, reason, http.TraceIdentifier);
+                return Results.Json(new OperationResultDto(false, reason), statusCode: StatusCodes.Status429TooManyRequests);
+            }
+
             var (status, message) = ex switch
             {
                 Microsoft.AspNetCore.Http.BadHttpRequestException badRequest => (badRequest.StatusCode, "频道请求无效，请检查提交内容和文件大小"),
@@ -3368,6 +3379,8 @@ public static class PanelAdminApiEndpoints
     {
         // 只返回可展示的摘要，避免将会话路径、代理或 Bot 请求详情带到页面。
         var message = ex.Message;
+        if (message == "USERNAME_OCCUPIED") return "公开用户名已被占用，请换一个用户名";
+        if (message == "USERNAME_INVALID") return "公开用户名格式无效，请检查长度和字符";
         if (message is "CHANNEL_PRIVATE" or "CHANNEL_INVALID" || message.Contains("chat not found", StringComparison.OrdinalIgnoreCase))
             return "执行账号无法访问该频道，请同步频道并检查账号是否仍在频道内";
         if (message.Contains("not enough rights", StringComparison.OrdinalIgnoreCase))
@@ -3783,7 +3796,7 @@ public static class PanelAdminApiEndpoints
         if (title != channel.Title || aboutChanged)
         {
             var newAbout = aboutChanged ? about ?? string.Empty : null;
-            await channelService.UpdateChannelInfoAsync(accountId.Value, channel.TelegramId, title, newAbout);
+            await channelService.UpdateChannelInfoAsync(accountId.Value, channel.TelegramId, title != channel.Title ? title : null, newAbout);
         }
 
         if (!string.Equals(username, NormalizeUsername(channel.Username), StringComparison.OrdinalIgnoreCase))
@@ -3804,8 +3817,71 @@ public static class PanelAdminApiEndpoints
         channel.About = about;
         channel.Username = username;
         channel.GroupId = request.CategoryId is > 0 ? request.CategoryId : null;
-        await channelManagement.UpdateChannelAsync(channel);
+        await channelManagement.SaveProfileChangesAsync(channel);
         return Results.Ok(ToDto(channel));
+    }
+
+    private static async Task<IResult> PatchChannelProfileAsync(
+        int id,
+        ChannelProfilePatchDto request,
+        ChannelManagementService channels,
+        IChannelService telegram,
+        DataDictionaryService dictionaries,
+        ImageAssetStorageService assets,
+        CancellationToken cancellationToken)
+    {
+        var channel = await channels.GetChannelAsync(id);
+        if (channel == null || !channel.IsBroadcast)
+            return Results.NotFound(new OperationResultDto(false, "频道不存在"));
+        var account = await channels.ResolveExecuteAccountIdAsync(channel);
+        if (account is not > 0)
+            return Results.BadRequest(new OperationResultDto(false, "该频道暂无可用执行账号"));
+
+        var value = request.Value?.Trim();
+        switch (request.Operation)
+        {
+            case "username":
+            case "private":
+                var publish = request.Operation == "username";
+                var username = publish ? NormalizeUsername(value) : null;
+                if (publish && (username == null || !Regex.IsMatch(username, "^[a-zA-Z][a-zA-Z0-9_]{3,30}[a-zA-Z0-9]$")))
+                    return Results.BadRequest(new OperationResultDto(false, "请填写 5–32 位有效用户名"));
+                var original = NormalizeUsername(request.Original);
+                if (!string.Equals(original, NormalizeUsername(channel.Username), StringComparison.OrdinalIgnoreCase))
+                    return Results.Conflict(new OperationResultDto(false, "频道公开链接已变化，请刷新后重新预览"));
+                if (!await telegram.SetChannelVisibilityAsync(account.Value, channel.TelegramId, publish, username, original ?? string.Empty))
+                    return Results.BadRequest(new OperationResultDto(false, "未能修改公开状态，请同步频道后核对"));
+                channel.Username = username;
+                break;
+            case "title":
+            case "about":
+                var title = request.Operation == "title";
+                if (string.IsNullOrEmpty(value))
+                    return Results.BadRequest(new OperationResultDto(false, "频道标题或简介不能为空"));
+                if ((title ? channel.Title : channel.About) != request.Original)
+                    return Results.Conflict(new OperationResultDto(false, "频道资料已变化，请刷新后重新预览"));
+                await telegram.UpdateChannelInfoAsync(account.Value, channel.TelegramId, title ? value : null, title ? null : value);
+                if (title) channel.Title = value;
+                else channel.About = value;
+                break;
+            case "avatar":
+                var dictionary = await dictionaries.GetAsync(request.DictionaryId, cancellationToken);
+                if (dictionary is not { IsEnabled: true, Type: DataDictionaryTypes.Image })
+                    return Results.BadRequest(new OperationResultDto(false, "图片字典不存在或已停用"));
+                var image = dictionary.Items.FirstOrDefault(x => x.IsEnabled && x.Id == request.ItemId);
+                if (string.IsNullOrWhiteSpace(image?.AssetPath))
+                    return Results.BadRequest(new OperationResultDto(false, "预览的图片已失效，请重新分配"));
+                await using (var stream = await assets.OpenReadAsync(image.AssetPath, cancellationToken))
+                {
+                    await telegram.SetChannelPhotoAsync(account.Value, channel.TelegramId, stream, image.FileName ?? "avatar.jpg", cancellationToken);
+                }
+                break;
+            default:
+                return Results.BadRequest(new OperationResultDto(false, "不支持的频道资料操作"));
+        }
+
+        await channels.SaveProfileChangesAsync(channel);
+        return Results.Ok(new OperationResultDto(true, "已保存"));
     }
 
     private static async Task<IResult> UpdateGroupAsync(
@@ -9095,6 +9171,8 @@ public sealed record CreateGroupRequestDto(
     bool IsPublic,
     string? Username,
     bool IgnoreRiskWarning);
+
+public sealed record ChannelProfilePatchDto(string Operation, string? Value, string? Original, int DictionaryId = 0, int ItemId = 0);
 
 public sealed record SaveChatRequestDto(
     string? Title,

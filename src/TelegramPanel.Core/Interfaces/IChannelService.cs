@@ -32,6 +32,9 @@ public interface IChannelService
     /// </summary>
     Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username = null);
 
+    /// <summary>按预览时的原用户名核对远端状态，防止批量操作覆盖新链接。</summary>
+    Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username, string? expectedUsername);
+
     /// <summary>
     /// 邀请用户到频道
     /// </summary>

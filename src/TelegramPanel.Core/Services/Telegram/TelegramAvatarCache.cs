@@ -23,9 +23,10 @@ public sealed class TelegramAvatarCache(ILogger<TelegramAvatarCache> logger) : I
         return group ? $"group:{id}" : $"channel:{id}";
     }
 
-    internal void RememberDialogs(int accountId, IEnumerable<ChatBase> chats, DateTime startedAt)
+    internal void RememberDialogs(int accountId, IEnumerable<ChatBase> chats, DateTime startedAt, bool syncAvatars = true)
     {
         var snapshot = StoreDialogs(accountId, chats, startedAt);
+        if (!syncAvatars) return;
         foreach (var key in snapshot.Peers.Keys)
             ChatSynced(key, startedAt);
     }

@@ -110,6 +110,20 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
             .ToListAsync();
     }
 
+    public Task<long?> GetAccessHashAsync(long telegramId)
+    {
+        var loaded = _dbSet.Local.FirstOrDefault(x => x.TelegramId == telegramId);
+        if (loaded != null) return Task.FromResult(loaded.AccessHash);
+        return _dbSet.Where(x => x.TelegramId == telegramId).Select(x => x.AccessHash).FirstOrDefaultAsync();
+    }
+
+    public Task SaveProfileChangesAsync(Channel channel)
+    {
+        // 使用当前请求已跟踪的实体，仅提交本次修改的字段，避免覆盖并行的分类调整等操作。
+        channel.SyncedAt = DateTime.UtcNow;
+        return SaveChangesWithSqliteLockRetryAsync();
+    }
+
     public async Task<Channel?> GetByTelegramIdAsync(long telegramId)
     {
         return await _dbSet

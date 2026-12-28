@@ -43,6 +43,7 @@ import type {
   ChannelDetail,
   ChatAdmin,
   ChannelListItem,
+  ChannelProfilePatch,
   OperationResult,
   ExternalApiCenter,
   ExternalApiDefinition,
@@ -471,6 +472,10 @@ export const panelApi = {
       if (form.has('photo')) refreshAvatar('channel', id)
       return data
     }),
+  patchChannelProfile: async (id: number, patch: ChannelProfilePatch) => {
+    await api.patch<OperationResult>(`/channels/${id}/profile`, patch, { timeout: 120_000 })
+    if (patch.operation === 'avatar') refreshAvatar('channel', id)
+  },
   setChannelGroup: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/channels/${id}/group`, { categoryId }).then((r) => r.data),
   deleteChannel: (id: number) => api.delete<OperationResult>(`/channels/${id}`).then((r) => r.data),
