@@ -22,7 +22,9 @@ internal sealed record OpenOperation(string Name, string Method, string Path, st
     public object Schema(IEnumerable<OpenField> fields) => new
     {
         type = "object",
-        properties = fields.ToDictionary(f => f.Name, f => new { type = f.Type, description = f.Description }),
+        properties = fields.ToDictionary(f => f.Name, f => f.Type == "array"
+            ? (object)new { type = f.Type, description = f.Description, items = new { type = "integer", minimum = 1 }, minItems = 1, maxItems = 500 }
+            : new { type = f.Type, description = f.Description }),
         required = fields.Where(f => f.Required).Select(f => f.Name).ToArray(),
         additionalProperties = false
     };
@@ -43,9 +45,13 @@ internal sealed class OpenCall(IServiceProvider services, OpenToken token,
     public long TelegramUserId => token.Bindings![AccountId];
     public int[] AccountIds => token.AccountIds;
     public string TokenId => token.Id;
+    public bool Can(string scope) => token.Scopes.Contains(scope);
+    public bool MatchesAccount(int id, long userId) => accounts.TryGetValue(id, out var account) && account.UserId == userId;
     public string RequestId => Text("request_id");
     public CancellationToken CancellationToken => cancellationToken;
     public bool Has(string name) => args.ContainsKey(name);
+    public JsonElement Object(string name) => args.TryGetValue(name, out var value) ? (JsonElement)value : default;
+    public int[] Ids(string name) => (int[])args[name];
     public string Text(string name, string fallback = "") => args.TryGetValue(name, out var v) ? (string)v : fallback;
     public int? OptionalNumber(string name) => args.TryGetValue(name, out var v) ? (int)v : null;
     public int Number(string name, int fallback = 0) => OptionalNumber(name) ?? fallback;
@@ -100,9 +106,36 @@ internal sealed class OpenCall(IServiceProvider services, OpenToken token,
                 "boolean" when (kind is null or JsonValueKind.True or JsonValueKind.False) &&
                     bool.TryParse(value, out var flag) => flag,
                 "string" when kind is null or JsonValueKind.String => value,
+                "object" when kind is null or JsonValueKind.Object => ParseObject(key, value),
+                "array" when kind is JsonValueKind.Array => ParseIds(value),
                 _ => throw Invalid($"参数 {key} 应为 {field.Type}")
             };
         }
+    }
+
+    private static int[] ParseIds(string value)
+    {
+        var array = JsonSerializer.Deserialize<JsonElement>(value);
+        if (array.GetArrayLength() is < 1 or > 500) throw Invalid("请指定 1 至 500 个 ID");
+        var ids = new HashSet<int>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var id) || id <= 0)
+                throw Invalid("ID 必须是正整数");
+            ids.Add(id);
+        }
+        return ids.ToArray();
+    }
+
+    private static JsonElement ParseObject(string key, string value)
+    {
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<JsonElement>(value);
+            if (parsed.ValueKind == JsonValueKind.Object) return parsed;
+        }
+        catch (JsonException) { }
+        throw Invalid($"参数 {key} 应为 JSON 对象");
     }
 
     public static OpenApiException Invalid(string message) => new(400, "invalid_arguments", message);
@@ -120,20 +153,20 @@ internal static class OpenCatalog
         OpenOperation context = new("telegram_context", "GET", "/context", "", "查看授权账号（ID · 昵称）、权限和接口目录", [],
             c => Task.FromResult(c.Context()));
         return new[] { context }.Concat(OpenResourceOperations.All()).Concat(OpenChatOperations.All())
-            .Concat(OpenTaskOperations.All()).Concat(OpenSystemOperations.All());
+            .Concat(OpenTaskOperations.All()).Concat(OpenSystemOperations.All())
+            .Concat(OpenCategoryOperations.All()).Concat(OpenPanelOperations.All());
     }
 
     public static readonly Dictionary<string, string> Scopes = All.Where(op => op.Scope.Length > 0)
         .GroupBy(op => op.Scope).ToDictionary(g => g.Key, g => g.Key switch
         {
             "accounts:read" => "查看授权账号、详情和分类",
+            OpenPanelOperations.Scope => "面板业务管理（全部账号、频道、群组、机器人和字典）",
             "channels:read" => "查看频道、分组和管理员",
             "groups:read" => "查看群组、分类和管理员",
-            "tasks:read" => "查看本令牌的任务和结果",
             "chats:read" => "查看私聊列表和未读数",
             "messages:read" => "读取私聊历史",
             "bots:write" => "启停机器人、修改名称和用户名",
-            "proxies:read" => "查看代理和分类",
             "dictionaries:read" => "查看字典和内容项",
             "dictionaries:write" => "保存文本字典、启停和重置队列",
             _ => string.Join("、", g.Select(op => op.Description))

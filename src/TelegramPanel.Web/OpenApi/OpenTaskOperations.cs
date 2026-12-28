@@ -27,14 +27,6 @@ internal static class OpenTaskOperations
             "立即或定时创建一个私密频道", create, c => CreateAsync(c, "channel"));
         yield return new("telegram_new_group", "POST", "/accounts/{account}/groups", "groups:create",
             "立即或定时创建一个私密群组", create, c => CreateAsync(c, "group"));
-        yield return new("telegram_tasks", "GET", "/tasks", "tasks:read", "列出本令牌的任务",
-            [new("limit", "integer", "最多 100 条", false), new("before_id", "integer", "按任务 ID 向前翻页", false)], ListAsync);
-        OpenField[] task = [new("task_id", "string", "任务 ID")];
-        yield return new("telegram_task_status", "GET", "/tasks/{task_id}", "tasks:read", "查看任务结果", task,
-            async c => Describe(await FindAsync(c)));
-        foreach (var (action, label) in new[] { ("pause", "暂停"), ("resume", "恢复"), ("cancel", "取消") })
-            yield return new("telegram_task_" + action, "POST", "/tasks/{task_id}/" + action, "tasks:" + action,
-                label + "本令牌的任务", task, c => ChangeAsync(c, action));
     }
 
     private static IQueryable<BatchTask> Owned(AppDbContext db, string tokenId)
@@ -87,41 +79,6 @@ internal static class OpenTaskOperations
         if (account == null) throw new OpenApiException(409, "account_unavailable", "账号不可用或已排除操作");
         var risk = riskService.CheckLoginDuration(account);
         if (risk.IsRisky) throw new OpenApiException(409, "account_risk", risk.Message);
-    }
-
-    private static async Task<object> ListAsync(OpenCall call)
-    {
-        var before = call.Number("before_id", int.MaxValue);
-        var limit = call.Number("limit", 20);
-        if (limit is < 1 or > 100) throw OpenCall.Invalid("limit 必须在 1 至 100 之间");
-        var tasks = await Owned(call.Get<AppDbContext>(), call.TokenId).Where(t => t.Id < before)
-            .OrderByDescending(t => t.Id).Take(limit).ToListAsync(call.CancellationToken);
-        return new { tasks = tasks.Select(Describe).ToArray() };
-    }
-
-    private static async Task<BatchTask> FindAsync(OpenCall call)
-    {
-        if (!int.TryParse(call.Text("task_id"), out var id) || id < 1) throw OpenCall.Invalid("任务 ID 无效");
-        return await Owned(call.Get<AppDbContext>(), call.TokenId).FirstOrDefaultAsync(t => t.Id == id, call.CancellationToken)
-            ?? throw new OpenApiException(404, "task_not_found", "找不到可访问的任务");
-    }
-
-    private static async Task<object> ChangeAsync(OpenCall call, string action)
-    {
-        var task = await FindAsync(call);
-        var query = Owned(call.Get<AppDbContext>(), call.TokenId).Where(t => t.Id == task.Id);
-        var count = action switch
-        {
-            "resume" => await query.Where(t => t.Status == "paused").ExecuteUpdateAsync(s =>
-                s.SetProperty(t => t.Status, "pending"), call.CancellationToken),
-            "pause" => await query.Where(t => t.Status == "pending").ExecuteUpdateAsync(s =>
-                s.SetProperty(t => t.Status, "paused"), call.CancellationToken),
-            _ => await query.Where(t => t.Status == "pending" || t.Status == "paused").ExecuteUpdateAsync(s =>
-                s.SetProperty(t => t.Status, "canceled").SetProperty(t => t.CompletedAt, DateTime.UtcNow)
-                    .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null), call.CancellationToken)
-        };
-        if (count == 0) throw new OpenApiException(409, "invalid_task_state", "任务已执行或状态已变化，请刷新后重试");
-        return Describe(await FindAsync(call));
     }
 
     private static object Describe(BatchTask task)

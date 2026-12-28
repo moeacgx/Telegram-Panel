@@ -47,6 +47,9 @@ internal static class OpenMcp
                     capabilities = new { tools = new { listChanged = false } },
                     serverInfo = new { name = "telegram-panel", version = VersionService.Version },
                     instructions = "先用 telegram_context 查询授权范围。展示授权账号时，默认使用 accounts 中的「ID · 昵称」（id · nickname），操作时用 id 指定账号。写操作请指定唯一 request_id，重试时沿用原编号和参数。"
+                        + (token.Scopes.Contains(OpenPanelOperations.Scope)
+                            ? "找不到专用工具时，先用 telegram_panel_actions 搜索面板业务，再传 action 查询参数，调用返回的工具。"
+                            : "")
                 });
             case "ping":
                 return Success(new { });

@@ -2,7 +2,7 @@
   <el-card shadow="never" class="page-card">
     <div class="api-row">
       <h2>工具目录</h2>
-      <span class="api-note">{{ filtered.length }} / {{ operations.length }} 个工具</span>
+      <span class="api-note">{{ filtered.length }} 个工具<span v-if="actions.length"> · {{ matches.length }} 项面板操作</span></span>
     </div>
     <p class="api-lead">展开查看 HTTP 路径、工具名和参数。调用 <code>telegram_context</code> 获取当前令牌的可用范围。</p>
     <div class="filters">
@@ -44,17 +44,40 @@
         <p v-else class="api-note">无需参数</p>
       </el-collapse-item>
     </el-collapse>
-    <el-empty v-else description="没有匹配的工具" :image-size="76" />
+    <template v-if="matches.length">
+      <h3>面板业务操作</h3>
+      <p class="api-lead">需单独授予 <code>panel:admin</code>。复制 action 后保留花括号，实际 ID 填在 route 中。写入时还需传 request_id。</p>
+      <el-collapse>
+        <el-collapse-item v-for="item in matches" :key="item.action" :name="item.action">
+          <template #title>
+            <span class="summary">
+              <span>{{ item.title }}<span class="tool-name">{{ item.action }}</span></span>
+              <span class="path">{{ item.tool }}</span>
+            </span>
+          </template>
+          <div class="tool-actions">
+            <code>{{ item.tool === 'telegram_panel_query' ? 'GET /api/v1/panel/query' : 'POST /api/v1/panel/execute' }}</code>
+            <el-button link type="primary" @click="emit('copy', item.action, 'action')">复制 action</el-button>
+            <el-button link type="primary" @click="emit('copy', item.tool, '工具名')">复制工具名</el-button>
+          </div>
+          <p v-for="field in actionFields(item)" :key="field.key" class="action-field">
+            <strong>{{ field.key }}</strong> {{ field.value }}
+          </p>
+          <p v-if="item.form" class="action-field"><strong>表单</strong> {{ item.form }}</p>
+        </el-collapse-item>
+      </el-collapse>
+    </template>
+    <el-empty v-if="!filtered.length && !matches.length" description="没有匹配的工具或面板操作" :image-size="76" />
   </el-card>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Search } from '@element-plus/icons-vue'
-import type { OpenApiOperation } from '@/api/types'
+import type { OpenApiOperation, PanelAction } from '@/api/types'
 import { examples } from './guides'
 
-const props = defineProps<{ operations: OpenApiOperation[] }>()
+const props = withDefaults(defineProps<{ operations: OpenApiOperation[]; actions?: PanelAction[] }>(), { actions: () => [] })
 const emit = defineEmits<{ copy: [text: string, label: string]; example: [name: string] }>()
 const query = ref('')
 const category = ref('')
@@ -62,16 +85,34 @@ const method = ref('')
 const expanded = ref<string[]>([])
 const exampleTitles = new Map(examples.map(item => [item.name, item.title]))
 const groups: Record<string, string> = {
-  accounts: '账号', channels: '频道', groups: '群组', tasks: '任务',
-  chats: '私聊', messages: '私聊', bots: '机器人', proxies: '代理', dictionaries: '字典',
+  accounts: '账号', channels: '频道', groups: '群组',
+  account_categories: '账号', channel_groups: '频道', group_categories: '群组', panel: '面板业务',
+  chats: '私聊', messages: '私聊', bots: '机器人', dictionaries: '字典',
 }
 
 function group(op: OpenApiOperation) {
   if (!op.scope) return '接入'
-  return groups[op.scope.split(':')[0]] ?? '系统'
+  return groups[op.scope.split(':')[0]] ?? '统计'
 }
 
 const categories = computed(() => [...new Set(props.operations.map(group))])
+const matches = computed(() => {
+  if (category.value && category.value !== '面板业务') return []
+  const keyword = query.value.trim().toLowerCase()
+  return props.actions.filter(item => {
+    const verb = item.tool === 'telegram_panel_query' ? 'GET' : 'POST'
+    if (method.value && method.value !== verb) return false
+    return [item.title, item.action, item.tool, 'panel:admin', '面板业务'].some(value => value.toLowerCase().includes(keyword))
+  })
+})
+
+function actionFields(item: PanelAction) {
+  return (['route', 'query', 'body'] as const).map(key => ({
+    key: key === 'body' && item.body_required ? 'body（必填）' : key,
+    value: Object.entries(item[key] ?? {}).map(([name, type]) => name + ' (' + type + ')').join('、'),
+  })).filter(field => field.value)
+}
+
 const filtered = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   const exact = props.operations.find(op => op.name === keyword)
@@ -106,6 +147,9 @@ defineExpose({ showTool })
 .filters .el-input { flex: 1 1 250px; max-width: 420px; }
 .filters .el-select { width: 138px; }
 .tool-actions .el-button { margin: 0; }
+.action-field { overflow-wrap: anywhere; line-height: 1.8; }
+.action-field strong { margin-right: 10px; }
+h3 { margin-top: 24px; }
 :deep(.el-collapse-item__header) { height: auto; min-height: 72px; text-align: left; }
 :deep(.el-collapse-item__header:hover) { background: var(--api-subtle); }
 .summary {

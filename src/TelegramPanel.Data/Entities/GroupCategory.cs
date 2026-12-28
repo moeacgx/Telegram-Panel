@@ -3,7 +3,7 @@ namespace TelegramPanel.Data.Entities;
 /// <summary>
 /// 群组分类实体
 /// </summary>
-public class GroupCategory
+public class GroupCategory : IResourceCategory
 {
     public int Id { get; set; }
     public string Name { get; set; } = null!;

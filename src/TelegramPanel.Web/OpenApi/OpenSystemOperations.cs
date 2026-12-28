@@ -1,17 +1,13 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using TelegramPanel.Core.Services;
-using TelegramPanel.Core.Services.Proxy;
-using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
-using TelegramPanel.Web.Modules;
 using TelegramPanel.Web.Services;
 
 namespace TelegramPanel.Web.OpenApi;
 
 /// <summary>
-/// 全局资源（机器人、代理、设备画像、字典、仪表盘、面板设置、模块）。
+/// 提供机器人、字典和授权账号的仪表盘数据。
 /// 这里只输出经过裁剪的安全字段，账号相关统计一律按令牌授权账号过滤。
 /// </summary>
 internal static class OpenSystemOperations
@@ -39,27 +35,6 @@ internal static class OpenSystemOperations
                 new OpenField("username", "string", "新用户名；不传则保持不变，传空字符串清除", false)
             ],
             UpdateBotProfileAsync),
-
-        new("telegram_proxies", "GET", "/proxies", "proxies:read",
-            "查看出站代理列表（不返回密码、密钥、管理令牌和管理后台 URL）",
-            [
-                new OpenField("usage", "string", "使用情况过滤：all、used 或 unused", false),
-                new OpenField("category_id", "integer", "代理分类 ID", false)
-            ],
-            ListProxiesAsync),
-        new("telegram_proxy_get", "GET", "/proxies/{id}", "proxies:read",
-            "查看单个出站代理的安全信息",
-            [new OpenField("id", "integer", "代理 ID")],
-            GetProxyAsync),
-        new("telegram_proxy_categories", "GET", "/proxy-categories", "proxies:read",
-            "查看代理分类",
-            [],
-            ListProxyCategoriesAsync),
-
-        new("telegram_device_profiles", "GET", "/device-profiles", "device_profiles:read",
-            "查看可用的 Telegram 设备画像及默认画像",
-            [],
-            ListDeviceProfilesAsync),
 
         new("telegram_dictionaries", "GET", "/dictionaries", "dictionaries:read",
             "查看数据字典及其内容项（图片只返回文件名，不返回存储路径）",
@@ -100,17 +75,7 @@ internal static class OpenSystemOperations
         new("telegram_dashboard", "GET", "/dashboard", "dashboard:read",
             "查看仪表盘统计，只统计令牌授权账号范围内的账号、频道和群组",
             [],
-            GetDashboardAsync),
-
-        new("telegram_settings", "GET", "/settings", "settings:read",
-            "查看面板安全设置摘要（不返回 API Hash、密钥、密码、Token、代理地址等）",
-            [],
-            GetSettingsAsync),
-
-        new("telegram_modules", "GET", "/modules", "modules:read",
-            "查看可用模块及模块声明的任务、接口、页面和导航能力元数据",
-            [],
-            ListModulesAsync)
+            GetDashboardAsync)
     ];
 
     private static async Task<object> ListBotsAsync(OpenCall call)
@@ -152,97 +117,6 @@ internal static class OpenSystemOperations
             await service.UpdateBotProfileAsync(id, name, username, newToken: null);
             return MapSavedBot(await service.GetAllBotsAsync(), id);
         });
-    }
-
-    private static async Task<object> ListProxiesAsync(OpenCall call)
-    {
-        var usage = call.Text("usage", "all").Trim().ToLowerInvariant();
-        if (usage is not ("all" or "used" or "unused"))
-            throw OpenCall.Invalid("代理使用状态仅支持 all、used 或 unused");
-        var categoryId = call.Number("category_id", 0);
-        var service = call.Get<ProxyManagementService>();
-        var proxies = await service.ListAsync(null, categoryId > 0 ? categoryId : null, call.CancellationToken);
-        var globalId = service.GetEnabledGlobalProxyId();
-        var authorized = call.AccountIds.ToHashSet();
-        var globalAccountCount = await CountGlobalFallbackAccountsAsync(call.Get<AppDbContext>(), authorized, call.CancellationToken);
-        var items = new List<object>();
-        foreach (var proxy in proxies)
-        {
-            var isGlobal = proxy.Id == globalId;
-            var accountCount = proxy.Accounts.Count(a => authorized.Contains(a.Id));
-            var inUse = isGlobal || accountCount > 0;
-            if (usage != "all" && (usage == "used") != inUse) continue;
-            items.Add(MapProxy(proxy, isGlobal, globalAccountCount, accountCount));
-        }
-        return new { items };
-    }
-
-    private static async Task<object> GetProxyAsync(OpenCall call)
-    {
-        var id = call.Number("id");
-        var service = call.Get<ProxyManagementService>();
-        var proxy = await service.GetAsync(id, includeAccounts: true, call.CancellationToken);
-        if (proxy == null)
-            throw new OpenApiException(404, "not_found", "代理不存在");
-        var isGlobal = service.GetEnabledGlobalProxyId() == id;
-        var authorized = call.AccountIds.Where(x => x > 0).ToHashSet();
-        var globalAccountCount = await CountGlobalFallbackAccountsAsync(call.Get<AppDbContext>(), authorized, call.CancellationToken);
-        return MapProxy(proxy, isGlobal, globalAccountCount, proxy.Accounts.Count(a => authorized.Contains(a.Id)));
-    }
-
-    private static async Task<int> CountGlobalFallbackAccountsAsync(
-        AppDbContext db,
-        HashSet<int> authorizedAccountIds,
-        CancellationToken cancellationToken)
-    {
-        if (authorizedAccountIds.Count == 0)
-            return 0;
-        var ids = authorizedAccountIds.ToArray();
-        return await db.Accounts
-            .AsNoTracking()
-            .CountAsync(x => ids.Contains(x.Id) && x.ProxyId == null && x.UseGlobalProxy, cancellationToken);
-    }
-
-    private static async Task<object> ListProxyCategoriesAsync(OpenCall call)
-    {
-        var service = call.Get<ProxyManagementService>();
-        var categories = await service.ListCategoriesAsync(call.CancellationToken);
-        return new
-        {
-            items = categories.Select(x => new
-            {
-                id = x.Id,
-                name = x.Name,
-                color = x.Color,
-                description = x.Description,
-                proxy_count = x.Proxies?.Count ?? 0
-            }).ToList()
-        };
-    }
-
-    private static Task<object> ListDeviceProfilesAsync(OpenCall call)
-    {
-        var configuration = call.Get<IConfiguration>();
-        object result = new
-        {
-            items = TelegramDeviceProfileCatalog.ReadProfiles(configuration)
-                .Select(x => new
-                {
-                    key = x.Key,
-                    name = x.Name,
-                    family = x.Family,
-                    app_version = x.AppVersion,
-                    device_model = x.DeviceModel,
-                    system_version = x.SystemVersion,
-                    system_lang_code = x.SystemLangCode,
-                    lang_code = x.LangCode,
-                    built_in = x.BuiltIn,
-                    notes = x.Notes
-                }).ToList(),
-            default_key = TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration),
-            random_key = TelegramDeviceProfileCatalog.RandomProfileKey
-        };
-        return Task.FromResult(result);
     }
 
     private static async Task<object> ListDictionariesAsync(OpenCall call)
@@ -412,192 +286,6 @@ internal static class OpenSystemOperations
         };
     }
 
-    private static async Task<object> GetSettingsAsync(OpenCall call)
-    {
-        var configuration = call.Get<IConfiguration>();
-        var timeZoneService = call.Get<PanelTimeZoneService>();
-        var tz = timeZoneService.Current;
-        var offset = tz.BaseUtcOffset >= TimeSpan.Zero
-            ? "+" + tz.BaseUtcOffset.ToString(@"hh\:mm")
-            : "-" + tz.BaseUtcOffset.Duration().ToString(@"hh\:mm");
-        var hasUsableApi = call.Get<TelegramApiProfilePool>().HasUsableApi();
-        var proxyService = call.Get<ProxyManagementService>();
-        var globalProxyEnabled = GlobalTelegramProxyConfiguration.IsEnabled(configuration);
-        var globalProxySource = GlobalTelegramProxyConfiguration.GetSourceMode(configuration);
-        var globalProxyId = GlobalTelegramProxyConfiguration.GetSelectedProxyId(configuration, requireEnabled: false);
-        string? globalProxyName = null;
-        string? globalProxyKind = null;
-        if (globalProxyId is > 0)
-        {
-            var proxy = await proxyService.GetAsync(globalProxyId.Value, includeAccounts: false, call.CancellationToken);
-            globalProxyName = proxy?.Name;
-            globalProxyKind = proxy?.Kind;
-        }
-
-        return new
-        {
-            timezone = new
-            {
-                time_zone_id = configuration["System:TimeZoneId"] ?? string.Empty,
-                current_time_zone = tz.Id,
-                effective_hint = $"{tz.Id}（UTC{offset}）"
-            },
-            batch = new
-            {
-                default_delay_ms = configuration.GetValue("Telegram:DefaultDelayMs", 2000),
-                max_concurrent = configuration.GetValue("BatchTasks:MaxConcurrent", 1),
-                history_retention_limit = configuration.GetValue("BatchTasks:HistoryRetentionLimit", 0),
-                auto_retry = configuration.GetValue("Telegram:MaxRetries", 0) > 0,
-                max_retries = configuration.GetValue("Telegram:MaxRetries", 3)
-            },
-            sync = new
-            {
-                auto_sync_enabled = configuration.GetValue("Sync:AutoSyncEnabled", false),
-                interval_hours = configuration.GetValue("Sync:IntervalHours", 6)
-            },
-            bot_auto_sync = new
-            {
-                enabled = configuration.GetValue("Telegram:BotAutoSyncEnabled", false),
-                interval_seconds = configuration.GetValue("Telegram:BotAutoSyncIntervalSeconds", 2)
-            },
-            telegram_status = new
-            {
-                enabled = configuration.GetValue("TelegramStatus:AutoRefreshTransientFailures", true),
-                interval_minutes = configuration.GetValue("TelegramStatus:AutoRefreshIntervalMinutes", 30),
-                batch_size = configuration.GetValue("TelegramStatus:AutoRefreshBatchSize", 3),
-                min_age_minutes = configuration.GetValue("TelegramStatus:AutoRefreshMinAgeMinutes", 10),
-                delay_ms = configuration.GetValue("TelegramStatus:AutoRefreshDelayMs", 5000)
-            },
-            logging = new
-            {
-                enabled = configuration.GetValue("Serilog:Enabled", false),
-                level = configuration["Serilog:MinimumLevel:Default"] ?? "Information",
-                retention_days = configuration.GetValue("Serilog:RetainedFileCountLimit", 30)
-            },
-            telegram_api = new
-            {
-                official_api_enabled = TelegramApiProfilePool.IsOfficialApiEnabled(configuration),
-                has_usable_api = hasUsableApi,
-                default_device_profile_key = TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration)
-            },
-            global_proxy = new
-            {
-                enabled = globalProxyEnabled,
-                source_mode = globalProxySource,
-                proxy_id = globalProxyId,
-                proxy_name = globalProxyName,
-                proxy_kind = globalProxyKind
-            },
-            system = new
-            {
-                version = VersionService.Version,
-                runtime = ".NET 8.0",
-                database = "SQLite"
-            }
-        };
-    }
-
-    private static async Task<object> ListModulesAsync(OpenCall call)
-    {
-        var installer = call.Get<ModuleInstallerService>();
-        var contributions = call.Get<ModuleContributionRegistry>();
-        var overviews = await installer.GetOverviewAsync();
-        var tasksByModule = contributions.Tasks
-            .GroupBy(x => x.Module.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-        var apisByModule = contributions.ApiTypes
-            .GroupBy(x => x.Module.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-        var pagesByModule = contributions.Pages
-            .GroupBy(x => x.Module.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-        var navsByModule = contributions.NavItems
-            .GroupBy(x => x.Module.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-
-        return new
-        {
-            items = overviews.Select(module =>
-            {
-                tasksByModule.TryGetValue(module.Id, out var tasks);
-                apisByModule.TryGetValue(module.Id, out var apis);
-                pagesByModule.TryGetValue(module.Id, out var pages);
-                navsByModule.TryGetValue(module.Id, out var navs);
-                var manifest = module.Manifest;
-                return new
-                {
-                    id = module.Id,
-                    enabled = module.Enabled,
-                    active_version = module.ActiveVersion,
-                    last_good_version = module.LastGoodVersion,
-                    installed_versions = module.InstalledVersions,
-                    built_in = module.BuiltIn,
-                    manifest_valid = manifest != null,
-                    manifest = manifest == null ? (object?)null : new
-                    {
-                        id = manifest.Id,
-                        name = manifest.Name,
-                        version = manifest.Version,
-                        host = new
-                        {
-                            min = manifest.Host?.Min,
-                            max = manifest.Host?.Max
-                        },
-                        dependencies = manifest.Dependencies
-                            .Select(d => new { id = d.Id, range = d.Range })
-                            .ToList()
-                    },
-                    capabilities = new
-                    {
-                        tasks = (tasks ?? []).Select(x => new
-                        {
-                            task_type = x.Definition.TaskType,
-                            display_name = x.Definition.DisplayName,
-                            description = x.Definition.Description,
-                            category = x.Definition.Category,
-                            execution_kind = x.Definition.ExecutionKind,
-                            icon = x.Definition.Icon,
-                            can_create = x.CanCreate,
-                            order = x.Definition.Order,
-                            task_center = new
-                            {
-                                can_pause = x.Definition.TaskCenter?.CanPause ?? false,
-                                can_resume = x.Definition.TaskCenter?.CanResume ?? false,
-                                can_edit = x.Definition.TaskCenter?.CanEdit ?? false,
-                                can_rerun = x.Definition.TaskCenter?.CanRerun ?? false,
-                                auto_pause_before_edit = x.Definition.TaskCenter?.AutoPauseBeforeEdit ?? false
-                            }
-                        }).ToList(),
-                        apis = (apis ?? []).Select(x => new
-                        {
-                            type = x.Definition.Type,
-                            display_name = x.Definition.DisplayName,
-                            description = x.Definition.Description,
-                            route = x.Definition.Route,
-                            order = x.Definition.Order
-                        }).ToList(),
-                        pages = (pages ?? []).Select(x => new
-                        {
-                            key = x.Definition.Key,
-                            title = x.Definition.Title,
-                            icon = x.Definition.Icon,
-                            group = x.Definition.Group,
-                            order = x.Definition.Order
-                        }).ToList(),
-                        nav_items = (navs ?? []).Select(x => new
-                        {
-                            title = x.Definition.Title,
-                            href = x.Definition.Href,
-                            icon = x.Definition.Icon,
-                            group = x.Definition.Group,
-                            order = x.Definition.Order
-                        }).ToList()
-                    }
-                };
-            }).ToList()
-        };
-    }
-
     private static object MapSavedBot(IEnumerable<Bot> bots, int id)
     {
         var bot = bots.FirstOrDefault(x => x.Id == id)
@@ -615,56 +303,6 @@ internal static class OpenSystemOperations
         created_at = bot.CreatedAt,
         last_sync_at = bot.LastSyncAt
     };
-
-    private static object MapProxy(
-        OutboundProxy proxy,
-        bool isGlobal,
-        int globalAccountCount,
-        int accountCount)
-    {
-        var category = proxy.Category;
-        return new
-        {
-            id = proxy.Id,
-            name = proxy.Name,
-            kind = proxy.Kind,
-            protocol = proxy.Protocol,
-            host = proxy.Host,
-            port = proxy.Port,
-            has_password = !string.IsNullOrWhiteSpace(proxy.Password),
-            has_secret = !string.IsNullOrWhiteSpace(proxy.Secret),
-            resin_platform = proxy.ResinPlatform,
-            has_resin_admin_token = !string.IsNullOrWhiteSpace(proxy.ResinAdminToken),
-            is_enabled = proxy.IsEnabled,
-            test_status = proxy.TestStatus,
-            last_latency_ms = proxy.LastLatencyMs,
-            egress_ip = proxy.EgressIp,
-            egress_country = proxy.EgressCountry,
-            egress_city = proxy.EgressCity,
-            egress_isp = proxy.EgressIsp,
-            warp_status = proxy.WarpProfile?.WarpStatus,
-            warp_runtime_status = proxy.WarpProfile?.Status,
-            warp_consecutive_failures = proxy.WarpProfile?.ConsecutiveFailures ?? 0,
-            warp_last_recovery_attempt_at_utc = proxy.WarpProfile?.LastRecoveryAttemptAtUtc,
-            warp_last_recovered_at_utc = proxy.WarpProfile?.LastRecoveredAtUtc,
-            warp_recovery_count = proxy.WarpProfile?.RecoveryCount ?? 0,
-            last_tested_at_utc = proxy.LastTestedAtUtc,
-            first_bound_at_utc = proxy.FirstBoundAtUtc,
-            account_count = accountCount,
-            category = category == null ? (object?)null : new
-            {
-                id = category.Id,
-                name = category.Name,
-                color = category.Color,
-                description = category.Description
-            },
-            is_global = isGlobal,
-            is_in_use = isGlobal || accountCount > 0,
-            usage_count = accountCount + (isGlobal ? globalAccountCount : 0),
-            created_at_utc = proxy.CreatedAtUtc,
-            updated_at_utc = proxy.UpdatedAtUtc
-        };
-    }
 
     private static object MapDictionary(DataDictionary dictionary) => new
     {

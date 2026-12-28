@@ -8,13 +8,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Services;
-using TelegramPanel.Core.Services.Proxy;
 using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data.Repositories;
 using TelegramPanel.Modules;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Web.OpenApi;
+using TelegramPanel.Web.Api;
+using TelegramPanel.Web.Services;
 using Xunit;
 
 namespace TelegramPanel.Web.Tests;
@@ -163,7 +164,7 @@ public sealed class OpenApiTests
     {
         await using var panel = new TestPanel();
         var db = panel.Db;
-        string[] permissions = ["accounts:read", "channels:create", "tasks:read", "tasks:cancel"];
+        string[] permissions = ["accounts:read", "channels:create"];
         var first = panel.Store.Create("运营", new() { [7] = 1007 }, permissions);
         var second = panel.Store.Create("其他", new() { [7] = 1007 }, permissions);
         var at = DateTimeOffset.UtcNow.AddDays(1).ToString("o");
@@ -188,8 +189,6 @@ public sealed class OpenApiTests
         Assert.True(await tasks.TryPauseTaskAsync(id));
         Assert.True(await tasks.TryResumeTaskAsync(id));
         Assert.False(await tasks.TryStartTaskAsync(id));
-        var result = await panel.Call("GET", "/api/v1/tasks", second);
-        Assert.Empty(result.Body.GetProperty("tasks").EnumerateArray());
         Assert.Equal(0, await OpenTaskOperations.CancelPendingAsync(db, panel.Store.Authenticate(second)!.Id));
         Assert.Equal(1, await OpenTaskOperations.CancelPendingAsync(db, panel.Store.Authenticate(first)!.Id));
         Assert.Equal("canceled", (await tasks.GetTaskAsync(id))!.Status);
@@ -336,24 +335,23 @@ public sealed class OpenApiTests
     }
 
     [Fact]
-    public async Task ProxyUsageReflectsAuthorizedAccountsOnly()
+    public async Task RetiredOperationsAreAbsentForLegacyTokensAndAllScopes()
     {
         await using var panel = new TestPanel();
-        panel.Db.OutboundProxies.Add(new OutboundProxy { Id = 10, Name = "测试", Host = "127.0.0.1", Port = 1080 });
-        var other = TestPanel.NewAccount(8);
-        other.ProxyId = 10;
-        panel.Db.Accounts.Add(other);
-        await panel.Db.SaveChangesAsync();
-        var secret = panel.Store.Create("查看代理", new() { [7] = 1007 }, ["proxies:read"]);
-        var used = await panel.Call("GET", "/api/v1/proxies", secret, query: "?usage=used");
-        Assert.Empty(used.Body.GetProperty("items").EnumerateArray());
-        var unused = await panel.Call("GET", "/api/v1/proxies", secret, query: "?usage=unused");
-        var proxy = Assert.Single(unused.Body.GetProperty("items").EnumerateArray());
-        Assert.False(proxy.GetProperty("is_in_use").GetBoolean());
-        Assert.Equal(0, proxy.GetProperty("account_count").GetInt32());
-        var authorized = panel.Store.Create("已绑定", new() { [8] = 1008 }, ["proxies:read"]);
-        var bound = await panel.Call("GET", "/api/v1/proxies", authorized, query: "?usage=used");
-        Assert.True(Assert.Single(bound.Body.GetProperty("items").EnumerateArray()).GetProperty("is_in_use").GetBoolean());
+        string[] retired = ["proxies:read", "device_profiles:read", "settings:read", "modules:read", "tasks:read", "tasks:pause", "tasks:resume", "tasks:cancel"];
+        var secret = panel.Store.Create("旧令牌", new() { [7] = 1007 }, ["accounts:read", .. retired]);
+        Assert.Equal(new[] { "accounts:read" }, panel.ReloadStore().Authenticate(secret)!.Scopes);
+        Assert.Empty(OpenCatalog.Scopes.Keys.Intersect(retired));
+        var all = panel.Store.Create("常规", new() { [7] = 1007 }, OpenCatalog.Scopes.Keys.ToArray());
+        var spec = await panel.Call("GET", "/api/v1/openapi.json", all);
+        var paths = spec.Body.GetProperty("paths").EnumerateObject().Select(p => p.Name);
+        string[] roots = ["/tasks", "/proxies", "/proxy-categories", "/device-profiles", "/settings", "/modules"];
+        Assert.DoesNotContain(paths, path => roots.Any(root => path == root || path.StartsWith(root + "/")));
+        var mcp = await panel.Call("POST", "/mcp", secret, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "telegram_tasks" }
+        });
+        Assert.Equal(-32602, mcp.Body.GetProperty("error").GetProperty("code").GetInt32());
     }
 
     private sealed class TaskHost(BatchTask task, IServiceProvider services) : IModuleTaskExecutionHost
@@ -369,11 +367,231 @@ public sealed class OpenApiTests
     }
 
     // 直接调用已注册路由的委托，避免打开端口和连接 Telegram。
+    [Theory]
+    [InlineData("channel-groups", "channel_group", "频道分组")]
+    [InlineData("group-categories", "group_category", "群组分类")]
+    [InlineData("account-categories", "account_category", "账号分类")]
+    public async Task CategoriesCanBeCreatedFoundEditedAssignedAndDeleted(string path, string tool, string name)
+    {
+        await using var panel = new TestPanel();
+        panel.Db.Channels.Add(new Channel { Id = 21, TelegramId = 21, Title = "频道", IsBroadcast = true, CreatorAccountId = 7 });
+        panel.Db.Groups.Add(new Group { Id = 22, TelegramId = 22, Title = "群组", CreatorAccountId = 7 });
+        await panel.Db.SaveChangesAsync();
+        var secret = panel.Store.Create("管理", new() { [7] = 1007 }, OpenCatalog.Scopes.Keys.ToArray());
+        var url = "/api/v1/" + path;
+        var create = new { name, description = "原说明", request_id = "create" };
+        var created = await panel.Call("POST", url, secret, create);
+        Assert.True(created.Status == 200, created.Body.ToString());
+        var id = created.Body.GetProperty("id").GetInt32();
+        Assert.Equal(id, (await panel.Call("POST", url, secret, create)).Body.GetProperty("id").GetInt32());
+        var list = await panel.Call("GET", url, secret);
+        Assert.Equal(200, list.Status);
+        var items = list.Body.GetProperty(path.Replace('-', '_'));
+        Assert.Equal(name, Assert.Single(items.EnumerateArray()).GetProperty("name").GetString());
+        var duplicate = await panel.Call("POST", url, secret, new { name, request_id = "duplicate" });
+        Assert.Equal(409, duplicate.Status);
+        var updated = await panel.Call("POST", "/mcp", secret, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call",
+            @params = new { name = "telegram_" + tool + "_update", arguments = new { id, name = "新名称", request_id = "rename" } }
+        });
+        var result = updated.Body.GetProperty("result").GetProperty("structuredContent");
+        Assert.True(result.TryGetProperty("description", out var desc), result.ToString());
+        Assert.Equal("原说明", desc.GetString());
+        var assignment = path switch
+        {
+            "channel-groups" => await panel.Call("POST", "/api/v1/channels/{channel}/group", secret,
+                new { channel_group_id = id, request_id = "set" }, channel: "21"),
+            "group-categories" => await panel.Call("POST", "/api/v1/groups/{group}/category", secret,
+                new { category_id = id, request_id = "set" }, group: "22"),
+            _ => await panel.Call("POST", "/api/v1/accounts/{account}/category", secret,
+                new { category_id = id, request_id = "set" }, account: "7")
+        };
+        Assert.True(assignment.Status == 200, assignment.Body.ToString());
+        var delete = await panel.Call("POST", url + "/{id}/delete", secret, new { request_id = "delete" }, id: id.ToString());
+        Assert.True(delete.Status == 200, delete.Body.ToString());
+        Assert.Null(await panel.Db.Accounts.Select(a => a.CategoryId).SingleAsync());
+        Assert.Null(await panel.Db.Channels.Select(c => c.GroupId).SingleAsync());
+        Assert.Null(await panel.Db.Groups.Select(g => g.CategoryId).SingleAsync());
+    }
+
+    [Fact]
+    public async Task CategoryChangesCheckMembershipAndScope()
+    {
+        await using var panel = new TestPanel();
+        var other = TestPanel.NewAccount(8);
+        other.Category = new AccountCategory { Id = 1, Name = "未授权" };
+        panel.Db.Accounts.Add(other);
+        panel.Db.Channels.Add(new Channel { Id = 8, TelegramId = 8, Title = "其他频道", CreatorAccountId = 8,
+            IsBroadcast = true, Group = new ChannelGroup { Id = 1, Name = "其他分组" } });
+        await panel.Db.SaveChangesAsync();
+        var token = panel.Store.Create("部分", new() { [7] = 1007 }, ["accounts:read", "channel_groups:delete", "channels:group", "account_categories:write"]);
+        var denied = await panel.Call("POST", "/api/v1/channel-groups", token, new { name = "越权", request_id = "create" });
+        Assert.Equal(403, denied.Status);
+        var edit = await panel.Call("POST", "/api/v1/account-categories/{id}", token, new { name = "越权", request_id = "edit" }, id: "1");
+        Assert.Equal(403, edit.Status);
+        var delete = await panel.Call("POST", "/api/v1/channel-groups/{id}/delete", token, new { request_id = "remove" }, id: "1");
+        Assert.Equal(403, delete.Status);
+        var clear = await panel.Call("POST", "/api/v1/channels/{channel}/group", token, new { channel_group_id = 0, request_id = "clear" }, channel: "8");
+        Assert.Equal(404, clear.Status);
+        Assert.Equal(1, await panel.Db.Channels.Select(c => c.GroupId).SingleAsync());
+    }
+
+    [Fact]
+    public async Task PanelCatalogMatchesHostRoutesAndUsesRealHandlers()
+    {
+        await using var panel = new TestPanel(includePanel: true);
+        var token = panel.Store.Create("面板", new() { [7] = 1007 }, ["accounts:read", "panel:admin"]);
+        var catalog = await panel.Call("GET", "/api/v1/panel/actions", token);
+        Assert.True(catalog.Status == 200, catalog.Body.ToString());
+        var keys = catalog.Body.GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("action").GetString()).ToArray();
+        Assert.Equal(OpenPanelActions.Titles.Keys.Where(k => !k.StartsWith("GET /downloads/")).Order(), keys.Order());
+        // 新增宿主路由时必须同时登记为开放操作或明确列入后台保留范围。
+        string[] reservedRoots = ["settings", "version-info", "system", "network", "proxies", "proxy-categories",
+            "tasks", "scheduled-tasks", "modules", "module-repositories", "module-nav", "external-apis", "summary"];
+        string[] reservedParts = ["proxy", "devices", "kick-devices", "tasks", "system-messages"];
+        var routes = ((IEndpointRouteBuilder)panel.App).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>();
+        foreach (var route in routes)
+        {
+            var path = route.RoutePattern.RawText!;
+            if (!path.StartsWith("/api/panel/") || path.StartsWith("/api/panel/auth/") || path.StartsWith("/api/panel/access-tokens")) continue;
+            path = path["/api/panel".Length..].TrimEnd('/').Replace(":int}", "}").Replace(":long}", "}");
+            var key = route.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Single() + " " + path;
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var reserved = reservedRoots.Contains(segments[0]) || segments.Any(reservedParts.Contains);
+            Assert.True(keys.Contains(key) != reserved, key);
+        }
+        var overview = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
+        var actions = overview.Body.GetProperty("panelActions").EnumerateArray().ToDictionary(a => a.GetProperty("action").GetString()!);
+        Assert.True(actions["POST /account-categories"].GetProperty("body").TryGetProperty("name", out _));
+        Assert.DoesNotContain("proxyStrategy", overview.Body.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("deviceProfileKey", overview.Body.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.True(actions["GET /channels"].GetProperty("query").TryGetProperty("pageSize", out _));
+        var args = new { action = "POST /account-categories", body = new { name = "面板分类" }, request_id = "batch" };
+        var created = await panel.Call("POST", "/mcp", token, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "telegram_panel_execute", arguments = args }
+        });
+        var result = created.Body.GetProperty("result").GetProperty("structuredContent");
+        Assert.True(result.TryGetProperty("data", out var data), result.ToString());
+        var id = data.GetProperty("id").GetInt32();
+        var replay = await panel.Call("POST", "/api/v1/panel/execute", token, args);
+        Assert.Equal(id, replay.Body.GetProperty("data").GetProperty("id").GetInt32());
+        Assert.Equal(1, await panel.Db.AccountCategories.CountAsync());
+        var rename = await panel.Call("POST", "/api/v1/panel/execute", token, new
+        {
+            action = "PUT /account-categories/{id}", route = new { id }, body = new { name = "改名" }, request_id = "edit"
+        });
+        Assert.True(rename.Status == 200, rename.Body.ToString());
+        var query = await panel.Call("GET", "/api/v1/panel/query", token, query: "?action=GET%20%2Faccount-categories");
+        Assert.Equal("改名", query.Body.GetProperty("data")[0].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task PanelOperationsRequireSeparateGrantAndRefuseUndeclaredActions()
+    {
+        await using var panel = new TestPanel(includePanel: true);
+        var normal = panel.Store.Create("常规", new() { [7] = 1007 }, ["accounts:read", "channels:read"]);
+        var admin = panel.Store.Create("面板", new() { [7] = 1007 }, ["accounts:read", "panel:admin"]);
+        Assert.Equal(403, (await panel.Call("GET", "/api/v1/panel/actions", normal)).Status);
+        var device = await panel.Call("POST", "/api/v1/panel/execute", admin, new
+        {
+            action = "PUT /accounts/{id}", route = new { id = 7 }, body = new { deviceProfileKey = "test" }, request_id = "device"
+        });
+        Assert.Equal(400, device.Status);
+        var proxy = await panel.Call("POST", "/api/v1/panel/execute", admin, new
+        {
+            action = "POST /accounts/import/zip", body = new { proxyStrategy = "direct" }, request_id = "proxy"
+        });
+        Assert.Equal(400, proxy.Status);
+        Assert.DoesNotContain("telegram_panel_execute", (await panel.Call("GET", "/api/v1/context", normal)).Body.ToString());
+        foreach (var action in new[] { "POST /access-tokens", "POST /auth/login", "POST /../anything", "POST https://example.org",
+            "POST /system/restart", "POST /modules/install", "POST /settings/bucket-backup/run", "POST /accounts/{id}/proxy",
+            "POST /scheduled-tasks", "POST /tasks/{id}/pause", "POST /proxies", "POST /settings/ai" })
+        {
+            var response = await panel.Call("POST", "/api/v1/panel/execute", admin, new { action, request_id = Guid.NewGuid().ToString() });
+            Assert.Equal(404, response.Status);
+        }
+        var wrongVerb = await panel.Call("GET", "/api/v1/panel/query", admin, query: "?action=POST%20%2Faccount-categories");
+        Assert.Equal(400, wrongVerb.Status);
+        panel.Db.Accounts.Add(TestPanel.NewAccount(8));
+        await panel.Db.SaveChangesAsync();
+        var expanded = await panel.Call("GET", "/api/v1/panel/query", admin, query: "?action=GET%20%2Faccounts");
+        Assert.Equal(403, expanded.Status);
+    }
+
+    [Fact]
+    public async Task BatchClassificationIsAtomicAndChecksAllIds()
+    {
+        await using var panel = new TestPanel();
+        var db = panel.Db;
+        db.Accounts.Add(TestPanel.NewAccount(8));
+        db.AccountCategories.Add(new AccountCategory { Id = 4, Name = "任务" });
+        db.ChannelGroups.Add(new ChannelGroup { Id = 3, Name = "运营" });
+        foreach (int id in new[] { 7, 8 })
+            db.Channels.Add(new Channel { Id = id, Title = "频道", IsBroadcast = true, CreatorAccountId = id, TelegramId = 100 + id });
+        await db.SaveChangesAsync();
+        var token = panel.Store.Create("管理", new() { [7] = 1007 }, ["accounts:read", "channels:group", "accounts:batch_category"]);
+        const string channels = "/api/v1/channels/batch/group";
+        var invalid = await panel.Call("POST", channels, token, new { ids = new[] { 7, 8 }, channel_group_id = 3, request_id = "mixed" });
+        Assert.Equal(404, invalid.Status);
+        Assert.False(await db.Channels.AnyAsync(c => c.GroupId != null));
+        var set = await panel.Call("POST", channels, token, new { ids = new[] { 7, 7 }, channel_group_id = 3, request_id = "set" });
+        Assert.Equal(200, set.Status);
+        Assert.Equal(3, await db.Channels.Where(c => c.Id == 7).Select(c => c.GroupId).SingleAsync());
+        var clear = await panel.Call("POST", channels, token, new { ids = new[] { 7 }, channel_group_id = 0, request_id = "clear" });
+        Assert.Equal(200, clear.Status);
+        Assert.False(await db.Channels.AnyAsync(c => c.GroupId != null));
+        const string accounts = "/api/v1/accounts/batch/category";
+        var denied = await panel.Call("POST", accounts, token, new { ids = new[] { 7, 8 }, category_id = 4, request_id = "denied" });
+        Assert.Equal(403, denied.Status);
+        var success = await panel.Call("POST", accounts, token, new { ids = new[] { 7 }, category_id = 4, request_id = "account" });
+        Assert.True(success.Status == 200, success.Body.ToString());
+        Assert.Equal(4, await db.Accounts.Where(a => a.Id == 7).Select(a => a.CategoryId).SingleAsync());
+    }
+
+    [Fact]
+    public async Task PanelFileInputsAndPrivateResponseFieldsUseTheSameRulesOnHttpAndMcp()
+    {
+        await using var panel = new TestPanel();
+        panel.App.MapPost("/api/panel/accounts/import/zip", async (HttpRequest request) =>
+        {
+            var form = await request.ReadFormAsync();
+            var file = form.Files.GetFile("file")!;
+            return Results.Ok(new { length = file.Length, file.FileName, scope = form["categoryId"].ToString(), network = form["proxyStrategy"].ToString(),
+                proxy = new { name = "private-route" }, deviceProfileKey = "private-device",
+                apiKey = "private-key", data = new[] { new { twoFactorPassword = "private-value" } },
+                configJson = "{\"bot_token\":\"private-token\",\"id\":3}" });
+        });
+        panel.App.MapGet("/api/panel/avatars/{kind}/{id:int}", (string kind, int id) =>
+            Results.File(new byte[] { 1, 2, 3 }, "image/jpeg"));
+        var token = panel.Store.Create("管理", new() { [7] = 1007 }, ["accounts:read", "panel:admin"]);
+        var input = new { action = "POST /accounts/import/zip", request_id = "upload", body = new { categoryId = "test" },
+            files = new { file = new[] { new { name = "photo.jpg", base64 = "AQID" } } } };
+        var upload = await panel.Call("POST", "/api/v1/panel/execute", token, input);
+        Assert.True(upload.Status == 200, upload.Body.ToString());
+        var data = upload.Body.GetProperty("data");
+        Assert.Equal(3, data.GetProperty("length").GetInt32());
+        Assert.Equal("test", data.GetProperty("scope").GetString());
+        Assert.Equal("global", data.GetProperty("network").GetString());
+        Assert.DoesNotContain("private-", upload.Body.ToString());
+        var replay = await panel.Call("POST", "/mcp", token, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "telegram_panel_execute", arguments = input }
+        });
+        Assert.DoesNotContain("private-", replay.Body.ToString());
+        Assert.Equal("photo.jpg", replay.Body.GetProperty("result").GetProperty("structuredContent").GetProperty("data").GetProperty("fileName").GetString());
+        var profile = await panel.Call("GET", "/api/v1/panel/query", token,
+            query: "?action=GET%20%2Favatars%2F%7Bkind%7D%2F%7Bid%7D&route=" + Uri.EscapeDataString("{\"kind\":\"account\",\"id\":7}"));
+        Assert.True(profile.Status == 200, profile.Body.ToString());
+        Assert.Equal("AQID", profile.Body.GetProperty("data").GetProperty("base64").GetString());
+    }
+
     private sealed class TestPanel : IAsyncDisposable
     {
         private readonly string _root = Directory.CreateTempSubdirectory("tgpanel-open-api-").FullName;
         private readonly AsyncServiceScope _scope;
-        private WebApplication App { get; }
+        public WebApplication App { get; }
         public IServiceProvider Services => _scope.ServiceProvider;
         public AppDbContext Db => Services.GetRequiredService<AppDbContext>();
         public GroupAdminKickPersistenceTests.StubGroupService Groups => (GroupAdminKickPersistenceTests.StubGroupService)Services.GetRequiredService<IGroupService>();
@@ -389,22 +607,32 @@ public sealed class OpenApiTests
             LastLoginAt = DateTime.UtcNow.AddDays(-2), CreatedAt = DateTime.UtcNow.AddDays(-2)
         };
 
-        public TestPanel()
+        public TestPanel(bool includePanel = false)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _root });
             builder.Configuration["Storage:RootPath"] = _root;
             builder.Services.AddTelegramPanelData("Data Source=:memory:");
             builder.Services.AddScoped<AccountRiskService>();
             builder.Services.AddScoped<GroupManagementService>();
+            builder.Services.AddScoped<AccountCategoryManagementService>();
+            builder.Services.AddScoped<ChannelGroupManagementService>();
+            builder.Services.AddScoped<GroupCategoryManagementService>();
+            builder.Services.AddScoped<ChannelManagementService>();
             builder.Services.AddScoped<IGroupService, GroupAdminKickPersistenceTests.StubGroupService>();
-            builder.Services.AddScoped(sp => new ProxyManagementService(sp.GetRequiredService<AppDbContext>(),
-                null!, null!, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ProxyManagementService>>()));
             builder.Services.AddScoped<BatchTaskManagementService>();
             builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
             builder.Services.AddAntiforgery();
             builder.Services.AddSingleton<OpenTokenStore>();
+            builder.Services.Configure<AdminAuthOptions>(options => options.Enabled = true);
+            builder.Services.AddSingleton<AdminCredentialStore>();
+            if (includePanel) RegisterPanelDependencies(builder.Services);
+            WebApplication? application = null;
+            builder.Services.AddSingleton(_ => new OpenPanelCatalog(new DefaultEndpointDataSource(
+                ((IEndpointRouteBuilder)application!).DataSources.SelectMany(source => source.Endpoints))));
             App = builder.Build();
-            App.MapGroup("/api/panel").MapAccessTokens();
+            application = App;
+            if (includePanel) App.MapPanelAdminApi(requireAdminAuth: true);
+            else App.MapGroup("/api/panel").MapAccessTokens();
             App.MapTelegramOpenApi();
             _scope = App.Services.CreateAsyncScope();
             Db.Database.OpenConnection();
@@ -413,8 +641,26 @@ public sealed class OpenApiTests
             Db.SaveChanges();
         }
 
+        // 让 Minimal API 正确区分服务与请求体。未参与测试的后台服务只注册类型，禁止真实网络调用。
+        private static void RegisterPanelDependencies(IServiceCollection services)
+        {
+            Type[] handlers = [typeof(PanelAdminApiEndpoints), typeof(ProxyApiEndpoints),
+                typeof(WgcfWarpApiEndpoints), typeof(ModuleRepositoryApiEndpoints), typeof(TelegramPanel.Web.Services.PanelAvatarService)];
+            var types = handlers.Concat(handlers.SelectMany(h => h.GetNestedTypes(System.Reflection.BindingFlags.NonPublic)));
+            foreach (var type in types.SelectMany(h => h.GetMethods(System.Reflection.BindingFlags.NonPublic |
+                         System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance))
+                     .SelectMany(m => m.GetParameters()).Select(p => p.ParameterType).Distinct())
+            {
+                if (type.Namespace?.StartsWith("TelegramPanel.") != true || type.Namespace == "TelegramPanel.Web.Api"
+                    || type.IsValueType || type.Name.EndsWith("Request") || type.Name.EndsWith("Input")
+                    || services.Any(s => s.ServiceType == type)) continue;
+                services.AddScoped(type, _ => throw new InvalidOperationException($"测试禁止访问 {type.Name}"));
+            }
+        }
+
         public async Task<(int Status, JsonElement Body)> Call(string method, string path, string token,
-            object? body = null, string? account = null, bool admin = false, string? query = null, string? group = null)
+            object? body = null, string? account = null, bool admin = false, string? query = null, string? group = null,
+            string? channel = null, string? id = null)
         {
             var endpoint = ((IEndpointRouteBuilder)App).DataSources.SelectMany(s => s.Endpoints)
                 .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText?.TrimEnd('/') == path
@@ -426,6 +672,8 @@ public sealed class OpenApiTests
             http.Request.Headers.Authorization = "Bearer " + token;
             if (account != null) http.Request.RouteValues["account"] = account;
             if (group != null) http.Request.RouteValues["group"] = group;
+            if (channel != null) http.Request.RouteValues["channel"] = channel;
+            if (id != null) http.Request.RouteValues["id"] = id;
             if (body != null)
             {
                 http.Request.ContentType = "application/json";

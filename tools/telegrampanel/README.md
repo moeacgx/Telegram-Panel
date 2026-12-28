@@ -40,6 +40,23 @@ telegrampanel --help
 
 令牌只从环境变量读取，不提供命令行参数；重定向会被拒绝跟随，避免把 Authorization 头带到其他地址；错误信息和输出中出现令牌时会被替换为 `***`。
 
+## 分类、分组和面板管理
+
+适用于含面板操作目录的开发版。升级命令行后配置对应权限的令牌。以下示例中分组 ID 和资源 ID 请替换为面板实际返回值。
+
+```bash
+telegrampanel channel-group-create --name 周报
+telegrampanel channel-set-group --channel 35 --channel-group-id 8
+telegrampanel channels-set-group --ids '[35,36]' --channel-group-id 8
+telegrampanel account-category-create --name 运营
+telegrampanel group-category-update --id 12 --description 讨论组
+telegrampanel panel-actions --search 频道分组
+telegrampanel panel-actions --action 'GET /channel-groups'
+telegrampanel panel-query --action 'GET /channel-groups'
+```
+
+`panel-actions`、`panel-query` 和 `panel-execute` 需要单独的面板业务管理授权。参数中的对象和数组按 JSON 传入，也可通过 `--args` 一次提供。写操作会自动生成请求编号。若没有对应命令，运行 `telegrampanel context --json` 核对授权，并检查客户端和面板版本。回滚时撤销管理令牌，再切回原版本。
+
 ## 动态驱动
 
 每次执行命令都会先请求 `GET /api/v1/context`，读取：
@@ -74,8 +91,8 @@ telegrampanel --help
 
 命令由 `operations` 生成：
 
-- 内置命令：`context`、`accounts`、`me`、`chats`、`hist`、`send`、`reply`、`new-channel`、`tasks`、`task-status`、`task-cancel`、`call`。
-- 其余操作：去掉 `telegram_` 前缀，下划线换成短横线（如 `telegram_task_status` → `task-status`）。字段选项同样把下划线换成短横线（`--task-id`），也可用 `--args '<JSON 对象>'` 直接传 snake_case 字段。
+- 内置命令：`context`、`accounts`、`me`、`chats`、`hist`、`send`、`reply`、`new-channel`、`new-group`、`call`。
+- 其余操作：去掉 `telegram_` 前缀，下划线换成短横线（如 `telegram_channel_set_group` → `channel-set-group`）。字段选项同样把下划线换成短横线（`--channel-group-id`），也可用 `--args '<JSON 对象>'` 直接传 snake_case 字段。
 - 请求：统一前缀 `/api/v1`；替换 `{参数}` 路径参数后，GET 走 query，POST 走 JSON body，字段保持 snake_case。
 - 写操作自动附带 `request_id`。可用 `--request-id <ID>` 指定，省略时生成 UUID。失败时 stderr 会根据错误码提示如何处理。
 - 账号：`--account <稳定数字ID>` 指定；省略时如果 `account_ids` 只有一个账号则自动使用，多个账号时会列出可选 ID 并要求指定。
@@ -91,13 +108,10 @@ telegrampanel hist <chat> [limit] [--account <ID>] [--json]
 telegrampanel send <chat> <text...> [--account <ID>] [--request-id <ID>] [--json]
 telegrampanel reply <chat> <msg_id> <text...> [--account <ID>] [--request-id <ID>] [--json]
 telegrampanel new-channel <title> [--at ISO时间] [--account <ID>] [--request-id <ID>] [--json]
-telegrampanel tasks [--json]
-telegrampanel task-status <task_id> [--json]
-telegrampanel task-cancel <task_id> [--request-id <ID>] [--json]
 telegrampanel call <工具名> --args '<JSON 对象>' [--account <ID>] [--request-id <ID>] [--json]
 ```
 
-参数约定：`account` 为整数；`chat`、`title`、`task_id` 为字符串；`limit` 为正整数；`unread_only` 为布尔（`-u` / `--unread-only` / `--no-unread-only`）；`at` 可选，必须是带时区的 ISO 8601 时间（如 `2030-01-01T12:00:00+08:00`）。
+参数约定：`account` 为整数；`chat`、`title` 为字符串；`limit` 为正整数；`unread_only` 为布尔（`-u` / `--unread-only` / `--no-unread-only`）；`at` 可选，必须是带时区的 ISO 8601 时间（如 `2030-01-01T12:00:00+08:00`）。
 
 `send` / `reply` 的 `<text...>` 多段文本以空格连接；文本以 `-` 开头时请用 `--` 分隔选项与文本。`reply` 调用 `telegram_send` 并传入 `reply_to=<msg_id>`。
 
@@ -117,12 +131,11 @@ telegrampanel new-channel "测试频道" --at 2030-01-01T12:00:00+08:00 --accoun
 telegrampanel channels --account 128 --role creator
 telegrampanel channel-post --account 128 --channel 35 --text "本周动态"
 telegrampanel group-send --account 128 --group 36 --text "大家好"
-telegrampanel tasks --json
-telegrampanel task-status 123 --json
-telegrampanel task-cancel 123 --json
 telegrampanel call telegram_send --args '{"account":128,"chat":"@demo_user","text":"hello"}' --json
 telegrampanel send --help
 ```
+
+定时创建频道或群组返回 `task_id`，执行结果在面板任务中心查看。CLI 与 API、MCP 共享业务目录。代理、设备、系统设置、备份、模块、重启和任务管理仅在后台操作。
 
 ## 输出与退出码
 

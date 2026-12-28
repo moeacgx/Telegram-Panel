@@ -110,7 +110,7 @@
               class="scope-all"
               :indeterminate="createDialog.form.scopes.length > 1 && !allScopes"
               :disabled="scopes.length <= 1"
-            >全选（含系统级权限）</el-checkbox>
+            >全选常规权限（含机器人和字典）</el-checkbox>
           </template>
           <el-checkbox-group v-model="createDialog.form.scopes" class="scope-list">
             <section v-for="group in scopeGroups" :key="group.title">
@@ -132,7 +132,13 @@
               </div>
             </section>
           </el-checkbox-group>
-          <div class="field-hint">取消全选后仅保留查看账号权限。系统级权限适用于整个面板。</div>
+          <div class="field-hint">取消全选后仅保留查看账号权限。机器人和字典权限适用于整个面板。</div>
+        </el-form-item>
+        <el-form-item v-if="hasPanelAdmin" label="面板业务管理">
+          <el-checkbox v-model="createDialog.panelAdmin" :disabled="!allAccounts">
+            允许调用面板业务操作（需选中全部账号）
+          </el-checkbox>
+          <div class="field-hint">单独授权后可管理全部账号、频道、群组、机器人和字典，包括删除账号和转让频道。</div>
         </el-form-item>
       </el-form>
 
@@ -176,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
@@ -194,18 +200,21 @@ const REQUIRED_SCOPE = 'accounts:read'
 const props = defineProps<{ overview: AccessTokenOverview; loading: boolean }>()
 const emit = defineEmits<{ refresh: [] }>()
 const tokens = computed(() => props.overview.tokens)
-const scopes = computed(() => props.overview.scopes)
+const PANEL_ADMIN = 'panel:admin'
+const scopes = computed(() => props.overview.scopes.filter(scope => scope.key !== PANEL_ADMIN))
+const hasPanelAdmin = computed(() => props.overview.scopes.some(scope => scope.key === PANEL_ADMIN))
 const accounts = computed(() => props.overview.accounts)
 const revokingId = ref('')
 
 const scopeGroups = computed(() => {
   const sections: Record<string, string> = {
     accounts: '账号', dashboard: '账号', chats: '私聊', messages: '私聊',
-    channels: '频道', groups: '群组', tasks: '本令牌的任务',
+    channels: '频道', groups: '群组',
+    account_categories: '账号', channel_groups: '频道', group_categories: '群组',
   }
   const grouped = new Map<string, AccessTokenScopeOption[]>()
   for (const scope of scopes.value) {
-    const title = sections[scope.key.split(':')[0]] ?? '系统级权限 · 适用于整个面板'
+    const title = sections[scope.key.split(':')[0]] ?? '机器人和字典 · 适用于整个面板'
     const items = grouped.get(title) ?? []
     items.push(scope)
     grouped.set(title, items)
@@ -216,6 +225,7 @@ const scopeGroups = computed(() => {
 const createDialog = reactive({
   visible: false,
   saving: false,
+  panelAdmin: false,
   form: {
     name: '',
     accountIds: [] as number[],
@@ -228,6 +238,10 @@ const allAccounts = computed({
   set(checked: boolean) {
     createDialog.form.accountIds = checked ? accounts.value.map(account => account.id) : []
   },
+})
+
+watch(allAccounts, checked => {
+  if (!checked) createDialog.panelAdmin = false
 })
 
 const allScopes = computed({
@@ -244,7 +258,7 @@ const createdDialog = reactive({
 })
 
 function scopeLabel(key: string): string {
-  return scopes.value.find((item) => item.key === key)?.label
+  return props.overview.scopes.find((item) => item.key === key)?.label
     || key
 }
 
@@ -258,6 +272,7 @@ function accountLabel(id: number): string {
 }
 
 function openCreate() {
+  createDialog.panelAdmin = false
   createDialog.form.name = ''
   createDialog.form.accountIds = []
   createDialog.form.scopes = [REQUIRED_SCOPE]
@@ -278,6 +293,8 @@ async function submitCreate() {
   }
   const selectedScopes = new Set(createDialog.form.scopes)
   selectedScopes.add(REQUIRED_SCOPE)
+  const panelAdmin = createDialog.panelAdmin && allAccounts.value
+  if (panelAdmin) selectedScopes.add(PANEL_ADMIN)
 
   createDialog.saving = true
   try {
@@ -285,6 +302,7 @@ async function submitCreate() {
       name,
       accountIds,
       scopes: Array.from(selectedScopes),
+      panelAdmin,
     })
     createDialog.visible = false
     createdDialog.name = name

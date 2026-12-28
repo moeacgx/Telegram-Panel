@@ -310,8 +310,9 @@ internal static class OpenResourceOperations
     {
         var allowed = call.AccountIds;
         var db = call.Get<AppDbContext>();
+        var includeEmpty = call.Can("account_categories:write") || call.Can("account_categories:delete") || call.Can("accounts:batch_category");
         var categories = await db.AccountCategories.AsNoTracking()
-            .Where(c => c.Accounts.Any(a => allowed.Contains(a.Id)))
+            .Where(c => (includeEmpty && !c.Accounts.Any()) || c.Accounts.Any(a => allowed.Contains(a.Id)))
             .OrderBy(c => c.Name)
             .Select(c => new
             {
@@ -341,11 +342,10 @@ internal static class OpenResourceOperations
 
     private static async Task<object> ChannelGroupsAsync(OpenCall call)
     {
-        var allowed = call.AccountIds;
+        var includeEmpty = call.Can("channel_groups:write") || call.Can("channel_groups:delete") || call.Can("channels:group");
+        var channels = OpenCategoryOperations.Channels(call);
         var groups = await call.Get<AppDbContext>().ChannelGroups.AsNoTracking()
-            .Where(g => g.Channels.Any(c => c.IsBroadcast &&
-                ((c.CreatorAccountId.HasValue && allowed.Contains(c.CreatorAccountId.Value))
-                 || c.AccountChannels.Any(m => allowed.Contains(m.AccountId)))))
+            .Where(g => (includeEmpty && !g.Channels.Any()) || channels.Any(c => c.GroupId == g.Id))
             .ToListAsync(call.CancellationToken);
         return new
         {
@@ -358,10 +358,10 @@ internal static class OpenResourceOperations
 
     private static async Task<object> GroupCategoriesAsync(OpenCall call)
     {
-        var allowed = call.AccountIds;
+        var includeEmpty = call.Can("group_categories:write") || call.Can("group_categories:delete") || call.Can("groups:category");
+        var groups = OpenCategoryOperations.Groups(call);
         var categories = await call.Get<AppDbContext>().GroupCategories.AsNoTracking()
-            .Where(c => c.Groups.Any(g => (g.CreatorAccountId.HasValue && allowed.Contains(g.CreatorAccountId.Value))
-                || g.AccountGroups.Any(m => allowed.Contains(m.AccountId))))
+            .Where(c => (includeEmpty && !c.Groups.Any()) || groups.Any(g => g.CategoryId == c.Id))
             .ToListAsync(call.CancellationToken);
         return new
         {

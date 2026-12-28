@@ -25,7 +25,9 @@ internal static class OpenSpecification
         var parameters = op.Fields.Where(f => !op.Write || InPath(f)).Select(f => new
         {
             name = f.Name, @in = InPath(f) ? "path" : "query", required = f.Required,
-            description = f.Description, schema = new { type = f.Type }
+            description = f.Description, schema = f.Type == "object"
+                ? (object)new { type = "string", contentMediaType = "application/json" }
+                : new { type = f.Type }
         });
         var accepted = op.Name is "telegram_new_channel" or "telegram_new_group";
         var description = new Dictionary<string, object>

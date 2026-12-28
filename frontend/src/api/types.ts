@@ -949,18 +949,31 @@ export interface OpenApiOperation {
   }
 }
 
+export interface PanelAction {
+  action: string
+  title: string
+  tool: string
+  route: Record<string, string>
+  query: Record<string, string>
+  body: Record<string, string> | null
+  form: string | null
+  body_required: boolean
+}
+
 export interface AccessTokenOverview {
   tokens: AccessTokenItem[]
   scopes: AccessTokenScopeOption[]
   accounts: AccessTokenAccountOption[]
   logs: AccessTokenLogEntry[]
   operations: OpenApiOperation[]
+  panelActions?: PanelAction[]
 }
 
 export interface CreateAccessTokenRequest {
   name: string
   accountIds: number[]
   scopes: string[]
+  panelAdmin?: boolean
 }
 
 export interface CreateAccessTokenResult {

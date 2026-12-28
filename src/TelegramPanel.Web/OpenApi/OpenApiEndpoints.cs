@@ -10,7 +10,7 @@ namespace TelegramPanel.Web.OpenApi;
 
 internal static class OpenApiEndpoints
 {
-    private sealed record TokenRequest(string? Name, int[]? AccountIds, string[]? Scopes);
+    private sealed record TokenRequest(string? Name, int[]? AccountIds, string[]? Scopes, bool PanelAdmin = false);
 
     public static void MapAccessTokens(this RouteGroupBuilder secured)
     {
@@ -26,7 +26,7 @@ internal static class OpenApiEndpoints
                 return Results.BadRequest(new { message = "安全校验失败，请刷新页面后重试" });
             return await next(context);
         });
-        group.MapGet("", async (OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
+        group.MapGet("", async (OpenTokenStore store, OpenPanelCatalog catalog, AppDbContext db, CancellationToken ct) =>
         {
             var active = store.ActiveTokens();
             var accounts = await db.Accounts.AsNoTracking().Where(a => a.UserId > 0).OrderBy(a => a.DisplayNumber)
@@ -35,7 +35,7 @@ internal static class OpenApiEndpoints
             var current = accounts.ToDictionary(a => a.Identity.Id, a => a.Identity);
             foreach (var token in active.Where(t => !t.Matches(current)))
                 await store.RevokeAsync(token.Id, db);
-            return Results.Ok(store.Overview(accounts.Select(a => new { a.Identity.Id, a.DisplayNumber, name = a.Identity.DisplayName })));
+            return Results.Ok(store.Overview(accounts.Select(a => new { a.Identity.Id, a.DisplayNumber, name = a.Identity.DisplayName }), catalog));
         });
         group.MapPost("", async (TokenRequest input, OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
         {
@@ -49,6 +49,9 @@ internal static class OpenApiEndpoints
                 .ToDictionaryAsync(a => a.Id, a => a.UserId, ct);
             if (bindings.Count != ids.Length)
                 return Results.BadRequest(new { message = "所选账号已变化或缺少 Telegram 用户 ID，请刷新账号状态" });
+            if (scopes.Contains(OpenPanelOperations.Scope) &&
+                (!input.PanelAdmin || await db.Accounts.AnyAsync(a => !ids.Contains(a.Id), ct)))
+                return Results.BadRequest(new { message = "面板业务管理需要单独启用，并授权全部账号。请确认所有账号都有有效的 Telegram 用户 ID" });
             return Results.Ok(new { token = store.Create(name, bindings, scopes) });
         });
         group.MapPost("/{id}/revoke", async (string id, OpenTokenStore store, AppDbContext db) =>
@@ -127,9 +130,9 @@ internal static class OpenApiEndpoints
     {
         if (!http.Request.HasJsonContentType())
             throw new OpenApiException(415, "unsupported_media_type", "请使用 application/json");
-        const int limit = 256 * 1024;
+        var limit = token.Scopes.Contains(OpenPanelOperations.Scope) ? 16 * 1024 * 1024 : 256 * 1024;
         if (http.Request.ContentLength > limit)
-            throw new OpenApiException(413, "payload_too_large", "请求体超过 256 KiB");
+            throw new OpenApiException(413, "payload_too_large", $"请求体超过 {limit / 1024} KiB");
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
             feature.MaxRequestBodySize = Math.Min(feature.MaxRequestBodySize ?? limit, limit);
         var body = await http.Request.ReadFromJsonAsync<JsonElement>(http.RequestAborted);
@@ -143,12 +146,18 @@ internal static class OpenApiEndpoints
     {
         var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
         OpenResponse response;
+        var logName = op.Name;
         try
         {
             if (!op.Allowed(token))
                 throw new OpenApiException(403, "insufficient_scope", $"缺少权限 {op.Scope}");
             var args = OpenCall.Parse(op, body, parameters);
             var call = new OpenCall(http.RequestServices, token, accounts, args, http.RequestAborted);
+            if (op.Scope == OpenPanelOperations.Scope)
+            {
+                if (OpenPanelActions.Titles.TryGetValue(call.Text("action"), out var title)) logName += " · " + title;
+                await OpenPanelOperations.RequireAdminAsync(call);
+            }
             if (args.ContainsKey("account") && !token.AccountIds.Contains(call.AccountId))
                 throw new OpenApiException(403, "account_denied", "账号未授权");
             response = op.Write
@@ -159,7 +168,7 @@ internal static class OpenApiEndpoints
         {
             response = new(e.Status, e.Body);
         }
-        store.Log(token.Id, op.Name, response.Status);
+        store.Log(token.Id, logName, response.Status);
         return response;
     }
 
