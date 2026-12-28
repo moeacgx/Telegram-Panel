@@ -281,7 +281,7 @@ https://bucket.example.com/telegram-panel/tp-{timestamp}.zip?X-Amz-Signature=...
 - `Telegram:BotAutoSyncEnabled` / `Telegram:BotAutoSyncIntervalSeconds`：Bot 频道后台自动同步轮询开关/间隔
 - `ChannelAdminDefaults:Rights`：批量设置管理员的“默认权限”
 - `ChannelAdminPresets:Presets`：批量设置管理员的“用户名列表预设”（名称 -> usernames）
-- `ChannelInvitePresets:Presets`：批量邀请成员的“用户名列表预设”（名称 -> usernames）
+- `ChannelInvitePresets:Presets`：频道和群组共用的邀请名单。名称相同时覆盖原名单，用户名去掉开头的 `@` 后按大小写不敏感去重。
 
 ## 账号代理优先于全局代理
 
