@@ -90,6 +90,12 @@ public class Account
     /// </summary>
     public string? TwoFactorPassword { get; set; }
 
+    /// <summary>Telegram 已受理的二级密码重置申请截止时间，到期后仍需确认重置。</summary>
+    public DateTimeOffset? TwoFactorResetUntilUtc { get; set; }
+
+    /// <summary>Telegram 已完成重置，等待用户设置新二级密码。</summary>
+    public bool TwoFactorResetReady { get; set; }
+
     /// <summary>
     /// 账号当前已同步的频道数量（用于列表展示，不持久化）
     /// </summary>
