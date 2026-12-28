@@ -51,7 +51,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             setters => setters
                 .SetProperty(t => t.Status, "paused")
                 .SetProperty(t => t.CompletedAt, (DateTime?)null)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 
@@ -62,7 +62,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             setters => setters
                 .SetProperty(t => t.Status, "pausing")
                 .SetProperty(t => t.CompletedAt, (DateTime?)null)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 
@@ -88,7 +88,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
                 .SetProperty(t => t.RuntimeMessage, (string?)null)
                 .SetProperty(t => t.HeartbeatAtUtc, (DateTime?)null)
                 .SetProperty(t => t.RequiresAttention, false)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 

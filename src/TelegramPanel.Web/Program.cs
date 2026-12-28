@@ -15,6 +15,7 @@ using TelegramPanel.Data;
 using TelegramPanel.Modules;
 using TelegramPanel.Web.Modules;
 using TelegramPanel.Web.Api;
+using TelegramPanel.Web.OpenApi;
 using TelegramPanel.Web.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.DataProtection;
@@ -518,6 +519,8 @@ builder.Services.AddScoped<IModuleTaskHandler, UserChatActiveTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelInviteUsersTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, GroupInviteUsersTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPrivateCreateTaskHandler>();
+builder.Services.AddScoped<IModuleTaskHandler, OpenCreationHandler>();
+builder.Services.AddSingleton<OpenTokenStore>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPublicizeTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, AutoChangeLoginEmailTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, AccountAutoSyncTaskHandler>();
@@ -993,6 +996,7 @@ app.MapGet("/logout", async (HttpContext http) =>
 var adminAuthEnabled = adminCredentials.Enabled;
 
 app.MapPanelAdminApi(adminAuthEnabled);
+app.MapTelegramOpenApi();
 
 app.MapPanelSpa(spaRoot);
 

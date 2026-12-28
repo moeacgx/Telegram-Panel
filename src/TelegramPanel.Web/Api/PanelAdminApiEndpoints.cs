@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using TelegramPanel.Web.ExternalApi;
+using TelegramPanel.Web.OpenApi;
 using TelegramPanel.Core.BatchTasks;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Models;
@@ -66,6 +67,7 @@ public static class PanelAdminApiEndpoints
             secured.RequireAuthorization();
 
         secured.MapProxyManagementApi();
+        secured.MapAccessTokens();
         secured.MapModuleRepositoryApi();
 
         secured.MapGet("/summary", GetSummaryAsync);

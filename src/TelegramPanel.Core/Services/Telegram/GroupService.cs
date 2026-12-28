@@ -413,19 +413,18 @@ public class GroupService : IGroupService
         return groups.FirstOrDefault(g => g.TelegramId == groupId);
     }
 
-    public async Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string title, string? about)
+    public async Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string? title, string? about)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var group = await GetEditableMegaGroupAsync(accountId, client, groupId, CancellationToken.None);
 
-        title = (title ?? string.Empty).Trim();
-        about = string.IsNullOrWhiteSpace(about) ? null : about.Trim();
-        if (string.IsNullOrWhiteSpace(title))
-            throw new ArgumentException("群组标题不能为空", nameof(title));
-
-        await client.Channels_EditTitle(group, title);
-        if (about != null)
-            await client.Messages_EditChatAbout(group, about);
+        if (title != null)
+        {
+            if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("群组标题不能为空", nameof(title));
+            await client.Channels_EditTitle(group, title.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(about))
+            await client.Messages_EditChatAbout(group, about.Trim());
 
         return true;
     }
@@ -557,10 +556,30 @@ public class GroupService : IGroupService
         return groupId > 0 ? groupId : Math.Abs(groupId);
     }
 
-    private static AdminRights SanitizeGroupAdminRights(AdminRights rights)
+    internal static AdminRights? ResolveAdminRights(ChatBase chat, AdminRights? rights, string? title, bool strict)
     {
-        var sanitized = rights & ~AdminRights.PostMessages & ~AdminRights.EditMessages;
-        return sanitized == AdminRights.None ? AdminRights.BasicAdmin & ~AdminRights.PostMessages & ~AdminRights.EditMessages : sanitized;
+        if (chat is Chat)
+        {
+            if (strict && (rights.HasValue || title != null))
+                throw new UnsupportedChatOptionException("普通群只支持设置管理员，请省略 rights 和 admin_title");
+            return null;
+        }
+        if (chat is not Channel group) throw new InvalidOperationException("群组类型无效");
+
+        const AdminRights channelOnly = AdminRights.PostMessages | AdminRights.EditMessages;
+        var requested = rights ?? (AdminRights.BasicAdmin & ~channelOnly);
+        var effective = requested & ~channelOnly;
+        if (effective == AdminRights.None || (strict && requested != effective))
+            throw new UnsupportedChatOptionException("群组权限不能包含频道发帖或编辑权限（2、4）");
+        if (strict && effective.HasFlag(AdminRights.ManageTopics) && !group.flags.HasFlag(Channel.Flags.forum))
+            throw new UnsupportedChatOptionException("仅启用话题的超级群支持管理话题权限");
+        return effective;
+    }
+
+    internal static void ValidateKick(ChatBase chat, bool permanentBan)
+    {
+        if (permanentBan && chat is Chat)
+            throw new UnsupportedChatOptionException("普通群不支持永久封禁，请使用普通踢出");
     }
 
     private static ChatBannedRights BuildKickRights(bool permanentBan)
@@ -571,36 +590,6 @@ public class GroupService : IGroupService
             flags = ChatBannedRights.Flags.view_messages,
             until_date = until
         };
-    }
-
-    private static ChatAdminRights ConvertAdminRights(AdminRights rights)
-    {
-        ChatAdminRights.Flags flags = 0;
-
-        if (rights.HasFlag(AdminRights.ChangeInfo))
-            flags |= ChatAdminRights.Flags.change_info;
-        if (rights.HasFlag(AdminRights.PostMessages))
-            flags |= ChatAdminRights.Flags.post_messages;
-        if (rights.HasFlag(AdminRights.EditMessages))
-            flags |= ChatAdminRights.Flags.edit_messages;
-        if (rights.HasFlag(AdminRights.DeleteMessages))
-            flags |= ChatAdminRights.Flags.delete_messages;
-        if (rights.HasFlag(AdminRights.BanUsers))
-            flags |= ChatAdminRights.Flags.ban_users;
-        if (rights.HasFlag(AdminRights.InviteUsers))
-            flags |= ChatAdminRights.Flags.invite_users;
-        if (rights.HasFlag(AdminRights.PinMessages))
-            flags |= ChatAdminRights.Flags.pin_messages;
-        if (rights.HasFlag(AdminRights.ManageCall))
-            flags |= ChatAdminRights.Flags.manage_call;
-        if (rights.HasFlag(AdminRights.AddAdmins))
-            flags |= ChatAdminRights.Flags.add_admins;
-        if (rights.HasFlag(AdminRights.Anonymous))
-            flags |= ChatAdminRights.Flags.anonymous;
-        if (rights.HasFlag(AdminRights.ManageTopics))
-            flags |= ChatAdminRights.Flags.manage_topics;
-
-        return new ChatAdminRights { flags = flags };
     }
 
     public async Task<InviteResult> InviteUserAsync(int accountId, long groupId, string username)
@@ -662,27 +651,37 @@ public class GroupService : IGroupService
 
     public async Task<bool> SetAdminAsync(int accountId, long groupId, string username, AdminRights rights, string title = "Admin")
     {
+        await SetAdminCoreAsync(accountId, groupId, username, rights, title, strict: false);
+        return true;
+    }
+
+    public Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long groupId, string username, AdminRights? rights, string? title)
+        => SetAdminCoreAsync(accountId, groupId, username, rights, title, strict: true);
+
+    private async Task<AdminGrant> SetAdminCoreAsync(int accountId, long groupId, string username, AdminRights? rights, string? title, bool strict)
+    {
         username = (username ?? string.Empty).Trim().TrimStart('@');
         if (string.IsNullOrWhiteSpace(username))
             throw new ArgumentException("请输入管理员用户名", nameof(username));
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        var effectiveRights = ResolveAdminRights(chat, rights, title, strict);
         var resolved = await client.Contacts_ResolveUsername(username);
 
         if (chat is Chat basicGroup)
         {
             await client.Messages_EditChatAdmin(basicGroup.id, resolved.User, is_admin: true);
-            return true;
+            return new(null, null);
         }
 
         if (chat is not Channel megaGroup)
             throw new InvalidOperationException("群组类型无效");
 
-        var effectiveRights = SanitizeGroupAdminRights(rights);
+        var grant = ChannelService.ConvertAdminRights(effectiveRights!.Value);
         try
         {
-            await client.Channels_EditAdmin(megaGroup, resolved.User, ConvertAdminRights(effectiveRights), string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
+            await client.Channels_EditAdmin(megaGroup, resolved.User, grant, string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
         }
         catch (RpcException ex) when (ex.Message.Contains("USER_NOT_PARTICIPANT", StringComparison.OrdinalIgnoreCase))
         {
@@ -703,7 +702,7 @@ public class GroupService : IGroupService
                 throw new InvalidOperationException("目标用户不在群组，且执行账号缺少“邀请用户”权限，无法先邀请再设置管理员。", inviteEx);
             }
 
-            await client.Channels_EditAdmin(megaGroup, resolved.User, ConvertAdminRights(effectiveRights), string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
+            await client.Channels_EditAdmin(megaGroup, resolved.User, grant, string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
         }
         catch (RpcException ex) when (ex.Message.Contains("RIGHT_FORBIDDEN", StringComparison.OrdinalIgnoreCase))
         {
@@ -711,7 +710,7 @@ public class GroupService : IGroupService
         }
 
         _logger.LogInformation("Set @{Username} as admin in group {GroupId}", username, groupId);
-        return true;
+        return strict ? await ChannelService.VerifyAdminAsync(client, megaGroup, resolved.User.id, _logger) : new(null, null);
     }
 
     public async Task<List<SetAdminResult>> BatchSetAdminsAsync(int accountId, long groupId, List<AdminRequest> requests)
@@ -741,6 +740,7 @@ public class GroupService : IGroupService
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        ValidateKick(chat, permanentBan);
         var resolved = await client.Contacts_ResolveUsername(username);
         var inputUser = new InputUser(resolved.User.id, resolved.User.access_hash);
 
@@ -752,7 +752,7 @@ public class GroupService : IGroupService
 
         if (chat is Chat basicGroup)
         {
-            await client.Messages_DeleteChatUser(basicGroup.id, inputUser, revoke_history: permanentBan);
+            await client.Messages_DeleteChatUser(basicGroup.id, inputUser, revoke_history: false);
             return true;
         }
 
@@ -766,6 +766,7 @@ public class GroupService : IGroupService
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        ValidateKick(chat, permanentBan);
 
         try
         {
@@ -777,7 +778,7 @@ public class GroupService : IGroupService
 
             if (chat is Chat basicGroup)
             {
-                await client.Messages_DeleteChatUser(basicGroup.id, new InputUser(userId, 0), revoke_history: permanentBan);
+                await client.Messages_DeleteChatUser(basicGroup.id, new InputUser(userId, 0), revoke_history: false);
                 return true;
             }
         }

@@ -17,7 +17,7 @@ namespace TelegramPanel.Core.Services.Telegram;
 /// <summary>
 /// 账号诊断 / 系统通知 / 在线设备管理
 /// </summary>
-public class AccountTelegramToolsService
+public partial class AccountTelegramToolsService
 {
     private const long TelegramSystemUserId = 777000;
 

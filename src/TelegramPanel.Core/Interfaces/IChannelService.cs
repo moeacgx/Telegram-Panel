@@ -50,6 +50,9 @@ public interface IChannelService
     /// </summary>
     Task<bool> SetAdminAsync(int accountId, long channelId, string username, AdminRights rights, string title = "Admin");
 
+    /// <summary>按指定权限授权，返回 Telegram 实际可核实的权限及头衔。</summary>
+    Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long channelId, string username, AdminRights? rights, string? title);
+
     /// <summary>
     /// 批量设置管理员
     /// </summary>
@@ -88,7 +91,7 @@ public interface IChannelService
     /// <summary>
     /// 编辑频道信息（标题/简介）
     /// </summary>
-    Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string title, string? about);
+    Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string? title, string? about);
 
     /// <summary>
     /// 设置频道头像。
@@ -144,3 +147,7 @@ public enum AdminRights
     BasicAdmin = ChangeInfo | PostMessages | EditMessages | DeleteMessages | BanUsers | InviteUsers | PinMessages,
     FullAdmin = BasicAdmin | ManageCall | AddAdmins
 }
+
+public sealed record AdminGrant(AdminRights? Rights, string? Title);
+
+public sealed class UnsupportedChatOptionException(string message) : ArgumentException(message);

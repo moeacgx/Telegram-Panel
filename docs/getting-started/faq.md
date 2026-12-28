@@ -1,5 +1,34 @@
 # 常见问题
 
+## 怎样让外部程序、AI 或命令行操作面板账号
+
+适用于包含开放接口 v1 的开发版。先开启后台认证，以管理员身份完成初始改密，导入账号并检查登录状态。
+
+1. 到 **API 管理 → 访问令牌 → 创建令牌**，为调用程序命名，选择允许操作的账号。默认只授权查看账号。
+2. 按需勾选私聊或频道权限。要在外部查询和取消定时任务，再选择查看任务和取消任务。系统级权限覆盖整个面板。
+3. 保存仅显示一次的令牌。对外程序使用面板根地址和令牌，Telegram 登录由面板负责。
+4. 通过 `GET /api/v1/accounts` 检查返回的账号范围。后续命令中的 `128` 要换成真实返回的 `id`。
+
+命令行需要 Python 3.8 或更高版本。在源码根目录用 `python -m pip install ./tools/tgpanel` 安装，或用
+`python tools/tgpanel/tgpanel.py` 代替下例的 `tgpanel`。先通过调用程序的环境配置提供
+`TGPANEL_URL`（例如 `https://panel.example`）与 `TGPANEL_TOKEN`。
+
+```bash
+tgpanel accounts --json
+tgpanel me --account 128 --json
+tgpanel chats --account 128 -u --json
+```
+
+AI 客户端选择远程 MCP 的 Streamable HTTP，地址填 `https://panel.example/mcp`，添加请求头
+`Authorization: Bearer <访问令牌>`。调用 `telegram_context` 即可查看授权范围。
+
+如遇 401，请检查令牌和反向代理是否转发 Authorization。403 时核对操作权限与账号 ID。
+如果账号没有出现在可选列表中，先登录并同步该账号的 Telegram 用户 ID。
+同一手机号重新注册后，面板检测到 Telegram 用户 ID 变化会撤销关联的整枚令牌，取消该令牌的待执行任务。
+旧开发版令牌缺少账号身份记录时也需要重新创建。更新外部程序的令牌后，再用 `tgpanel accounts --json` 核对范围。
+要停用某个程序，在访问令牌列表撤销对应令牌，待执行任务会随之取消。已完成的 Telegram 操作需要单独处理。
+更多示例和回滚步骤见[开放接口说明](../reference/api.md#open-api-v1)。
+
 ## 为什么 TIFF 头像或图片不能上传
 
 从 v1.31.79 起，面板暂不解码 TIFF/BigTIFF，包括头像、图片字典及相关图片预览，

@@ -1,5 +1,129 @@
 # 管理接口速查
 
+## Open API v1
+
+适用于 1.31.90 之后包含此功能的开发版。管理员在 [API 管理中创建令牌](../getting-started/faq.md)，外部调用统一使用
+`Authorization: Bearer <访问令牌>`。通过 HTTPS 连接实际面板，反向代理需转发 `/api/v1/`、`/mcp` 和授权头。
+后台 Cookie 接口沿用 `/api/panel`，旧模块继续使用各自的 `X-API-Key`。
+
+### 查询可用操作
+
+`GET /api/v1/context` 返回 `account_ids`、`scopes`、`tools` 和 `operations`。
+操作目录列出方法、相对路径、所需权限与输入参数，`GET /api/v1/openapi.json` 返回按当前权限过滤的 OpenAPI 3.1 定义。
+MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `tools/list` 或 `tools/call`。
+每次请求都需带令牌。命令行从相同目录获取命令。下表路径省略 `/api/v1`。
+
+| HTTP | MCP | 命令行示例 |
+| --- | --- | --- |
+| GET /context | telegram_context | `tgpanel context` |
+| GET /accounts | telegram_accounts | `tgpanel accounts --json` |
+| GET /accounts/{account} | telegram_me | `tgpanel me --account 128` |
+| GET /accounts/{account}/chats | telegram_chats | `tgpanel chats -u --account 128` |
+| GET /accounts/{account}/chats/{chat}/messages | telegram_history | `tgpanel hist @demo_user 10 --account 128` |
+| POST /accounts/{account}/messages | telegram_send | `tgpanel send @demo_user 你好 --account 128` |
+| POST /accounts/{account}/channels | telegram_new_channel | `tgpanel new-channel 周报 --account 128 --at 2030-01-01T09:00:00+08:00` |
+| POST /accounts/{account}/groups | telegram_new_group | `tgpanel new-group 讨论组 --account 128` |
+| GET /accounts/{account}/channels | telegram_channels | `tgpanel channels --account 128 --role creator` |
+| GET /accounts/{account}/groups | telegram_groups | `tgpanel groups --account 128` |
+| POST /channels/{channel}/messages | telegram_channel_post | `tgpanel channel-post --account 128 --channel 35 --text 今日更新` |
+| POST /groups/{group}/messages | telegram_group_send | `tgpanel group-send --account 128 --group 36 --text 大家好` |
+| GET /tasks | telegram_tasks | `tgpanel tasks --json` |
+| GET /tasks/{task_id} | telegram_task_status | `tgpanel task-status 42` |
+| POST /tasks/{task_id}/pause | telegram_task_pause | `tgpanel task-pause 42` |
+| POST /tasks/{task_id}/resume | telegram_task_resume | `tgpanel task-resume 42` |
+| POST /tasks/{task_id}/cancel | telegram_task_cancel | `tgpanel task-cancel 42` |
+
+`account` 填面板账号的整数 `id`。`display_number` 是可复用的显示编号。`chat` 填明确的个人用户名或当前账号已有私聊会话的用户 ID 字符串。
+会话列表支持 `query`、`unread_only` 和 `limit`，历史消息支持 `limit`，范围均为 1 至 100。
+私聊文本长度为 1 至 4096 个字符，可传正整数 `reply_to` 回复指定消息。历史中的媒体以类型表示。
+
+### 账号和资源管理
+
+`GET /accounts` 支持 `page`、`page_size`（默认 50，最多 200）、`category_id`、`search` 和 `only_waste`。
+按账号选择目标后，可用 `GET /accounts/{account}/channels` 或 `GET /accounts/{account}/groups` 获取资源的面板 `id`。
+两种列表均支持 `search`、分页和 `role`（`all`、`creator`、`admin`、`member`）。
+
+| 用途 | 路径和参数 |
+| --- | --- |
+| 分类和分组 | GET `/account-categories`、`/channel-groups`、`/group-categories`，按授权账号过滤 |
+| 状态与同步 | POST `/accounts/{account}/refresh-status` 或 `/accounts/{account}/sync` |
+| 加群或订阅频道 | POST `/accounts/{account}/join`，`target` 填用户名或 t.me 邀请链接。加入成功后可调用同步接口更新面板列表 |
+| 账号资料 | POST `/accounts/{account}/profile`，指定 `nickname`、`username` 或 `bio` |
+| 账号本地属性 | 在 `/accounts/{account}` 后追加 `/active`、`/category` 或 `/remark`，分别 POST `is_active`、`category_id` 或 `remark` |
+| 频道和群组 | GET `/channels/{channel}` 或 `/groups/{group}`，POST 到同一路径，至少提供 `title`、`about`、`is_public` 之一。仅当 `is_public=true` 时必须同时传 `username` |
+| 读取或设置管理员 | 在频道或群组详情路径后追加 `/admins`，GET 查询，POST 设置 |
+| 其他管理动作 | 在详情路径后追加 `/export-link`、`/kick`、`/leave` 或 `/disband` 后 POST，依次导出邀请链接、移除成员、退出或解散 |
+
+查询管理员和对频道或群组执行写操作时，须同时指定执行账号 `account`。该账号需要具备相应角色，解散仅限创建者。
+修改资料时仅向 Telegram 提交指定的字段。例如只传 `about` 时只修改简介。多字段按标题、简介、公开状态依次生效，
+中途失败时先核对已应用的字段。设为私密请传 `is_public=false` 并省略 `username`。
+
+设置管理员时传目标 `username`。频道默认权限为 127，目标为 Bot 时默认 95，超级群默认 121。超级群禁止频道发帖和编辑权限位 2、4，
+权限位 1024 仅适用于启用话题的超级群。普通群请省略 `rights` 和 `admin_title`，踢出成员时只支持 `permanent_ban=false`。
+授权后返回的 `rights` 和 `admin_title` 取自 Telegram 回读结果。普通群或无法核实权限时两个字段均为 `null`。
+
+频道发帖和群组发消息分别需要 `channels:post` 和 `groups:send`。登录时长不足时，部分敏感操作会返回
+`account_risk_confirm_required`。核对后，可对支持 `confirm_risk` 的操作使用新请求编号和 `confirm_risk=true` 提交。
+
+### 统计和系统级权限
+
+`GET /dashboard` 汇总授权账号的状态和资源数量。以下系统级权限在令牌创建时单独勾选，适用于整个面板。
+
+- `GET /bots` 查看机器人，POST `/bots/{id}/active` 和 `/bots/{id}/profile` 管理启停、名称和用户名。
+- `GET /proxies`、`/proxies/{id}`、`/proxy-categories` 和 `/device-profiles` 提供代理和设备画像信息。列表按 `usage=all|used|unused` 筛选，`used` 与 `is_in_use` 都指全局启用或有授权账号绑定。账号计数仅覆盖授权账号。
+- `GET /dictionaries`、`/dictionaries/{id}` 查看字典及内容。POST `/dictionaries/text` 创建或完整替换文本字典，`values` 每行一项。POST `/dictionaries/{id}/enabled`、`/reset-queue` 和 `/delete` 对应启停、重置队列和删除，后两者同样使用字典 ID 前缀。删除需单独授权。
+- `GET /settings` 查看设置摘要，`GET /modules` 查看模块声明的能力。
+
+账号会话、登录验证码、机器人令牌和代理密码由面板保管。已安装模块提供的自定义接口仍使用模块声明的调用方式。
+
+### 写入、重试和任务查询
+
+GET 的非路径参数放在查询字符串。POST 使用 JSON 请求体，路径参数仅出现在路径中。
+MCP 在 `arguments` 中一并传入路径参数与正文参数。每个写操作必填 `request_id`，使用 1 至 128 个英文字母、数字或 `_.:-`。
+CLI 会自动生成 UUID，也可以用 `--request-id` 指定。示例中的接收人、账号、时间和请求编号需按实际情况替换。
+
+```bash
+curl -sS "$TGPANEL_URL/api/v1/accounts" -H "Authorization: Bearer $TGPANEL_TOKEN"
+
+curl -sS "$TGPANEL_URL/api/v1/accounts/128/messages" \
+  -H "Authorization: Bearer $TGPANEL_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"chat":"@demo_user","text":"你好","request_id":"welcome-01"}'
+
+curl -sS "$TGPANEL_URL/api/v1/accounts/128/channels" \
+  -H "Authorization: Bearer $TGPANEL_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"每周动态","at":"2030-01-01T09:00:00+08:00","request_id":"weekly-01"}'
+```
+
+同一枚令牌可跨入口重试。例如在 MCP 中重试上面的发送请求，沿用原参数和请求编号。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "telegram_send",
+    "arguments": {"account": 128, "chat": "@demo_user", "text": "你好", "request_id": "welcome-01"}
+  }
+}
+```
+
+私信成功返回 `message_id`。创建单个私密频道或群组返回 HTTP 202 和字符串 `task_id`。
+`at` 是带时区的未来时间，省略时立即入队，执行时间取决于任务轮询和并发额度。可选 `about` 设置简介。
+创建需要面板批量任务执行器开启，账号有效、可参与操作且通过登录时长检查。
+按 ID 查询到 `status=succeeded` 且带 `channel_id` 或 `group_id` 即为成功。等待中的任务可暂停或取消，暂停后可恢复。
+`channel_id` 和 `group_id` 是面板资源 ID，可直接用于上述详情、发帖和管理路径。`telegram_id` 是 Telegram 侧的标识。
+任务列表默认返回最近 20 条，可传 `limit` 和 `before_id` 翻页。每枚令牌只能查询或操作自己创建的任务。
+
+返回 400 时检查参数和时区，401 检查令牌，403 核对账号范围和操作权限，404 检查资源归属。
+面板会核对每个授权账号的 Telegram 用户 ID。检测到账号缺失、身份变更或旧令牌没有身份记录时，整枚令牌失效并取消其待执行任务。
+遇到 409 查看 `error`。`request_id_conflict` 表示编号对应的参数有变化，`outcome_unknown` 表示仍在执行或上次中断，请先核对结果。
+编号和结果保留至少 7 天，期间相同请求会返回原结果。网络中断后用原编号和参数重试，避免重复发送。MCP 工具失败时 `isError=true`。
+已记录的业务错误也会复用原结果。修改参数或确认风控提示后，用新编号提交新请求。
+
+回滚前先在任务中心核对执行中任务并撤销令牌，保留数据目录再切回旧版前后端。旧版无法执行 `open_api_create` 类型的任务。
+已发送消息和已建资源会保留在 Telegram。
+
 ## SPA 页面和资源（v1.31.88 起）
 
 部署必须同时包含 SPA 入口和对应资源。匿名及首次改密会话均可读取已有

@@ -14,7 +14,8 @@ public sealed class RetiredKickModuleTests
         Assert.False(catalog.TryGetManifest("builtin.kick-api", out _));
         var tasks = Assert.IsType<TaskCatalogModule>(Assert.Single(catalog.CreateModules()));
         var definitions = tasks.GetTasks(new("1.31.77", Path.GetTempPath())).ToArray();
-        Assert.Equal(10, definitions.Length);
+        Assert.Equal(11, definitions.Length);
+        Assert.Contains(definitions, t => t.TaskType == BatchTaskTypes.OpenApiCreate);
         Assert.Contains(definitions, t => t.TaskType == BatchTaskTypes.ChannelInviteUsers);
         Assert.Contains(definitions, t => t.TaskType == BatchTaskTypes.AutoChangeLoginEmail);
         Assert.Equal("builtin.tasks", tasks.Manifest.Id);

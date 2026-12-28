@@ -515,17 +515,29 @@ public class ChannelService : IChannelService
 
     public async Task<bool> SetAdminAsync(int accountId, long channelId, string username, Interfaces.AdminRights rights, string title = "Admin")
     {
+        await SetAdminCoreAsync(accountId, channelId, username, rights, title, strict: false);
+        return true;
+    }
+
+    public Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long channelId, string username, Interfaces.AdminRights? rights, string? title)
+        => SetAdminCoreAsync(accountId, channelId, username, rights, title ?? "Admin", strict: true);
+
+    private async Task<AdminGrant> SetAdminCoreAsync(int accountId, long channelId, string username, Interfaces.AdminRights? rights, string title, bool strict)
+    {
         var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         var resolved = await client.Contacts_ResolveUsername(username);
 
-        var requestedRights = SanitizeRequestedAdminRights(channel, resolved.User, rights);
+        var desired = rights ?? Interfaces.AdminRights.BasicAdmin;
+        var requestedRights = SanitizeRequestedAdminRights(channel, resolved.User, desired);
+        if (requestedRights != desired && (requestedRights == Interfaces.AdminRights.None || (strict && rights.HasValue)))
+            throw new UnsupportedChatOptionException("频道或目标用户不支持指定权限，请调整 rights");
         var effectiveRights = requestedRights;
-        if (requestedRights != rights)
+        if (requestedRights != desired)
         {
             _logger.LogInformation(
                 "Admin rights sanitized for channel {ChannelId} target @{Username}: requested={Requested} sanitized={Sanitized}",
-                channelId, username, rights, requestedRights);
+                channelId, username, desired, requestedRights);
         }
 
         async Task PromoteAsync(Interfaces.AdminRights toGrant)
@@ -541,7 +553,7 @@ public class ChannelService : IChannelService
                 var meId = client.User?.id ?? 0;
                 if (meId <= 0)
                     return null;
-                return await TryGetGrantedAdminRightsAsync(client, channel, meId);
+                return (await ReadAdminGrantAsync(client, channel, meId)).Rights;
             }
             catch
             {
@@ -566,7 +578,7 @@ public class ChannelService : IChannelService
                 effectiveRights = toGrant;
                 return true;
             }
-            catch (RpcException ex) when (ex.Message.Contains("RIGHT_FORBIDDEN", StringComparison.OrdinalIgnoreCase))
+            catch (RpcException ex) when (!strict && ex.Message.Contains("RIGHT_FORBIDDEN", StringComparison.OrdinalIgnoreCase))
             {
                 // 如果执行账号能“提升管理员”，但不能授予某些权限（比如 add_admins/anonymous/manage_topics），则交集降级后重试一次
                 var executorRights = await TryGetExecutorAdminRightsAsync();
@@ -595,7 +607,7 @@ public class ChannelService : IChannelService
             }
             catch (RpcException ex) when (IsAdminsLimitError(ex.Message))
             {
-                var granted = await TryGetGrantedAdminRightsAsync(client, channel, resolved.User.id);
+                var granted = (await ReadAdminGrantAsync(client, channel, resolved.User.id)).Rights;
                 if (!granted.HasValue)
                     throw;
 
@@ -663,33 +675,30 @@ public class ChannelService : IChannelService
                 $"RIGHT_FORBIDDEN：执行账号无权设置管理员，或请求授予的权限超出可授予范围。{executorHint}", ex);
         }
 
-        // 权限校验：Telegram 可能会静默“削减”你请求的权限（典型：执行账号本身没有 add_admins/promote 权限）
-        try
+        var grant = await VerifyAdminAsync(client, channel, resolved.User.id, _logger);
+        if (!strict && grant.Rights is { } granted)
         {
-            var granted = await TryGetGrantedAdminRightsAsync(client, channel, resolved.User.id);
-            if (granted.HasValue)
-            {
-                var missing = effectiveRights & ~granted.Value;
-                if (missing != Interfaces.AdminRights.None)
-                {
-                    throw new InvalidOperationException(
-                        $"已设置管理员，但部分权限未生效：{FormatAdminRights(missing)}。" +
-                        "请确认：执行账号是该频道创建者，或执行账号在频道内拥有足够的授权权限。");
-                }
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // 不阻塞主流程：有些频道无法拉取管理员列表（例如权限不足/风控），只记 debug 方便排查
-            _logger.LogDebug(ex, "Verify admin rights failed for channel {ChannelId}", channelId);
+            var missing = effectiveRights & ~granted;
+            if (missing != Interfaces.AdminRights.None)
+                throw new InvalidOperationException($"已设置管理员，但部分权限未生效：{FormatAdminRights(missing)}。请确认执行账号的授权权限。");
         }
 
         _logger.LogInformation("Set @{Username} as admin in channel {ChannelId}", username, channelId);
-        return true;
+        return grant;
+    }
+
+    internal static async Task<AdminGrant> VerifyAdminAsync(Client client, Channel channel, long userId, ILogger logger)
+    {
+        try
+        {
+            return await ReadAdminGrantAsync(client, channel, userId);
+        }
+        catch (Exception ex)
+        {
+            // 授权已提交。回读失败时保留未知状态，不能把申请值当作实授值。
+            logger.LogDebug(ex, "无法核实频道或群组 {ChannelId} 的管理员权限", channel.id);
+            return new(null, null);
+        }
     }
 
     private static Interfaces.AdminRights SanitizeRequestedAdminRights(Channel channel, User targetUser, Interfaces.AdminRights rights)
@@ -697,14 +706,11 @@ public class ChannelService : IChannelService
         var sanitized = rights;
 
         // 频道（broadcast）不支持“管理话题”；仅 forum 超级群才有话题
-        var isMegagroup = TryGetBoolMember(channel, "megagroup");
-        var isForum = TryGetBoolMember(channel, "forum");
-        if (!isMegagroup || !isForum)
+        if (!channel.flags.HasFlag(Channel.Flags.megagroup) || !channel.flags.HasFlag(Channel.Flags.forum))
             sanitized &= ~Interfaces.AdminRights.ManageTopics;
 
         // Bot 在频道内的可授予权限有额外限制（例如 invite_users 常见会被拒绝）
-        var isBot = TryGetBoolMember(targetUser, "bot");
-        if (isBot)
+        if (targetUser.IsBot)
         {
             sanitized &= ~Interfaces.AdminRights.InviteUsers;
             sanitized &= ~Interfaces.AdminRights.Anonymous;
@@ -712,27 +718,6 @@ public class ChannelService : IChannelService
         }
 
         return sanitized;
-    }
-
-    private static bool TryGetBoolMember(object obj, string memberName)
-    {
-        try
-        {
-            var t = obj.GetType();
-            var prop = t.GetProperty(memberName);
-            if (prop != null && prop.PropertyType == typeof(bool))
-                return (bool)(prop.GetValue(obj) ?? false);
-
-            var field = t.GetField(memberName);
-            if (field != null && field.FieldType == typeof(bool))
-                return (bool)(field.GetValue(obj) ?? false);
-        }
-        catch
-        {
-            // ignore
-        }
-
-        return false;
     }
 
     public async Task<List<SetAdminResult>> BatchSetAdminsAsync(int accountId, long channelId, List<AdminRequest> requests)
@@ -890,16 +875,19 @@ public class ChannelService : IChannelService
             .ToList();
     }
 
-    public async Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string title, string? about)
+    public async Task<bool> UpdateChannelInfoAsync(int accountId, long channelId, string? title, string? about)
     {
         var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
-        title = (title ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(title))
-            throw new ArgumentException("频道标题不能为空", nameof(title));
+        if (title != null)
+        {
+            title = title.Trim();
+            if (title.Length == 0)
+                throw new ArgumentException("频道标题不能为空", nameof(title));
 
-        if (!string.Equals(channel.title, title, StringComparison.Ordinal))
-            await ApplyChannelChangeAsync(() => client.Channels_EditTitle(channel, title));
+            if (!string.Equals(channel.title, title, StringComparison.Ordinal))
+                await ApplyChannelChangeAsync(() => client.Channels_EditTitle(channel, title));
+        }
 
         // null 表示保留原简介，空字符串表示用户主动清空。
         if (about != null)
@@ -1335,7 +1323,7 @@ public class ChannelService : IChannelService
         };
     }
 
-    private static ChatAdminRights ConvertAdminRights(Interfaces.AdminRights rights)
+    internal static ChatAdminRights ConvertAdminRights(Interfaces.AdminRights rights)
     {
         // 注意：不要默认带上 unknown/other flag。某些情况下会导致服务端“净化/削减”你请求的权限。
         ChatAdminRights.Flags flags = 0;
@@ -1397,7 +1385,7 @@ public class ChannelService : IChannelService
         return r;
     }
 
-    private async Task<Interfaces.AdminRights?> TryGetGrantedAdminRightsAsync(Client client, Channel channel, long userId)
+    private static async Task<AdminGrant> ReadAdminGrantAsync(Client client, Channel channel, long userId)
     {
         // 取管理员列表（通常很小）。若频道管理员非常多，仍可能只返回一部分；这种场景下校验只作为“尽力而为”。
         var participants = await client.Channels_GetParticipants(channel, new ChannelParticipantsAdmins());
@@ -1406,18 +1394,16 @@ public class ChannelService : IChannelService
             if (p is ChannelParticipantCreator creator && creator.user_id == userId)
             {
                 // 创建者权限视为 FullAdmin（至少包含本系统可表达的权限）
-                return Interfaces.AdminRights.FullAdmin | Interfaces.AdminRights.Anonymous | Interfaces.AdminRights.ManageTopics;
+                return new(Interfaces.AdminRights.FullAdmin | Interfaces.AdminRights.Anonymous | Interfaces.AdminRights.ManageTopics, creator.rank);
             }
 
             if (p is ChannelParticipantAdmin admin && admin.user_id == userId)
             {
-                if (admin.admin_rights == null)
-                    return Interfaces.AdminRights.None;
-                return ConvertAdminRights(admin.admin_rights);
+                return new(admin.admin_rights == null ? Interfaces.AdminRights.None : ConvertAdminRights(admin.admin_rights), admin.rank);
             }
         }
 
-        return null;
+        return new(null, null);
     }
 
     private static string FormatAdminRights(Interfaces.AdminRights rights)

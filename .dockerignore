@@ -12,6 +12,7 @@
 artifacts
 frontend/node_modules
 src/TelegramPanel.Web/wwwroot/panel-spa
+src/TelegramPanel.Web/open-api
 tests/**
 
 # Docker runtime data
