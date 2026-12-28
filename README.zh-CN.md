@@ -27,6 +27,8 @@
 
 Telegram Panel 用于在单个 Web 面板中统一管理和运营多个 Telegram 账号，重点覆盖账号生命周期管理、批量运营、频道/群组管理、自动化任务以及模块扩展能力。
 
+> **想在终端里用 Telegram？** 推荐独立命令行工具 [telegram-agentcli](https://github.com/moeacgx/telegram-agentcli/)。登录后运行 `tg chats -u` 即可列出未读会话。你也可以通过 MCP 或 Skill 让 AI 助手管理多个账号。
+
 ## ✨ 当前功能
 
 - 📥 **账号接入**：支持 Telethon / TData / StringSession 导入，Telethon / TData 导出，手机号验证码、二维码和 2FA 登录；导出独立 Session 会沿用当前 Telegram 授权的设备指纹。
