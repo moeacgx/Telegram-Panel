@@ -63,6 +63,7 @@ internal sealed class OpenTokenStore
                 }).ToArray(),
                 accounts,
                 scopes = OpenCatalog.Scopes.Select(item => new { key = item.Key, label = item.Value }),
+                operations = OpenCatalog.All.Select(op => op.Describe()),
                 logs = _logs.Reverse().ToArray()
             };
         }

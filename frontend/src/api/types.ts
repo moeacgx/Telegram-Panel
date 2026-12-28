@@ -937,11 +937,24 @@ export interface AccessTokenLogEntry {
   status: number
 }
 
+export interface OpenApiOperation {
+  name: string
+  method: 'GET' | 'POST'
+  path: string
+  scope: string
+  description: string
+  inputSchema: {
+    properties: Record<string, { type: string; description: string }>
+    required: string[]
+  }
+}
+
 export interface AccessTokenOverview {
   tokens: AccessTokenItem[]
   scopes: AccessTokenScopeOption[]
   accounts: AccessTokenAccountOption[]
   logs: AccessTokenLogEntry[]
+  operations: OpenApiOperation[]
 }
 
 export interface CreateAccessTokenRequest {

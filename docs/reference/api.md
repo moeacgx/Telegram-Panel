@@ -8,6 +8,12 @@
 
 ### 查询可用操作
 
+包含接入页改版的开发版（基于 v1.31.91）在管理员接口 `GET /api/panel/access-tokens` 的响应中增加
+`operations` 数组，供 **API 管理 → 工具目录** 使用。此接口要求后台登录，响应使用 `Cache-Control: no-store`。
+每项包含 `name`、`method`、`path`、`scope`、`description` 和 `inputSchema`。参数类型及说明来自
+`inputSchema.properties`，必填字段见 `inputSchema.required`。路径相对 `/api/v1`，空权限名表示持有有效令牌即可调用。
+若返回 403，检查后台认证和登录状态。前后端需配套升级或回滚。
+
 `GET /api/v1/context` 返回 `account_ids`、`scopes`、`tools` 和 `operations`。
 操作目录列出方法、相对路径、所需权限与输入参数，`GET /api/v1/openapi.json` 返回按当前权限过滤的 OpenAPI 3.1 定义。
 MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `tools/list` 或 `tools/call`。

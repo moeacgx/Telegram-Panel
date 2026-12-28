@@ -19,8 +19,16 @@ tgpanel me --account 128 --json
 tgpanel chats --account 128 -u --json
 ```
 
-AI 客户端选择远程 MCP 的 Streamable HTTP，地址填 `https://panel.example/mcp`，添加请求头
-`Authorization: Bearer <访问令牌>`。调用 `telegram_context` 即可查看授权范围。
+包含接入页改版的开发版（基于 v1.31.91）默认打开 **API 管理 → MCP 接入**。选择 Cursor 或 Codex，
+把令牌保存到客户端能读取的环境变量 `TGPANEL_TOKEN`，再复制配置并重新加载客户端。
+其他客户端可使用 Streamable HTTP，地址填 `https://panel.example/mcp`，添加请求头
+`Authorization: Bearer <访问令牌>`。调用 `telegram_context` 应能看到授权账号和工具。
+
+**HTTP API** 提供 cURL 和 Python 示例，**命令行** 提供 Bash 和 PowerShell 命令。
+**复制接入说明** 会带上当前站点地址、所选客户端配置和操作步骤，令牌位置使用环境变量。
+在 **工具目录** 搜索“定时创建频道”，点 **查看示例** 可切换三种写法。
+示例中的账号、接收人、时间和请求编号要换成实际值。调用记录中的工具名可直接打开参数说明。
+如果目录加载失败，检查面板登录状态及前后端版本，再点 **重新加载**。
 
 如遇 401，请检查令牌和反向代理是否转发 Authorization。403 时核对操作权限与账号 ID。
 如果账号没有出现在可选列表中，先登录并同步该账号的 Telegram 用户 ID。
