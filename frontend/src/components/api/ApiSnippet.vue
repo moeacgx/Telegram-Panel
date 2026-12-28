@@ -22,7 +22,7 @@ const emit = defineEmits<{ copy: [code: string, label: string] }>()
 
 // 仅标记示例中的键名、字符串和命令，所有内容都通过 Vue 文本插值渲染。
 const lines = computed(() => props.code.split('\n').map(line => {
-  const tokens = /("(?:[^"\\]|\\.)*"|\[mcp_servers\.\w+\]|\b(?:url|bearer_token_env_var)(?=\s*=)|\b(?:tgpanel|pip|curl|export|from|import|print|with|as)\b|\$[A-Za-z_:]+|\b\d+\b)/g
+  const tokens = /("(?:[^"\\]|\\.)*"|\[mcp_servers\.\w+\]|\b(?:url|bearer_token_env_var)(?=\s*=)|\b(?:telegrampanel|git|cd|python3?|pip|curl|export|from|import|print|with|as)\b|\$[A-Za-z_:]+|\b\d+\b)/g
   const parts = line.split(tokens)
   return parts.map((text, index) => {
     if (index % 2 === 0) return { text, kind: '' }

@@ -68,7 +68,7 @@ const emit = defineEmits<{
 const options = computed(() => props.guide.clients.map(({ label }, value) => ({ label, value })))
 const client = computed(() => props.guide.clients[clientIndex.value])
 const steps = computed(() => guideSteps(props.guide, client.value).map(step =>
-  step.split(/(TGPANEL_TOKEN|telegram_context|account_ids|operations|Authorization|tgpanel accounts --json|~\/\.[\w./]+)/),
+  step.split(/(TGPANEL_TOKEN|TGPANEL_URL|telegram_context|account_ids|operations|Authorization|tools\/telegrampanel|telegrampanel accounts --json|~\/\.[\w./]+)/),
 ))
 
 function selectAddress(event: FocusEvent) {

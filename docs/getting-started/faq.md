@@ -4,19 +4,30 @@
 
 适用于包含开放接口 v1 的开发版。先开启后台认证，以管理员身份完成初始改密，导入账号并检查登录状态。
 
-1. 到 **API 管理 → 访问令牌 → 创建令牌**，为调用程序命名，选择允许操作的账号。默认只授权查看账号。
-2. 按需勾选私聊或频道权限。要在外部查询和取消定时任务，再选择查看任务和取消任务。系统级权限覆盖整个面板。
+1. 到 **API 管理 → 访问令牌 → 创建令牌**，为调用程序命名。账号下拉框顶部的 **全部账号** 会选中当前所有可授权账号，包括搜索时隐藏的账号。可以再逐个取消，或再次点击清空。以后导入的账号需要另行授权。
+2. 默认只授权查看账号。按需勾选私聊、频道或任务权限，或点击 **操作权限** 旁的 **全选**，一次勾选所有权限，包括适用于整个面板的系统级权限。取消全选后只保留必选的查看账号权限。
 3. 保存仅显示一次的令牌。对外程序使用面板根地址和令牌，Telegram 登录由面板负责。
 4. 通过 `GET /api/v1/accounts` 检查返回的账号范围。后续命令中的 `128` 要换成真实返回的 `id`。
 
-命令行需要 Python 3.8 或更高版本。在源码根目录用 `python -m pip install ./tools/tgpanel` 安装，或用
-`python tools/tgpanel/tgpanel.py` 代替下例的 `tgpanel`。先通过调用程序的环境配置提供
-`TGPANEL_URL`（例如 `https://panel.example`）与 `TGPANEL_TOKEN`。
+在 **API 管理 → 命令行** 选择 Bash 或 PowerShell，复制安装和调用命令。
+先准备 Git、Python 3.8 或更高版本和 pip。首次安装在终端中依次克隆仓库、进入命令行工具目录并安装。
+以下为 Bash 示例，PowerShell 中将 `python3` 换成 `python`。
 
 ```bash
-tgpanel accounts --json
-tgpanel me --account 128 --json
-tgpanel chats --account 128 -u --json
+git clone --branch dev --depth 1 https://github.com/moeacgx/Telegram-Panel.git
+cd Telegram-Panel/tools/telegrampanel
+python3 -m pip install .
+telegrampanel --help
+```
+
+在当前终端设置 `TGPANEL_URL`（面板根地址，例如 `https://panel.example`）和 `TGPANEL_TOKEN`（访问令牌）。
+运行以下命令，检查返回的账号是否与令牌授权范围一致。
+
+```bash
+telegrampanel context --json
+telegrampanel accounts --json
+telegrampanel me --account 128 --json
+telegrampanel chats --account 128 -u --json
 ```
 
 包含接入页改版的开发版（基于 v1.31.91）默认打开 **API 管理 → MCP 接入**。选择 Cursor 或 Codex，
@@ -33,7 +44,7 @@ tgpanel chats --account 128 -u --json
 如遇 401，请检查令牌和反向代理是否转发 Authorization。403 时核对操作权限与账号 ID。
 如果账号没有出现在可选列表中，先登录并同步该账号的 Telegram 用户 ID。
 同一手机号重新注册后，面板检测到 Telegram 用户 ID 变化会撤销关联的整枚令牌，取消该令牌的待执行任务。
-旧开发版令牌缺少账号身份记录时也需要重新创建。更新外部程序的令牌后，再用 `tgpanel accounts --json` 核对范围。
+旧开发版令牌缺少账号身份记录时也需要重新创建。更新外部程序的令牌后，再用 `telegrampanel accounts --json` 核对范围。
 要停用某个程序，在访问令牌列表撤销对应令牌，待执行任务会随之取消。已完成的 Telegram 操作需要单独处理。
 更多示例和回滚步骤见[开放接口说明](../reference/api.md#open-api-v1)。
 

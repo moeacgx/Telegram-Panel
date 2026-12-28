@@ -14,30 +14,35 @@
 `inputSchema.properties`，必填字段见 `inputSchema.required`。路径相对 `/api/v1`，空权限名表示持有有效令牌即可调用。
 若返回 403，检查后台认证和登录状态。前后端需配套升级或回滚。
 
+管理员通过 `POST /api/panel/access-tokens` 创建令牌，提交 `name`、`accountIds` 和 `scopes`。
+选择 **全部账号** 时提交概览中所有可选账号的 ID，**全选** 权限时提交当前全部权限键。
+至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
+
 `GET /api/v1/context` 返回 `account_ids`、`scopes`、`tools` 和 `operations`。
 操作目录列出方法、相对路径、所需权限与输入参数，`GET /api/v1/openapi.json` 返回按当前权限过滤的 OpenAPI 3.1 定义。
 MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `tools/list` 或 `tools/call`。
-每次请求都需带令牌。命令行从相同目录获取命令。下表路径省略 `/api/v1`。
+每次请求都需带令牌。[安装命令行工具](../getting-started/faq.md) 后，`telegrampanel` 从相同目录获取命令。
+使用 `TGPANEL_URL` 指定面板根地址，`TGPANEL_TOKEN` 指定访问令牌。下表路径省略 `/api/v1`。
 
 | HTTP | MCP | 命令行示例 |
 | --- | --- | --- |
-| GET /context | telegram_context | `tgpanel context` |
-| GET /accounts | telegram_accounts | `tgpanel accounts --json` |
-| GET /accounts/{account} | telegram_me | `tgpanel me --account 128` |
-| GET /accounts/{account}/chats | telegram_chats | `tgpanel chats -u --account 128` |
-| GET /accounts/{account}/chats/{chat}/messages | telegram_history | `tgpanel hist @demo_user 10 --account 128` |
-| POST /accounts/{account}/messages | telegram_send | `tgpanel send @demo_user 你好 --account 128` |
-| POST /accounts/{account}/channels | telegram_new_channel | `tgpanel new-channel 周报 --account 128 --at 2030-01-01T09:00:00+08:00` |
-| POST /accounts/{account}/groups | telegram_new_group | `tgpanel new-group 讨论组 --account 128` |
-| GET /accounts/{account}/channels | telegram_channels | `tgpanel channels --account 128 --role creator` |
-| GET /accounts/{account}/groups | telegram_groups | `tgpanel groups --account 128` |
-| POST /channels/{channel}/messages | telegram_channel_post | `tgpanel channel-post --account 128 --channel 35 --text 今日更新` |
-| POST /groups/{group}/messages | telegram_group_send | `tgpanel group-send --account 128 --group 36 --text 大家好` |
-| GET /tasks | telegram_tasks | `tgpanel tasks --json` |
-| GET /tasks/{task_id} | telegram_task_status | `tgpanel task-status 42` |
-| POST /tasks/{task_id}/pause | telegram_task_pause | `tgpanel task-pause 42` |
-| POST /tasks/{task_id}/resume | telegram_task_resume | `tgpanel task-resume 42` |
-| POST /tasks/{task_id}/cancel | telegram_task_cancel | `tgpanel task-cancel 42` |
+| GET /context | telegram_context | `telegrampanel context` |
+| GET /accounts | telegram_accounts | `telegrampanel accounts --json` |
+| GET /accounts/{account} | telegram_me | `telegrampanel me --account 128` |
+| GET /accounts/{account}/chats | telegram_chats | `telegrampanel chats -u --account 128` |
+| GET /accounts/{account}/chats/{chat}/messages | telegram_history | `telegrampanel hist @demo_user 10 --account 128` |
+| POST /accounts/{account}/messages | telegram_send | `telegrampanel send @demo_user 你好 --account 128` |
+| POST /accounts/{account}/channels | telegram_new_channel | `telegrampanel new-channel 周报 --account 128 --at 2030-01-01T09:00:00+08:00` |
+| POST /accounts/{account}/groups | telegram_new_group | `telegrampanel new-group 讨论组 --account 128` |
+| GET /accounts/{account}/channels | telegram_channels | `telegrampanel channels --account 128 --role creator` |
+| GET /accounts/{account}/groups | telegram_groups | `telegrampanel groups --account 128` |
+| POST /channels/{channel}/messages | telegram_channel_post | `telegrampanel channel-post --account 128 --channel 35 --text 今日更新` |
+| POST /groups/{group}/messages | telegram_group_send | `telegrampanel group-send --account 128 --group 36 --text 大家好` |
+| GET /tasks | telegram_tasks | `telegrampanel tasks --json` |
+| GET /tasks/{task_id} | telegram_task_status | `telegrampanel task-status 42` |
+| POST /tasks/{task_id}/pause | telegram_task_pause | `telegrampanel task-pause 42` |
+| POST /tasks/{task_id}/resume | telegram_task_resume | `telegrampanel task-resume 42` |
+| POST /tasks/{task_id}/cancel | telegram_task_cancel | `telegrampanel task-cancel 42` |
 
 `account` 填面板账号的整数 `id`。`display_number` 是可复用的显示编号。`chat` 填明确的个人用户名或当前账号已有私聊会话的用户 ID 字符串。
 会话列表支持 `query`、`unread_only` 和 `limit`，历史消息支持 `limit`，范围均为 1 至 100。
@@ -73,7 +78,7 @@ MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `t
 
 ### 统计和系统级权限
 
-`GET /dashboard` 汇总授权账号的状态和资源数量。以下系统级权限在令牌创建时单独勾选，适用于整个面板。
+`GET /dashboard` 汇总授权账号的状态和资源数量。以下系统级权限适用于整个面板，可逐项勾选，也包含在权限全选范围内。
 
 - `GET /bots` 查看机器人，POST `/bots/{id}/active` 和 `/bots/{id}/profile` 管理启停、名称和用户名。
 - `GET /proxies`、`/proxies/{id}`、`/proxy-categories` 和 `/device-profiles` 提供代理和设备画像信息。列表按 `usage=all|used|unused` 筛选，`used` 与 `is_in_use` 都指全局启用或有授权账号绑定。账号计数仅覆盖授权账号。
