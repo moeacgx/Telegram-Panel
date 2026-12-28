@@ -43,6 +43,10 @@ public sealed class OpenApiTests
         var spec = await panel.Call("GET", "/api/v1/openapi.json", secret);
         var paths = spec.Body.GetProperty("paths");
         var context = await panel.Call("GET", "/api/v1/context", secret);
+        var overview = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
+        Assert.Equal(200, overview.Status);
+        Assert.Equal(context.Body.GetProperty("operations").ToString(), overview.Body.GetProperty("operations").ToString());
+        Assert.DoesNotContain(secret, overview.Body.ToString());
         var operations = context.Body.GetProperty("operations").EnumerateArray()
             .ToDictionary(op => op.GetProperty("name").GetString()!);
         var list = await panel.Call("POST", "/mcp", secret, new { jsonrpc = "2.0", id = 1, method = "tools/list" });

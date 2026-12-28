@@ -32,7 +32,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'dictionaries', redirect: '/data-dictionaries' },
       { path: 'data-dictionaries', component: () => import('@/views/DataDictionaries.vue'), meta: { title: '数据字典' } },
       { path: 'modules', component: () => import('@/views/Modules.vue'), meta: { title: '模块管理' } },
-      { path: 'apis', component: () => import('@/views/ApiCenter.vue'), meta: { title: 'API 管理' } },
+      { path: 'apis', component: () => import('@/views/ApiCenter.vue'), meta: { title: 'API 管理', customTitle: true } },
       { path: 'telegram-api', redirect: '/settings' },
       { path: 'device-profiles', component: () => import('@/views/TelegramDeviceProfiles.vue'), meta: { title: '设备指纹' } },
 

@@ -115,7 +115,7 @@
 
     <el-container>
       <el-main class="main">
-        <div v-if="!isEmbedMode" class="page-title">{{ pageTitle }}</div>
+        <div v-if="!isEmbedMode && !route.meta.customTitle" class="page-title">{{ pageTitle }}</div>
         <router-view />
       </el-main>
     </el-container>

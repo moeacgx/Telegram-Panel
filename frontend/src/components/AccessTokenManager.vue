@@ -1,24 +1,12 @@
 <template>
   <div>
-    <el-alert
-      title="同一枚令牌可用于 API、MCP 和 CLI。为每个外部程序单独授权，方便按需撤销。"
-      type="info"
-      :closable="false"
-      show-icon
-      class="mb-3"
-    />
-
     <el-card shadow="never" class="page-card">
-      <div class="toolbar">
-        <div class="toolbar-title">访问令牌 ({{ tokens.length }})</div>
-        <div class="toolbar-spacer" />
-        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">创建令牌</el-button>
+      <div class="api-row">
+        <h2>访问令牌</h2>
+        <el-button :icon="Refresh" :loading="loading" @click="emit('refresh')">刷新</el-button>
       </div>
-    </el-card>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <el-table v-loading="loading" :data="tokens" stripe empty-text="还没有访问令牌，点击“创建令牌”生成一枚。">
+      <p class="api-lead">为每个外部程序单独授权，方便按需撤销。当前有 {{ tokens.filter(token => !token.revokedAtUtc).length }} 枚有效令牌。</p>
+      <el-table class="mt-4" v-loading="loading" :data="tokens" stripe empty-text="还没有访问令牌，点击“创建令牌”生成一枚。">
         <el-table-column label="令牌" min-width="190">
           <template #default="{ row }">
             <div class="cell-main">{{ row.name }}</div>
@@ -68,70 +56,8 @@
       </el-table>
     </el-card>
 
-    <el-card shadow="never" class="page-card mt-4">
-      <template #header>最近调用记录（本次启动以来，最多 100 条）</template>
-      <el-table :data="logs" size="small" stripe max-height="360" empty-text="暂无调用记录">
-        <el-table-column label="时间" min-width="170">
-          <template #default="{ row }">{{ formatTime(row.timeUtc) }}</template>
-        </el-table-column>
-        <el-table-column label="令牌" min-width="180">
-          <template #default="{ row }">{{ logTokenLabel(row.tokenId) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" min-width="220" prop="operation" />
-        <el-table-column label="状态码" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.status >= 400 ? 'danger' : 'success'" size="small">{{ row.status }}</el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <template #header>接入说明</template>
-      <div class="guide-grid">
-        <section class="guide-block">
-          <h3>HTTP API</h3>
-          <p class="cell-sub">
-            根地址 <code>{{ apiBase }}</code>，每个请求携带请求头
-            <code>Authorization: Bearer &lt;访问令牌&gt;</code>。
-            可用 <code>GET /context</code> 查看授权目录，<code>GET /openapi.json</code> 获取接口定义。
-          </p>
-          <pre class="guide-code">{{ apiExample }}</pre>
-          <el-button link type="primary" :icon="CopyDocument" @click="copyText(apiExample, 'API 示例')">复制示例</el-button>
-        </section>
-
-        <section class="guide-block">
-          <h3>MCP</h3>
-          <p class="cell-sub">
-            Streamable HTTP 地址 <code>{{ mcpUrl }}</code>，请求头同样使用
-            <code>Authorization: Bearer &lt;访问令牌&gt;</code>。
-          </p>
-          <pre class="guide-code">{{ mcpExample }}</pre>
-          <el-button link type="primary" :icon="CopyDocument" @click="copyText(mcpExample, 'MCP 示例')">复制示例</el-button>
-        </section>
-
-        <section class="guide-block">
-          <h3>命令行 tgpanel</h3>
-          <p class="cell-sub">
-            CLI 从环境变量 <code>TGPANEL_URL</code> 和 <code>TGPANEL_TOKEN</code> 读取面板地址与访问令牌。
-          </p>
-          <pre class="guide-code">{{ cliExample }}</pre>
-          <el-button link type="primary" :icon="CopyDocument" @click="copyText(cliExample, 'CLI 示例')">复制示例</el-button>
-        </section>
-      </div>
-
-      <el-alert type="info" :closable="false" class="mt-4">
-        <template #title>权限说明</template>
-        <ul class="scope-guide">
-          <li><code>accounts:read</code>（必选）：列出令牌授权范围内的账号，调用时使用稳定的账号 ID。</li>
-          <li><code>channels:create</code>：为授权账号创建单个私密频道，立即执行或带 <code>at</code> 定时执行。</li>
-          <li><code>tasks:read</code>：查询本令牌提交的任务。</li>
-          <li><code>tasks:cancel</code>：取消本令牌尚未执行的任务。</li>
-        </ul>
-      </el-alert>
-    </el-card>
-
     <el-dialog
+      append-to-body
       v-model="createDialog.visible"
       title="创建访问令牌"
       width="min(820px, 94vw)"
@@ -201,6 +127,7 @@
     </el-dialog>
 
     <el-dialog
+      append-to-body
       v-model="createdDialog.visible"
       title="访问令牌已创建"
       width="min(620px, 94vw)"
@@ -233,27 +160,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Plus, Refresh } from '@element-plus/icons-vue'
+import { CopyDocument, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import { writeClipboardText } from '@/utils/clipboard'
 import { formatTime } from '@/utils/format'
 import type {
   AccessTokenAccountOption,
   AccessTokenItem,
-  AccessTokenLogEntry,
+  AccessTokenOverview,
   AccessTokenScopeOption,
 } from '@/api/types'
 
 const REQUIRED_SCOPE = 'accounts:read'
 
-const loading = ref(false)
+const props = defineProps<{ overview: AccessTokenOverview; loading: boolean }>()
+const emit = defineEmits<{ refresh: [] }>()
+const tokens = computed(() => props.overview.tokens)
+const scopes = computed(() => props.overview.scopes)
+const accounts = computed(() => props.overview.accounts)
 const revokingId = ref('')
-const tokens = ref<AccessTokenItem[]>([])
-const scopes = ref<AccessTokenScopeOption[]>([])
-const accounts = ref<AccessTokenAccountOption[]>([])
-const logs = ref<AccessTokenLogEntry[]>([])
 
 const scopeGroups = computed(() => {
   const sections: Record<string, string> = {
@@ -286,29 +213,6 @@ const createdDialog = reactive({
   token: '',
 })
 
-const origin = window.location.origin
-const apiBase = `${origin}/api/v1`
-const mcpUrl = `${origin}/mcp`
-
-const apiExample = [
-  `curl -s "${apiBase}/accounts" \\`,
-  '  -H "Authorization: Bearer <访问令牌>"',
-].join('\n')
-
-const mcpExample = [
-  `curl -s "${mcpUrl}" \\`,
-  '  -H "Authorization: Bearer <访问令牌>" \\',
-  '  -H "Content-Type: application/json" \\',
-  '  -H "Accept: application/json, text/event-stream" \\',
-  `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`,
-].join('\n')
-
-const cliExample = [
-  `export TGPANEL_URL="${origin}"`,
-  'export TGPANEL_TOKEN="<访问令牌>"',
-  'tgpanel accounts --json',
-].join('\n')
-
 function scopeLabel(key: string): string {
   return scopes.value.find((item) => item.key === key)?.label
     || key
@@ -321,26 +225,6 @@ function accountOptionLabel(account: AccessTokenAccountOption): string {
 function accountLabel(id: number): string {
   const account = accounts.value.find((item) => item.id === id)
   return account ? accountOptionLabel(account) : `ID ${id}`
-}
-
-function logTokenLabel(tokenId: string): string {
-  const token = tokens.value.find((item) => item.id === tokenId)
-  return token ? `${token.name}（${token.prefix}…）` : tokenId
-}
-
-async function load() {
-  loading.value = true
-  try {
-    const data = await panelApi.accessTokens()
-    tokens.value = data.tokens || []
-    scopes.value = data.scopes || []
-    accounts.value = data.accounts || []
-    logs.value = data.logs || []
-  } catch {
-    // 全局响应拦截器已显示服务端返回的 message。
-  } finally {
-    loading.value = false
-  }
 }
 
 function openCreate() {
@@ -377,7 +261,7 @@ async function submitCreate() {
     createdDialog.token = result.token
     createdDialog.visible = true
     ElMessage.success('访问令牌已创建')
-    await load()
+    emit('refresh')
   } catch {
     // 全局响应拦截器已显示服务端返回的 message，保留对话框以便修改后重试。
   } finally {
@@ -405,15 +289,6 @@ async function copyCreatedToken() {
   }
 }
 
-async function copyText(text: string, label: string) {
-  try {
-    await writeClipboardText(text)
-    ElMessage.success(`已复制${label}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '复制失败，请手动选择文本复制')
-  }
-}
-
 async function revoke(row: AccessTokenItem) {
   try {
     await ElMessageBox.confirm(
@@ -434,7 +309,7 @@ async function revoke(row: AccessTokenItem) {
   try {
     await panelApi.revokeAccessToken(row.id)
     ElMessage.success('令牌已撤销')
-    await load()
+    emit('refresh')
   } catch {
     // 全局响应拦截器已显示服务端返回的 message。
   } finally {
@@ -442,7 +317,7 @@ async function revoke(row: AccessTokenItem) {
   }
 }
 
-onMounted(load)
+defineExpose({ openCreate })
 </script>
 
 <style scoped>
@@ -454,64 +329,6 @@ onMounted(load)
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-
-.guide-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.guide-block {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.guide-block h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.guide-block p {
-  margin: 0;
-  line-height: 1.7;
-}
-
-.guide-code {
-  width: 100%;
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--tp-border);
-  border-radius: 4px;
-  background: var(--tp-code-bg);
-  color: var(--tp-text);
-  font-family: 'IBM Plex Mono', Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.guide-block code,
-.scope-guide code,
-.field-hint code {
-  font-family: 'IBM Plex Mono', Consolas, monospace;
-  background: var(--tp-info-bg);
-  color: var(--tp-accent);
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-size: 12px;
-  word-break: break-all;
-}
-
-.scope-guide {
-  margin: 6px 0 0;
-  padding-left: 18px;
-  line-height: 1.8;
 }
 
 .field-hint {
@@ -586,12 +403,6 @@ onMounted(load)
 
 .token-value :deep(.el-input__inner) {
   font-family: 'IBM Plex Mono', Consolas, monospace;
-}
-
-@media (max-width: 960px) {
-  .guide-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 640px) {

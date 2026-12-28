@@ -1,0 +1,141 @@
+<template>
+  <el-card shadow="never" class="page-card">
+    <div class="api-row">
+      <h2>工具目录</h2>
+      <span class="api-note">{{ filtered.length }} / {{ operations.length }} 个工具</span>
+    </div>
+    <p class="api-lead">展开查看 HTTP 路径、工具名和参数。调用 <code>telegram_context</code> 获取当前令牌的可用范围。</p>
+    <div class="filters">
+      <el-input v-model="query" :prefix-icon="Search" clearable placeholder="搜索工具、路径、权限或用途" aria-label="搜索工具" />
+      <el-select v-model="category" aria-label="按分类筛选" placeholder="全部分类" clearable>
+        <el-option v-for="item in categories" :key="item" :label="item" :value="item" />
+      </el-select>
+      <el-select v-model="method" aria-label="按方法筛选" placeholder="全部方法" clearable>
+        <el-option label="GET" value="GET" />
+        <el-option label="POST" value="POST" />
+      </el-select>
+    </div>
+    <el-collapse v-if="filtered.length" v-model="expanded">
+      <el-collapse-item v-for="op in filtered" :key="op.name" :name="op.name">
+        <template #title>
+          <span class="summary">
+            <span>{{ op.description }}<span class="tool-name">{{ op.name }}</span></span>
+            <span class="path"><b :class="op.method">{{ op.method }}</b> {{ op.path }}</span>
+          </span>
+        </template>
+        <div class="tool-actions">
+          <span>所需权限 <code>{{ op.scope || '有效令牌' }}</code></span>
+          <el-button link type="primary" @click="emit('copy', op.name, '工具名')">复制工具名</el-button>
+          <el-button link type="primary" @click="emit('copy', '/api/v1' + op.path, '接口路径')">复制接口路径</el-button>
+          <el-button v-if="exampleTitles.has(op.name)" link type="primary" @click="emit('example', op.name)">查看示例</el-button>
+        </div>
+        <div v-if="Object.keys(op.inputSchema.properties).length" class="params">
+          <table>
+            <thead><tr><th>参数</th><th>类型</th><th>要求</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr v-for="(field, name) in op.inputSchema.properties" :key="name">
+                <td><code>{{ name }}</code></td><td>{{ field.type }}</td>
+                <td>{{ op.inputSchema.required.includes(name) ? '必填' : '可选' }}</td>
+                <td>{{ field.description }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="api-note">无需参数</p>
+      </el-collapse-item>
+    </el-collapse>
+    <el-empty v-else description="没有匹配的工具" :image-size="76" />
+  </el-card>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Search } from '@element-plus/icons-vue'
+import type { OpenApiOperation } from '@/api/types'
+import { examples } from './guides'
+
+const props = defineProps<{ operations: OpenApiOperation[] }>()
+const emit = defineEmits<{ copy: [text: string, label: string]; example: [name: string] }>()
+const query = ref('')
+const category = ref('')
+const method = ref('')
+const expanded = ref<string[]>([])
+const exampleTitles = new Map(examples.map(item => [item.name, item.title]))
+const groups: Record<string, string> = {
+  accounts: '账号', channels: '频道', groups: '群组', tasks: '任务',
+  chats: '私聊', messages: '私聊', bots: '机器人', proxies: '代理', dictionaries: '字典',
+}
+
+function group(op: OpenApiOperation) {
+  if (!op.scope) return '接入'
+  return groups[op.scope.split(':')[0]] ?? '系统'
+}
+
+const categories = computed(() => [...new Set(props.operations.map(group))])
+const filtered = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  const exact = props.operations.find(op => op.name === keyword)
+  return props.operations.filter(op => {
+    if (category.value && category.value !== group(op)) return false
+    if (method.value && method.value !== op.method) return false
+    if (exact) return op === exact
+    return [op.name, op.scope, op.description, op.path, op.method, group(op), exampleTitles.get(op.name)]
+      .some(value => value?.toLowerCase().includes(keyword))
+  })
+})
+
+function showTool(name: string) {
+  category.value = ''
+  method.value = ''
+  query.value = name
+  expanded.value = name ? [name] : []
+}
+
+defineExpose({ showTool })
+</script>
+
+<style scoped>
+.filters, .tool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 18px 0;
+}
+
+.filters .el-input { flex: 1 1 250px; max-width: 420px; }
+.filters .el-select { width: 138px; }
+.tool-actions .el-button { margin: 0; }
+:deep(.el-collapse-item__header) { height: auto; min-height: 72px; text-align: left; }
+:deep(.el-collapse-item__header:hover) { background: var(--api-subtle); }
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 20px;
+  width: 100%;
+  padding: 12px 6px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.tool-name, .path { display: block; font: 13px/1.65 var(--api-mono); }
+.tool-name { margin-top: 3px; color: var(--api-muted); }
+.path b { margin-right: 4px; }
+.GET { color: #137558; }
+.POST { color: #a85510; }
+html.dark .GET { color: #77d8b9; }
+html.dark .POST { color: #f8ba77; }
+.params { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 10px; border-bottom: 1px solid var(--api-line); white-space: nowrap; }
+th { background: var(--api-subtle); font-weight: 550; }
+td:last-child { min-width: 155px; white-space: normal; }
+
+@container (max-width: 700px) {
+  .summary { grid-template-columns: minmax(0, 1fr); }
+  .filters .el-input { flex-basis: 100%; max-width: none; }
+  .filters .el-select { flex: 1; min-width: 100px; }
+}
+</style>
