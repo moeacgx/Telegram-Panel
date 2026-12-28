@@ -37,6 +37,9 @@ public interface IChannelService
     /// </summary>
     Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username);
 
+    Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username, CancellationToken cancellationToken) =>
+        InviteUserAsync(accountId, channelId, username);
+
     /// <summary>
     /// 批量邀请用户
     /// </summary>

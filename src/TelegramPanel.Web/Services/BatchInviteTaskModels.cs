@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace TelegramPanel.Web.Services;
 
 public sealed class ChatInviteTargetItem
@@ -37,6 +40,47 @@ public sealed class BatchInviteTaskFailureItem
 
 public static class BatchInviteTaskFailureFormatter
 {
+    private const string LegacySessionFailure = "Telegram 会话加载失败：";
+
+    // 历史任务保存了当时生成的文案。只重建详情中的显示行，保留原始失败记录和其他配置。
+    public static string? FormatDetailConfig(string? config)
+    {
+        if (string.IsNullOrWhiteSpace(config))
+            return config;
+
+        try
+        {
+            if (JsonNode.Parse(config) is not JsonObject data || data["Failures"] is not JsonArray items)
+                return config;
+
+            var failures = items.Deserialize<List<BatchInviteTaskFailureItem>>();
+            if (failures == null || failures.Any(item => item is null) || !failures.Any(IsLegacySessionFailure))
+                return config;
+
+            data["FailureLines"] = JsonSerializer.SerializeToNode(BuildLines(failures));
+            return data.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return config;
+        }
+    }
+
+    private static bool IsLegacySessionFailure(BatchInviteTaskFailureItem item) =>
+        item.Reason?.StartsWith(LegacySessionFailure, StringComparison.Ordinal) == true;
+
+    private static string FormatReason(BatchInviteTaskFailureItem item)
+    {
+        var reason = item.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason))
+            return "失败";
+        if (!IsLegacySessionFailure(item))
+            return reason;
+
+        var executor = item.ExecutorAccountId is > 0 ? $"执行账号 #{item.ExecutorAccountId}" : "执行账号";
+        return $"{executor} 加载 Telegram 会话失败，尚未发出邀请";
+    }
+
     public static List<string> BuildLines(IReadOnlyList<BatchInviteTaskFailureItem> failures)
     {
         if (failures.Count == 0)
@@ -67,21 +111,21 @@ public static class BatchInviteTaskFailureFormatter
                     .GroupBy(x => "@" + x.Username!.Trim().TrimStart('@'), StringComparer.OrdinalIgnoreCase)
                     .Select(x =>
                     {
-                        var reasons = x.Select(y => NormalizeText(y.Reason, "失败"))
+                        var reasons = x.Select(FormatReason)
                             .Distinct(StringComparer.Ordinal);
                         return $"{x.Key}（{string.Join(" / ", reasons)}）";
                     })
                     .ToList();
                 var targetReasons = group
                     .Where(x => string.IsNullOrWhiteSpace(x.Username))
-                    .Select(x => NormalizeText(x.Reason, "失败"))
+                    .Select(FormatReason)
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
                 var segments = new List<string>();
                 if (targetReasons.Count > 0)
                     segments.Add(string.Join(" / ", targetReasons));
                 if (userSegments.Count > 0)
-                    segments.Add($"用户失败：{string.Join("；", userSegments)}");
+                    segments.Add($"邀请失败：{string.Join("；", userSegments)}");
                 return $"{targetLabel}：{(segments.Count == 0 ? "失败" : string.Join("；", segments))}";
             })
             .ToList();

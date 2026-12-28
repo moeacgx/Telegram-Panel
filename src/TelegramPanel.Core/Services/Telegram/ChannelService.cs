@@ -9,6 +9,12 @@ using WTelegram;
 
 namespace TelegramPanel.Core.Services.Telegram;
 
+// 仅携带可供面板展示的执行账号或频道访问提示，底层异常留给日志和重连判断。
+internal sealed class ChannelAccessException(string message, Exception? innerException = null)
+    : InvalidOperationException(message, innerException)
+{
+}
+
 /// <summary>
 /// 频道服务实现
 /// </summary>
@@ -422,17 +428,40 @@ public class ChannelService : IChannelService
         return true;
     }
 
-    public async Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username)
-    {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
+    public Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username) =>
+        InviteUserAsync(accountId, channelId, username, CancellationToken.None);
 
+    public async Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username, CancellationToken cancellationToken)
+    {
+        Client client;
+        Channel channel;
         try
         {
-            var channel = await GetChannelByIdAsync(client, channelId)
-                ?? throw new InvalidOperationException($"Channel {channelId} not found");
+            (client, channel) = await GetRequiredChannelAsync(accountId, channelId, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning(ex, "执行账号 {AccountId} 准备频道 {ChannelId} 邀请失败", accountId, channelId);
+            var reason = ex switch
+            {
+                ChannelAccessException => ex.Message,
+                RpcException => $"读取频道失败（{ex.Message}）",
+                _ => $"加载会话或读取频道失败（{AccountTelegramToolsService.MapTelegramException(ex).summary}）"
+            };
+            return new InviteResult(username, false, $"执行账号 #{accountId} {reason}，尚未发出邀请");
+        }
 
+        // 仅连接和读取频道可以重试。发出邀请后若连接中断，无法确定 Telegram 是否已处理。
+        var submitted = false;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var resolved = await client.Contacts_ResolveUsername(username);
-            await client.Channels_InviteToChannel(channel, new InputUser(resolved.User.id, resolved.User.access_hash));
+            var user = new InputUser(resolved.User.id, resolved.User.access_hash);
+            cancellationToken.ThrowIfCancellationRequested();
+            submitted = true;
+            await client.Channels_InviteToChannel(channel, user);
 
             _logger.LogInformation("Successfully invited @{Username} to channel {ChannelId}", username, channelId);
             return new InviteResult(username, true);
@@ -449,14 +478,16 @@ public class ChannelService : IChannelService
                 return new InviteResult(username, true);
 
             if (ex.Message.Contains("RIGHT_FORBIDDEN", StringComparison.OrdinalIgnoreCase))
-                return new InviteResult(username, false, "RIGHT_FORBIDDEN：执行账号缺少邀请权限，或该频道限制邀请");
+                return new InviteResult(username, false, $"RIGHT_FORBIDDEN：执行账号 #{accountId} 缺少邀请权限，或该频道限制邀请");
 
             return new InviteResult(username, false, ex.Message);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unexpected error inviting @{Username}", username);
-            return new InviteResult(username, false, ex.Message);
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogError(ex, "执行账号 {AccountId} 邀请用户到频道 {ChannelId} 失败", accountId, channelId);
+            var reason = submitted ? "邀请结果未知，请先核对频道成员" : "查询用户名失败，尚未发出邀请";
+            return new InviteResult(username, false, $"执行账号 #{accountId} {reason}");
         }
     }
 
@@ -1058,7 +1089,7 @@ public class ChannelService : IChannelService
     {
         var (client, channel) = await FindChannelAsync(accountId, channelId, cancellationToken);
         if (channel == null)
-            throw new InvalidOperationException("执行账号找不到该频道，请同步频道并检查账号是否仍在频道内");
+            throw new ChannelAccessException("找不到该频道，请同步频道并检查账号是否仍在频道内");
         return (client, channel);
     }
 
@@ -1161,12 +1192,26 @@ public class ChannelService : IChannelService
         }
         catch (Exception ex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (LooksLikeSessionApiMismatchOrCorrupted(ex))
             {
-                throw new InvalidOperationException(
+                throw new ChannelAccessException(
                     $"该账号的 Session 文件无法解析（通常是 ApiId/ApiHash 与生成 session 时不一致，或 session 文件已损坏）。" +
                     "请到【账号-手机号登录】重新登录生成新的 sessions/*.session 后再操作。",
                     ex);
+            }
+
+            if (TelegramTransientConnectionRetry.ShouldRetry(ex, cancellationToken))
+            {
+                var failure = ex.GetBaseException() is TimeoutException or OperationCanceledException ? "超时" : "中断";
+                var hint = account.Proxy switch
+                {
+                    { Kind: OutboundProxyKinds.WireGuardWarp } proxy => $"请检查轻量 WARP 代理 #{proxy.Id}",
+                    { } proxy => $"请检查代理 #{proxy.Id}",
+                    null when account.UseGlobalProxy => "请检查全局代理",
+                    _ => "请检查网络连接"
+                };
+                throw new ChannelAccessException($"连接 Telegram {failure}，{hint}", ex);
             }
 
             throw new InvalidOperationException($"Telegram 会话加载失败：{ex.Message}", ex);
