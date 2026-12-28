@@ -1,0 +1,185 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.EntityFrameworkCore;
+using TelegramPanel.Data;
+using TelegramPanel.Web.Services;
+
+namespace TelegramPanel.Web.OpenApi;
+
+internal static class OpenApiEndpoints
+{
+    private sealed record TokenRequest(string? Name, int[]? AccountIds, string[]? Scopes);
+
+    public static void MapAccessTokens(this RouteGroupBuilder secured)
+    {
+        var group = secured.MapGroup("/access-tokens");
+        group.AddEndpointFilter(async (context, next) =>
+        {
+            var http = context.HttpContext;
+            http.Response.Headers.CacheControl = "no-store";
+            if (http.User.Identity?.IsAuthenticated != true)
+                return Results.Json(new { message = "请启用后台认证并登录后管理令牌" }, statusCode: 403);
+            if (HttpMethods.IsPost(http.Request.Method) &&
+                !await http.RequestServices.GetRequiredService<IAntiforgery>().IsRequestValidAsync(http))
+                return Results.BadRequest(new { message = "安全校验失败，请刷新页面后重试" });
+            return await next(context);
+        });
+        group.MapGet("", async (OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
+        {
+            var active = store.ActiveTokens();
+            var accounts = await db.Accounts.AsNoTracking().Where(a => a.UserId > 0).OrderBy(a => a.DisplayNumber)
+                .Select(a => new { a.Id, a.UserId, a.DisplayNumber, name = a.Nickname ?? a.Username ?? "未命名账号" })
+                .ToListAsync(ct);
+            var current = accounts.ToDictionary(a => a.Id, a => a.UserId);
+            foreach (var token in active.Where(t => !t.Matches(current)))
+                await store.RevokeAsync(token.Id, db);
+            return Results.Ok(store.Overview(accounts.Select(a => new { a.Id, a.DisplayNumber, a.name })));
+        });
+        group.MapPost("", async (TokenRequest input, OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
+        {
+            var name = input.Name?.Trim();
+            var ids = input.AccountIds?.Distinct().ToArray() ?? [];
+            var scopes = input.Scopes?.Distinct().ToArray() ?? [];
+            if (string.IsNullOrEmpty(name) || name.Length > 64 || ids.Length == 0 || !scopes.Contains("accounts:read")
+                || scopes.Any(s => s == null || !OpenCatalog.Scopes.ContainsKey(s)))
+                return Results.BadRequest(new { message = "请输入 1 至 64 字的名称，选择账号和有效权限（含查看账号）" });
+            var bindings = await db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id) && a.UserId > 0)
+                .ToDictionaryAsync(a => a.Id, a => a.UserId, ct);
+            if (bindings.Count != ids.Length)
+                return Results.BadRequest(new { message = "所选账号已变化或缺少 Telegram 用户 ID，请刷新账号状态" });
+            return Results.Ok(new { token = store.Create(name, bindings, scopes) });
+        });
+        group.MapPost("/{id}/revoke", async (string id, OpenTokenStore store, AppDbContext db) =>
+        {
+            if (!await store.RevokeAsync(id, db)) return Results.NotFound(new { message = "令牌不存在" });
+            return Results.Ok(new { success = true });
+        });
+    }
+
+    public static void MapTelegramOpenApi(this WebApplication app)
+    {
+        var api = app.MapGroup("/api/v1").AllowAnonymous();
+        api.MapGet("/openapi.json", (HttpContext http, OpenTokenStore store) => WithToken(http, store, token =>
+            Task.FromResult(Results.Json(OpenSpecification.Build(token)))));
+        foreach (var op in OpenCatalog.All)
+        {
+            api.MapMethods(op.Path, [op.Method], (HttpContext http, OpenTokenStore store) => WithToken(http, store, async token =>
+            {
+                var route = http.Request.RouteValues.Select(p => KeyValuePair.Create(p.Key, p.Value?.ToString()));
+                if (op.Write && http.Request.Query.Count > 0)
+                    throw OpenCall.Invalid("写操作请将参数放在 JSON 请求体中");
+                if (!op.Write)
+                    route = route.Concat(http.Request.Query.SelectMany(p => p.Value.Select(v => KeyValuePair.Create(p.Key, v))));
+                var body = op.Write ? await ReadBodyAsync(http, token) : default;
+                var response = await InvokeAsync(http, token, op, body, route);
+                return Results.Json(response.Body, statusCode: response.Status);
+            }));
+        }
+        app.MapPost("/mcp", (HttpContext http, OpenTokenStore store) => WithToken(http, store, token => OpenMcp.HandleAsync(http, token)))
+            .AllowAnonymous();
+    }
+
+    private static async Task<IResult> WithToken(HttpContext http, OpenTokenStore store, Func<OpenToken, Task<IResult>> handle)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var header = http.Request.Headers.Authorization.ToString();
+        if (!AuthenticationHeaderValue.TryParse(header, out var auth) ||
+            !auth.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
+            store.Authenticate(auth.Parameter ?? "") is not { } token)
+        {
+            http.Response.Headers.WWWAuthenticate = "Bearer";
+            return Results.Json(new { error = "unauthorized", message = "请提供有效的访问令牌" }, statusCode: 401);
+        }
+        try
+        {
+            if (HttpMethods.IsGet(http.Request.Method)) await ValidateIdentityAsync(http, token);
+            return await handle(token);
+        }
+        catch (OpenApiException e)
+        {
+            return Results.Json(e.Body, statusCode: e.Status);
+        }
+        catch (JsonException)
+        {
+            return Results.BadRequest(new { error = "invalid_json", message = "请求体必须是有效的 JSON" });
+        }
+    }
+
+    private static async Task ValidateIdentityAsync(HttpContext http, OpenToken token)
+    {
+        var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
+        var db = http.RequestServices.GetRequiredService<AppDbContext>();
+        if (await store.ValidateAsync(token, db, http.RequestAborted)) return;
+        http.Response.Headers.WWWAuthenticate = "Bearer";
+        throw new OpenApiException(401, "unauthorized", "授权账号已变化或令牌已撤销，请重新授权");
+    }
+
+    internal static async Task<JsonElement> ReadBodyAsync(HttpContext http, OpenToken token)
+    {
+        if (!http.Request.HasJsonContentType())
+            throw new OpenApiException(415, "unsupported_media_type", "请使用 application/json");
+        const int limit = 256 * 1024;
+        if (http.Request.ContentLength > limit)
+            throw new OpenApiException(413, "payload_too_large", "请求体超过 256 KiB");
+        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
+            feature.MaxRequestBodySize = Math.Min(feature.MaxRequestBodySize ?? limit, limit);
+        var body = await http.Request.ReadFromJsonAsync<JsonElement>(http.RequestAborted);
+        // POST 在读完请求体后再核对授权，避免等待客户端上传期间已撤销的令牌继续执行。
+        await ValidateIdentityAsync(http, token);
+        return body;
+    }
+
+    internal static async Task<OpenResponse> InvokeAsync(HttpContext http, OpenToken token, OpenOperation op,
+        JsonElement body, IEnumerable<KeyValuePair<string, string?>>? parameters = null)
+    {
+        var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
+        OpenResponse response;
+        try
+        {
+            if (!op.Allowed(token))
+                throw new OpenApiException(403, "insufficient_scope", $"缺少权限 {op.Scope}");
+            var args = OpenCall.Parse(op, body, parameters);
+            var call = new OpenCall(http.RequestServices, token, args, http.RequestAborted);
+            if (args.ContainsKey("account") && !token.AccountIds.Contains(call.AccountId))
+                throw new OpenApiException(403, "account_denied", "账号未授权");
+            response = op.Write
+                ? await store.ExecuteOnceAsync(call, op, args, () => ExecuteAsync(op, call))
+                : await ExecuteAsync(op, call);
+        }
+        catch (OpenApiException e)
+        {
+            response = new(e.Status, e.Body);
+        }
+        store.Log(token.Id, op.Name, response.Status);
+        return response;
+    }
+
+    private static async Task<OpenResponse> ExecuteAsync(OpenOperation op, OpenCall call)
+    {
+        try
+        {
+            var result = await op.Execute(call);
+            return result as OpenResponse ?? new(200, result);
+        }
+        catch (OpenApiException e)
+        {
+            return new(e.Status, e.Body);
+        }
+        catch (TelegramPanel.Core.Interfaces.UnsupportedChatOptionException e)
+        {
+            return new(400, OpenCall.Invalid(e.Message).Body);
+        }
+        catch (OperationCanceledException) when (call.CancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            call.Get<ILoggerFactory>().CreateLogger("OpenApi").LogError(
+                "开放接口 {Operation} 调用失败，异常类型 {Type}", op.Name, e.GetType().Name);
+            return new(502, new { error = "operation_failed", message = "调用失败，请核对面板中的实际执行结果" });
+        }
+    }
+}

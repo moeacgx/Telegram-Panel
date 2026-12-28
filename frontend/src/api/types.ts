@@ -906,6 +906,52 @@ export interface SaveExternalApiRequest {
   config?: Record<string, unknown> | null
 }
 
+export interface AccessTokenScopeOption {
+  key: string
+  label: string
+}
+
+export interface AccessTokenAccountOption {
+  id: number
+  displayNumber: number
+  name: string
+}
+
+export interface AccessTokenItem {
+  id: string
+  name: string
+  prefix: string
+  accountIds: number[]
+  scopes: string[]
+  createdAtUtc: string
+  revokedAtUtc: string | null
+  lastUsedAtUtc: string | null
+}
+
+export interface AccessTokenLogEntry {
+  timeUtc: string
+  tokenId: string
+  operation: string
+  status: number
+}
+
+export interface AccessTokenOverview {
+  tokens: AccessTokenItem[]
+  scopes: AccessTokenScopeOption[]
+  accounts: AccessTokenAccountOption[]
+  logs: AccessTokenLogEntry[]
+}
+
+export interface CreateAccessTokenRequest {
+  name: string
+  accountIds: number[]
+  scopes: string[]
+}
+
+export interface CreateAccessTokenResult {
+  token: string
+}
+
 export interface BotOption {
   id: number
   name: string

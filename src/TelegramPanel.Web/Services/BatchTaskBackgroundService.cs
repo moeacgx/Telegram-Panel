@@ -140,6 +140,7 @@ public sealed class BatchTaskBackgroundService : BackgroundService
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var pending = (await taskManagement.GetTasksByStatusAsync("pending"))
+            .Where(t => t.NextEligibleAtUtc == null || t.NextEligibleAtUtc <= DateTime.UtcNow)
             .Where(t => string.Equals(t.ExecutionKind, ModuleTaskExecutionKinds.Batch, StringComparison.OrdinalIgnoreCase))
             .Where(IsOwnedBatchTask)
             .Where(t => supportedTaskTypes.Contains(t.TaskType))

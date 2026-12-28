@@ -1,139 +1,147 @@
 <template>
   <div>
-    <el-alert
-      title="外部 API 配置会写入本地 appsettings.local.json；接口通过 X-API-Key 区分不同配置项。"
-      type="info"
-      :closable="false"
-      show-icon
-      class="mb-3"
-    />
+    <el-tabs v-model="activeTab" class="api-tabs">
+      <el-tab-pane label="访问令牌" name="tokens">
+        <AccessTokenManager />
+      </el-tab-pane>
 
-    <el-card shadow="never" class="page-card">
-      <div class="toolbar">
-        <div class="toolbar-title">外部 API ({{ apis.length }})</div>
-        <div class="toolbar-spacer" />
-        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="Plus" :disabled="types.length === 0" @click="openCreate">新建 API</el-button>
-      </div>
-    </el-card>
-
-    <el-card shadow="never" class="page-card mt-4">
-      <el-table v-loading="loading" :data="apis" stripe>
-        <el-table-column label="API" min-width="240">
-          <template #default="{ row }">
-            <div class="cell-main">{{ row.name }}</div>
-            <div class="cell-sub">{{ row.id }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="类型" min-width="180">
-          <template #default="{ row }">
-            <div>{{ row.typeName }}</div>
-            <div class="cell-sub">{{ row.type }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="接口" min-width="180">
-          <template #default="{ row }">{{ row.route || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="140">
-          <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
-            <el-tag v-if="!row.typeAvailable" type="danger" size="small" class="ml-2">类型停用</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link @click="showCurl(row)">curl 示例</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-
-    <el-dialog v-model="createDialog.visible" title="新建 API" width="560px" destroy-on-close>
-      <el-alert
-        title="创建后可继续编辑 X-API-Key 和 Config JSON。"
-        type="info"
-        :closable="false"
-        class="mb-3"
-      />
-      <el-form label-width="96px">
-        <el-form-item label="API 名称">
-          <el-input v-model="createDialog.form.name" placeholder="用于面板内区分不同 API 配置" />
-        </el-form-item>
-        <el-form-item label="API 类型">
-          <el-select v-model="createDialog.form.type" class="full">
-            <el-option v-for="item in types" :key="item.type" :label="`${item.displayName}（${item.route}）`" :value="item.type" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="立即启用">
-          <el-switch v-model="createDialog.form.enabled" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="createDialog.saving" @click="createDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="createDialog.saving" @click="createApi">创建</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="editDialog.visible" :title="editTitle" width="920px" destroy-on-close>
-      <el-form label-width="112px">
+      <el-tab-pane label="原模块 API" name="module">
         <el-alert
-          v-if="editDialog.form.route"
-          :title="`外部接口：${editDialog.form.route}（Type: ${editDialog.form.type}）`"
+          title="外部 API 配置会写入本地 appsettings.local.json；接口通过 X-API-Key 区分不同配置项。"
           type="info"
-          :closable="false"
-          class="mb-3"
-        />
-        <el-alert
-          v-if="!editDialog.form.typeAvailable"
-          title="该 API 类型对应模块已停用，当前配置不会生效；重启后仍不会提供接口。"
-          type="warning"
           :closable="false"
           show-icon
           class="mb-3"
         />
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="API 名称">
-              <el-input v-model="editDialog.form.name" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="启用">
-              <el-switch v-model="editDialog.form.enabled" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item label="X-API-Key">
-          <div class="key-row">
-            <el-input v-model="editDialog.form.apiKey" />
-            <el-button @click="regenerateKey">重新生成 Key</el-button>
+
+        <el-card shadow="never" class="page-card">
+          <div class="toolbar">
+            <div class="toolbar-title">外部 API ({{ apis.length }})</div>
+            <div class="toolbar-spacer" />
+            <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+            <el-button type="primary" :icon="Plus" :disabled="types.length === 0" @click="openCreate">新建 API</el-button>
           </div>
-        </el-form-item>
+        </el-card>
 
-        <el-form-item label="Config JSON">
-          <el-input
-            v-model="editDialog.configJson"
-            type="textarea"
-            :rows="10"
-            placeholder="该 JSON 会写入 ExternalApi:Apis[].Config，由对应模块自行解析。"
+        <el-card shadow="never" class="page-card mt-4">
+          <el-table v-loading="loading" :data="apis" stripe>
+            <el-table-column label="API" min-width="240">
+              <template #default="{ row }">
+                <div class="cell-main">{{ row.name }}</div>
+                <div class="cell-sub">{{ row.id }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" min-width="180">
+              <template #default="{ row }">
+                <div>{{ row.typeName }}</div>
+                <div class="cell-sub">{{ row.type }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="接口" min-width="180">
+              <template #default="{ row }">{{ row.route || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="140">
+              <template #default="{ row }">
+                <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+                <el-tag v-if="!row.typeAvailable" type="danger" size="small" class="ml-2">类型停用</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="230" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+                <el-button link @click="showCurl(row)">curl 示例</el-button>
+                <el-button link type="danger" @click="remove(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+
+        <el-dialog v-model="createDialog.visible" title="新建 API" width="560px" destroy-on-close>
+          <el-alert
+            title="创建后可继续编辑 X-API-Key 和 Config JSON。"
+            type="info"
+            :closable="false"
+            class="mb-3"
           />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="editDialog.saving" @click="editDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="editDialog.saving" @click="saveEdit">保存</el-button>
-      </template>
-    </el-dialog>
+          <el-form label-width="96px">
+            <el-form-item label="API 名称">
+              <el-input v-model="createDialog.form.name" placeholder="用于面板内区分不同 API 配置" />
+            </el-form-item>
+            <el-form-item label="API 类型">
+              <el-select v-model="createDialog.form.type" class="full">
+                <el-option v-for="item in types" :key="item.type" :label="`${item.displayName}（${item.route}）`" :value="item.type" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="立即启用">
+              <el-switch v-model="createDialog.form.enabled" />
+            </el-form-item>
+          </el-form>
+          <template #footer>
+            <el-button :disabled="createDialog.saving" @click="createDialog.visible = false">取消</el-button>
+            <el-button type="primary" :loading="createDialog.saving" @click="createApi">创建</el-button>
+          </template>
+        </el-dialog>
 
-    <el-dialog v-model="curlDialog.visible" title="调用示例（curl）" width="760px">
-      <pre class="detail-pre">{{ curlDialog.content }}</pre>
-      <template #footer>
-        <el-button @click="copyCurl">复制</el-button>
-        <el-button type="primary" @click="curlDialog.visible = false">关闭</el-button>
-      </template>
-    </el-dialog>
+        <el-dialog v-model="editDialog.visible" :title="editTitle" width="920px" destroy-on-close>
+          <el-form label-width="112px">
+            <el-alert
+              v-if="editDialog.form.route"
+              :title="`外部接口：${editDialog.form.route}（Type: ${editDialog.form.type}）`"
+              type="info"
+              :closable="false"
+              class="mb-3"
+            />
+            <el-alert
+              v-if="!editDialog.form.typeAvailable"
+              title="该 API 类型对应模块已停用，当前配置不会生效；重启后仍不会提供接口。"
+              type="warning"
+              :closable="false"
+              show-icon
+              class="mb-3"
+            />
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="API 名称">
+                  <el-input v-model="editDialog.form.name" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="启用">
+                  <el-switch v-model="editDialog.form.enabled" />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-form-item label="X-API-Key">
+              <div class="key-row">
+                <el-input v-model="editDialog.form.apiKey" />
+                <el-button @click="regenerateKey">重新生成 Key</el-button>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="Config JSON">
+              <el-input
+                v-model="editDialog.configJson"
+                type="textarea"
+                :rows="10"
+                placeholder="该 JSON 会写入 ExternalApi:Apis[].Config，由对应模块自行解析。"
+              />
+            </el-form-item>
+          </el-form>
+          <template #footer>
+            <el-button :disabled="editDialog.saving" @click="editDialog.visible = false">取消</el-button>
+            <el-button type="primary" :loading="editDialog.saving" @click="saveEdit">保存</el-button>
+          </template>
+        </el-dialog>
+
+        <el-dialog v-model="curlDialog.visible" title="调用示例（curl）" width="760px">
+          <pre class="detail-pre">{{ curlDialog.content }}</pre>
+          <template #footer>
+            <el-button @click="copyCurl">复制</el-button>
+            <el-button type="primary" @click="curlDialog.visible = false">关闭</el-button>
+          </template>
+        </el-dialog>
+      </el-tab-pane>
+    </el-tabs>
   </div>
 </template>
 
@@ -143,12 +151,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import { writeClipboardText } from '@/utils/clipboard'
+import AccessTokenManager from '@/components/AccessTokenManager.vue'
 import type {
   ExternalApiDefinition,
   ExternalApiType,
   SaveExternalApiRequest,
 } from '@/api/types'
 
+const activeTab = ref('tokens')
 const loading = ref(false)
 const apis = ref<ExternalApiDefinition[]>([])
 const types = ref<ExternalApiType[]>([])

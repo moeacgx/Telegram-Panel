@@ -12,6 +12,14 @@ public class AccountRepository : Repository<Account>, IAccountRepository
     {
     }
 
+    public override Task UpdateAsync(Account entity)
+    {
+        // 同步和状态检测可能长时间等待 Telegram。已跟踪的账号只提交实际变更的列。
+        return _context.Entry(entity).State == EntityState.Detached
+            ? base.UpdateAsync(entity)
+            : SaveChangesWithSqliteLockRetryAsync();
+    }
+
     private IQueryable<Account> BuildQuery(int? categoryId, string? search, bool onlyWaste)
     {
         var query = _dbSet
@@ -44,45 +52,46 @@ public class AccountRepository : Repository<Account>, IAccountRepository
                 || (a.Remark != null && EF.Functions.Like(a.Remark, like)));
         }
 
-        if (onlyWaste)
-        {
-            // 仅废号：基于“上次 Telegram 状态检测摘要（Summary）”做筛选。
-            // 注意：未检测的账号（Summary 为空）不会被包含。
-            query = query.Where(a =>
-                a.TelegramStatusSummary != null
-                && (
-                    // 账号封禁/停用
-                    EF.Functions.Like(a.TelegramStatusSummary, "%账号被封禁%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%被封禁/停用%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%USER_DEACTIVATED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%PHONE_NUMBER_BANNED%")
-
-                    // Session 失效/损坏
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 失效%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_UNREGISTERED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 冲突%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_DUPLICATED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 已被撤销%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_REVOKED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 无法读取%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Can't read session block%")
-
-                    // 受限/冻结/未登录
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号受限%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Restricted%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号被冻结%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%FROZEN_METHOD_INVALID%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%需要两步验证密码%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_PASSWORD_NEEDED%")
-
-                    // 注销/删除
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号已注销%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%已注销/被删除%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%被删除%")
-                ));
-        }
-
+        if (onlyWaste) query = FilterWaste(query);
         return query.OrderByDescending(a => a.Id);
+    }
+
+    public static IQueryable<Account> FilterWaste(IQueryable<Account> query)
+    {
+        // 仅废号：基于“上次 Telegram 状态检测摘要（Summary）”做筛选。
+        // 注意：未检测的账号（Summary 为空）不会被包含。
+        return query.Where(a =>
+            a.TelegramStatusSummary != null
+            && (
+                // 账号封禁/停用
+                EF.Functions.Like(a.TelegramStatusSummary, "%账号被封禁%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%被封禁/停用%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%USER_DEACTIVATED%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%PHONE_NUMBER_BANNED%")
+
+                // Session 失效/损坏
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Session 失效%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_UNREGISTERED%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Session 冲突%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_DUPLICATED%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Session 已被撤销%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_REVOKED%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Session 无法读取%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Can't read session block%")
+
+                // 受限/冻结/未登录
+                || EF.Functions.Like(a.TelegramStatusSummary, "%账号受限%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%Restricted%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%账号被冻结%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%FROZEN_METHOD_INVALID%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%需要两步验证密码%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_PASSWORD_NEEDED%")
+
+                // 注销/删除
+                || EF.Functions.Like(a.TelegramStatusSummary, "%账号已注销%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%已注销/被删除%")
+                || EF.Functions.Like(a.TelegramStatusSummary, "%被删除%")
+            ));
     }
 
     private static string NormalizeDigits(string text)

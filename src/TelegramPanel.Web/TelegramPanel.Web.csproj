@@ -65,6 +65,8 @@
     <Content Remove="*.db-shm" />
     <Content Remove="*.db-wal" />
     <Content Remove="admin_auth.json" />
+    <Content Remove="open-api\**" />
+    <None Remove="open-api\**" />
     <Content Remove="**/admin-bootstrap-password.txt*;**/admin_auth.json.*.tmp" />
     <Content Remove="appsettings.local.json" />
     <None Remove="Modules\state.json" />

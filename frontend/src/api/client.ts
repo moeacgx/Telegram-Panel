@@ -10,7 +10,9 @@ export const api = axios.create({
 // 每次获取当前身份的令牌，避免登录或修改用户名后复用旧身份令牌。
 api.interceptors.request.use(async (config) => {
   const protectedPaths = ['/auth/login', '/settings/password', '/settings/username']
-  if (config.method?.toLowerCase() === 'post' && protectedPaths.includes(config.url || '')) {
+  const path = config.url || ''
+  const manageTokens = path === '/access-tokens' || path.startsWith('/access-tokens/')
+  if (config.method?.toLowerCase() === 'post' && (protectedPaths.includes(path) || manageTokens)) {
     const response = await api.get<{ token: string }>('/auth/csrf')
     config.headers.set('X-TelegramPanel-CSRF', response.data.token)
   }
