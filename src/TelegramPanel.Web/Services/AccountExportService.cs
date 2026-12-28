@@ -388,17 +388,22 @@ public class AccountExportService
             var exportProxy = await ResolveIndependentExportProxyAsync(
                 account.Id,
                 linkedCts.Token);
-            var sourceClient = await _clientPool.GetOrCreateClientAsync(
-                account.Id,
-                account.ApiId,
-                apiHash,
-                sourceSessionPath,
-                sessionKey: apiHash,
-                phoneNumber: account.Phone,
-                userId: account.UserId > 0 ? account.UserId : null,
-                deviceProfileKey: account.DeviceProfileKey);
+            var sourceClient = await TelegramClientConnection.GetOrConnectAsync(_clientPool, account.Id, async () =>
+            {
+                var client = await _clientPool.GetOrCreateClientAsync(
+                    account.Id,
+                    account.ApiId,
+                    apiHash,
+                    sourceSessionPath,
+                    sessionKey: apiHash,
+                    phoneNumber: account.Phone,
+                    userId: account.UserId > 0 ? account.UserId : null,
+                    deviceProfileKey: account.DeviceProfileKey);
+                await EnsureSourceClientLoggedInAsync(client, account, cancellationToken);
+                return client;
+            }, cancellationToken);
 
-            var sourceUser = await EnsureSourceClientLoggedInAsync(sourceClient, account, cancellationToken);
+            var sourceUser = sourceClient.User;
             if (sourceUser == null)
                 return PreparedExportSession.Fail("当前账号 session 无法恢复登录状态，无法生成独立 session");
 
@@ -577,12 +582,12 @@ public class AccountExportService
         return string.IsNullOrWhiteSpace(message) ? ex.GetType().Name : message;
     }
 
-    private async Task<User?> EnsureSourceClientLoggedInAsync(Client sourceClient, Account account, CancellationToken cancellationToken)
+    private async Task EnsureSourceClientLoggedInAsync(Client sourceClient, Account account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (sourceClient.User != null)
-            return sourceClient.User;
+        if (sourceClient.User != null && !sourceClient.Disconnected)
+            return;
 
         try
         {
@@ -594,20 +599,16 @@ public class AccountExportService
             throw;
         }
 
-        if (sourceClient.User != null)
-            return sourceClient.User;
-
-        if (sourceClient.UserId == 0 && account.UserId <= 0)
-            return null;
+        if (sourceClient.User != null || (sourceClient.UserId == 0 && account.UserId <= 0))
+            return;
 
         try
         {
-            return await sourceClient.LoginUserIfNeeded(reloginOnFailedResume: false);
+            await sourceClient.LoginUserIfNeeded(reloginOnFailedResume: false);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to restore source session login state for account {AccountId}", account.Id);
-            return null;
         }
     }
 

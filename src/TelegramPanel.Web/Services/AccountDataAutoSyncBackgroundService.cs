@@ -37,7 +37,7 @@ public sealed class AccountDataAutoSyncBackgroundService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var enabled = _configuration.GetValue("Sync:AutoSyncEnabled", false);
+            var enabled = _configuration.GetValue("Sync:AutoSyncEnabled", true);
             var hours = _configuration.GetValue("Sync:IntervalHours", 6);
             if (hours < 1) hours = 1;
             if (hours > 24) hours = 24;
@@ -177,39 +177,13 @@ public sealed class AccountDataAutoSyncBackgroundService : BackgroundService
         try
         {
             var path = LocalConfigFile.ResolvePath(_configuration, _environment);
-            await LocalConfigFile.EnsureExistsAsync(path, cancellationToken);
-
-            JsonObject root;
-            var json = await File.ReadAllTextAsync(path, cancellationToken);
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                root = new JsonObject();
-            }
-            else
-            {
-                root = JsonNode.Parse(json)?.AsObject() ?? new JsonObject();
-            }
-
-            var sync = EnsureObject(root, "Sync");
-            sync["LastAutoSyncAtUtc"] = utcNow.ToString("O", CultureInfo.InvariantCulture);
-
-            var updatedJson = LocalConfigFile.ToIndentedJson(root);
-            await LocalConfigFile.WriteJsonAtomicallyAsync(path, updatedJson, cancellationToken);
+            await LocalConfigFile.UpdateSectionAsync(path, "Sync",
+                sync => sync["LastAutoSyncAtUtc"] = utcNow.ToString("O", CultureInfo.InvariantCulture), cancellationToken);
         }
         catch (Exception ex)
         {
             // 该信息仅用于优化调度，写失败不应影响同步主流程
             _logger.LogDebug(ex, "Failed to persist Sync:LastAutoSyncAtUtc (ignored)");
         }
-    }
-
-    private static JsonObject EnsureObject(JsonObject root, string key)
-    {
-        if (root[key] is JsonObject obj)
-            return obj;
-
-        var created = new JsonObject();
-        root[key] = created;
-        return created;
     }
 }

@@ -9,6 +9,33 @@ namespace TelegramPanel.Web.Services;
 
 public static class LocalConfigFile
 {
+    private static readonly SemaphoreSlim UpdateGate = new(1, 1);
+
+    // 自动同步写入完成时间和管理员保存设置可能同时发生，整个读改写过程需要串行。
+    internal static async Task UpdateSectionAsync(
+        string path, string section, Action<JsonObject> update, CancellationToken cancellationToken)
+    {
+        await UpdateGate.WaitAsync(cancellationToken);
+        try
+        {
+            await EnsureExistsAsync(path, cancellationToken);
+            var json = await File.ReadAllTextAsync(path, cancellationToken);
+            var root = string.IsNullOrWhiteSpace(json) ? new JsonObject() : JsonNode.Parse(json)?.AsObject() ?? new JsonObject();
+            if (root[section] is not JsonObject values)
+            {
+                values = new JsonObject();
+                root[section] = values;
+            }
+
+            update(values);
+            await WriteJsonAtomicallyAsync(path, ToIndentedJson(root), cancellationToken);
+        }
+        finally
+        {
+            UpdateGate.Release();
+        }
+    }
+
     public static JsonSerializerOptions CreateIndentedJsonSerializerOptions()
     {
         return new JsonSerializerOptions(JsonSerializerDefaults.Web)

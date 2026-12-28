@@ -1120,14 +1120,12 @@ public class ChannelService : IChannelService
             .FirstOrDefault(c => candidateSet?.Contains(c.id) ?? c.id == channelId);
     }
 
-    private async Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+    private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+        => TelegramClientConnection.GetOrConnectAsync(_clientPool, accountId,
+            () => ConnectAccountAsync(accountId, cancellationToken), cancellationToken);
+
+    private async Task<Client> ConnectAccountAsync(int accountId, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var existing = _clientPool.GetClient(accountId);
-        if (existing?.User != null)
-            return existing;
-
         var account = await _accountManagement.GetAccountAsync(accountId)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
 

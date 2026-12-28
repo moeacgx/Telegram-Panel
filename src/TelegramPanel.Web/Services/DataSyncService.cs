@@ -156,6 +156,7 @@ public class DataSyncService
     public async Task<TrackedSyncResult> ExecuteTrackedSyncAsync(int taskId, string trigger, CancellationToken cancellationToken)
     {
         var gateEntered = false;
+        var skippedBeforeSync = new List<SyncSkippedItem>();
 
         try
         {
@@ -164,6 +165,7 @@ public class DataSyncService
                 throw new InvalidOperationException("账号数据同步已在运行，请到任务中心查看当前进度");
 
             var (accounts, skippedAccounts) = SplitSyncEligibleAccounts(await GetDistinctActiveAccountsAsync());
+            skippedBeforeSync.AddRange(skippedAccounts.Select(ToSkippedItem));
             await _taskManagement.UpdateTaskDraftAsync(
                 taskId,
                 accounts.Count,
@@ -175,7 +177,7 @@ public class DataSyncService
                     totalChannelsSynced: 0,
                     totalGroupsSynced: 0,
                     failures: Array.Empty<SyncFailureItem>(),
-                    skippedAccounts: skippedAccounts.Select(ToSkippedItem).ToList(),
+                    skippedAccounts: skippedBeforeSync,
                     error: null));
 
             await _taskManagement.StartTaskAsync(taskId);
@@ -185,6 +187,8 @@ public class DataSyncService
                 cancellationToken,
                 progressCallback: progress => _taskManagement.UpdateTaskProgressAsync(taskId, progress.ProcessedAccounts, progress.FailedAccounts));
 
+            // 预筛掉的账号不会进入同步循环，收尾时需要一并保留其跳过原因。
+            summary.SkippedAccounts.AddRange(skippedBeforeSync.Select(item => (item.AccountId, item.Phone, item.Reason)));
             await _taskManagement.UpdateTaskProgressAsync(taskId, summary.ProcessedAccounts, summary.FailedAccountsCount);
             await _taskManagement.UpdateTaskConfigAsync(
                 taskId,
@@ -221,7 +225,7 @@ public class DataSyncService
                     totalChannelsSynced: 0,
                     totalGroupsSynced: 0,
                     failures: Array.Empty<SyncFailureItem>(),
-                    skippedAccounts: Array.Empty<SyncSkippedItem>(),
+                    skippedAccounts: skippedBeforeSync,
                     error: ex.Message));
             await _taskManagement.CompleteTaskAsync(taskId, success: false);
             throw;
@@ -250,7 +254,7 @@ public class DataSyncService
                      .GroupBy(x => x.Id)
                      .Select(x => x.First()))
         {
-            if (ShouldSkipAccountDataSync(account))
+            if (HasUnusableSession(account))
                 skipped.Add(account);
             else
                 eligible.Add(account);
@@ -259,7 +263,7 @@ public class DataSyncService
         return (eligible, skipped);
     }
 
-    private static bool ShouldSkipAccountDataSync(Account account)
+    internal static bool HasUnusableSession(Account account)
     {
         var statusText = $"{account.TelegramStatusSummary} {account.TelegramStatusDetails}".Trim();
         if (statusText.Length == 0)
@@ -325,7 +329,7 @@ public class DataSyncService
             var accountFailed = false;
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (ShouldSkipAccountDataSync(account))
+            if (HasUnusableSession(account))
             {
                 summary.SkippedAccounts.Add((account.Id, account.Phone, account.TelegramStatusSummary ?? "Session 不可用"));
                 summary.ProcessedAccounts++;
@@ -586,6 +590,7 @@ public class DataSyncService
                 totalGroupsSynced
             },
             failures = failures.Take(50).ToList(),
+            skippedAccountCount = skippedAccounts.Count,
             skippedAccounts = skippedAccounts.Take(100).ToList(),
             error
         };

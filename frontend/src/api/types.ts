@@ -395,6 +395,7 @@ export interface SettingsPayload {
   ai: AiSettings
   batch: BatchSettings
   sync: SyncSettings
+  accountOnlineMode: AccountOnlineMode
   botAutoSync: BotAutoSyncSettings
   telegramStatus: TelegramStatusAutoRefreshSettings
   logging: LoggingSettings
@@ -495,6 +496,8 @@ export interface BatchSettings {
   autoRetry: boolean
   maxRetries: number
 }
+
+export type AccountOnlineMode = 'onDemand' | 'resident'
 
 export interface SyncSettings {
   autoSyncEnabled: boolean

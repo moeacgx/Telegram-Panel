@@ -528,6 +528,7 @@ builder.Services.AddHostedService<BatchTaskBackgroundService>();
 builder.Services.AddHostedService<PersistentModuleTaskBackgroundService>();
 builder.Services.AddHostedService<ScheduledTaskBackgroundService>();
 builder.Services.AddHostedService<AccountDataAutoSyncBackgroundService>();
+builder.Services.AddHostedService<AccountOnlineBackgroundService>();
 builder.Services.AddHostedService<AccountStatusAutoRefreshBackgroundService>();
 builder.Services.AddHostedService<BotAutoSyncBackgroundService>();
 builder.Services.AddHostedService<TelegramPanel.Web.Services.WebhookRegistrationService>();
