@@ -1,4 +1,5 @@
 using TelegramPanel.Core.Models;
+using TelegramPanel.Core.Services.Telegram;
 using WTelegram;
 
 namespace TelegramPanel.Core.Interfaces;
@@ -59,6 +60,12 @@ public interface ITelegramClientPool
         AccountProxyResolution proxyResolution,
         string? deviceProfileKey) =>
         GetOrCreateClientAsync(accountId, apiId, apiHash, sessionPath, sessionKey, phoneNumber, userId, proxyResolution);
+
+    /// <summary>手机号登录使用当前登录流程已选定的实际设备参数。</summary>
+    Task<Client> GetOrCreateLoginClientAsync(int loginId, TelegramLoginParameters login,
+        string sessionPath, string phoneNumber, AccountProxyResolution proxyResolution) =>
+        GetOrCreateClientAsync(loginId, login.Api.ApiId, login.Api.ApiHash, sessionPath, login.Api.ApiHash,
+            phoneNumber, null, proxyResolution, login.Device.Key);
 
     /// <summary>
     /// 获取已存在的客户端

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Proxy;
+using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Core.Utils;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Data.Repositories;
@@ -65,6 +66,39 @@ public class AccountManagementService
         var digits = PhoneNumberFormatter.NormalizeToDigits(phone);
         var account = await _accountRepository.GetByPhoneAsync(digits);
         FormatPhoneForDisplay(account);
+        return account;
+    }
+
+    internal Task<Account?> GetAccountByUserIdAsync(long userId) => _accountRepository.GetByUserIdAsync(userId);
+
+    // 验证或替换已有会话时先断开常驻客户端，避免同一授权在两个出口同时连接。
+    internal async Task<IDisposable?> PauseForSessionReplacementAsync(int? accountId, CancellationToken cancellationToken)
+    {
+        if (!accountId.HasValue)
+            return null;
+        var connection = await TelegramConnectionGate.EnterAsync(accountId.Value, cancellationToken);
+        try
+        {
+            await _clientPool.RemoveClientStrictAsync(accountId.Value);
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>核对 Telegram 用户编号，避免换号后按新账号覆盖已有绑定。</summary>
+    public async Task<Account?> FindLoginTargetAsync(string phone, long? userId)
+    {
+        var account = await GetAccountByPhoneAsync(phone);
+        if (userId is not > 0 || account?.UserId == userId)
+            return account;
+        if (account?.UserId > 0)
+            throw new InvalidOperationException("登录用户与该手机号原来绑定的账号不一致，已保留原会话");
+        if (await _accountRepository.GetByUserIdAsync(userId.Value) != null)
+            throw new InvalidOperationException("该 Telegram 用户已绑定其他手机号，请先核对原账号");
         return account;
     }
 
@@ -152,7 +186,63 @@ public class AccountManagementService
     public async Task<Account> CreateAccountAsync(Account account)
     {
         account.Phone = PhoneNumberFormatter.NormalizeToDigits(account.Phone);
+        if (account.DeviceProfileSnapshot == null)
+            TelegramDeviceBinding.Create(_configuration, new TelegramApiCredentials(account.ApiId, account.ApiHash),
+                account.DeviceProfileKey, account.Phone).Bind(account);
         return await _accountRepository.AddAsync(account);
+    }
+
+    public async Task<Account> SaveLoggedInAccountAsync(
+        AccountInfo info, TelegramLoginParameters? login, string? twoFactorPassword = null)
+    {
+        var phone = PhoneNumberFormatter.NormalizeToDigits(info.Phone);
+        if (string.IsNullOrWhiteSpace(phone))
+            throw new InvalidOperationException("手机号无效，无法保存账号");
+        if (info.TelegramUserId <= 0)
+            throw new InvalidOperationException("无法确认登录账号的用户编号，已保留原账号");
+        if (login == null || info.ApiId != login.Api.ApiId
+            || !string.Equals(info.ApiHash, login.Api.ApiHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("登录参数已失效，请重新发起登录");
+
+        var existing = await FindLoginTargetAsync(phone, info.TelegramUserId);
+        login.EnsureTarget(existing, phone);
+        var account = existing ?? new Account
+        {
+            Phone = phone,
+            ApiId = login.Api.ApiId,
+            ApiHash = login.Api.ApiHash
+        };
+        login.Device.Bind(account);
+        account.SessionPath = Path.Combine(_configuration["Telegram:SessionsPath"] ?? "sessions", $"{phone}.session");
+        account.UserId = info.TelegramUserId;
+        account.Username = info.Username;
+        account.Nickname = BuildNickname(info);
+        // 代理绑定成功后再启用，避免后台任务提前使用旧路由。
+        account.IsActive = false;
+        account.TelegramStatusSummary = "正常";
+        account.TelegramStatusDetails = null;
+        account.TelegramStatusOk = true;
+        account.TelegramStatusCheckedAtUtc = DateTime.UtcNow;
+        account.LastSyncAt = DateTime.UtcNow;
+        account.LastLoginAt = DateTime.UtcNow;
+        if (!string.IsNullOrWhiteSpace(twoFactorPassword))
+            account.TwoFactorPassword = twoFactorPassword.Trim();
+
+        if (existing == null)
+            return await CreateAccountAsync(account);
+        await UpdateAccountAsync(account);
+        return account;
+    }
+
+    private static string? BuildNickname(AccountInfo accountInfo)
+    {
+        var first = accountInfo.FirstName?.Trim();
+        var last = accountInfo.LastName?.Trim();
+        var display = string.Join(" ", new[] { first, last }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (!string.IsNullOrWhiteSpace(display))
+            return display;
+
+        return string.IsNullOrWhiteSpace(accountInfo.Username) ? null : accountInfo.Username.Trim();
     }
 
     public async Task UpdateAccountAsync(Account account)

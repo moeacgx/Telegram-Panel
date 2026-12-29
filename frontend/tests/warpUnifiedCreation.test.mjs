@@ -49,7 +49,7 @@ test('三种导入载荷携带条款和稳定 UUID，未接受时拒绝提交', 
     isPerAccountProxyBatch: ref(false), perAccountProxyCount: ref(0), perAccountProxyLimitExceeded: ref(false),
     createRequestId: () => requestId, computed, ElMessage: { warning() {} }, warpStatus: ref({ available: true }),
     busy: ref(false), ensureTelegramApiConfigured: () => true, sessionString: ref('secret-session'),
-    importCategoryId: ref(null), deviceProfileKey: ref('random'), importingString: ref(false),
+    importCategoryId: ref(null), deviceProfileKey: ref('random'), stringAccountId: ref(null), importingString: ref(false),
     panelApi: { importAccountsStringSession: async (payload) => { received.push(payload); throw new Error('timeout') } },
   }
   const received = []

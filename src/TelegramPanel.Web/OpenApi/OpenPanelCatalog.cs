@@ -53,7 +53,7 @@ internal sealed record PanelAction(RouteEndpoint Endpoint, string Key, string Ti
     public Type? BodyType => Endpoint.Metadata.GetMetadata<IAcceptsMetadata>()?.RequestType;
     public bool BodyRequired => Endpoint.Metadata.GetMetadata<IAcceptsMetadata>() is { RequestType: not null, IsOptional: false };
 
-    // 登录和导入只沿用宿主的全局网络配置。账号参数中不开放代理、设备或 WARP 选项。
+    // 登录和导入沿用宿主的全局网络配置，已有账号的设备绑定由宿主读取。
     public bool UsesGlobalProxy => Key is "POST /accounts/login/start" or "POST /accounts/login/qr/start"
         or "POST /accounts/import/string-session" or "POST /accounts/import/zip" or "POST /accounts/import/session-files";
 
@@ -61,6 +61,8 @@ internal sealed record PanelAction(RouteEndpoint Endpoint, string Key, string Ti
         name.StartsWith("proxy", StringComparison.OrdinalIgnoreCase)
         || name.Equals("useGlobalProxy", StringComparison.OrdinalIgnoreCase)
         || name.Equals("deviceProfileKey", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("deviceProfile", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("deviceProfileSnapshot", StringComparison.OrdinalIgnoreCase)
         || name.Equals("acceptWarpTerms", StringComparison.OrdinalIgnoreCase)
         || name.Equals("warpRequestId", StringComparison.OrdinalIgnoreCase);
 
@@ -70,7 +72,7 @@ internal sealed record PanelAction(RouteEndpoint Endpoint, string Key, string Ti
         "POST /accounts/{id}/profile" => "editNickname,nickname,editUsername,username,editBio,bio,editAvatar；文件 avatar",
         "POST /accounts/batch/avatar" => "accountIds,source,dictionaryName；文件 avatar",
         "POST /accounts/import/zip" => "categoryId,twoFactorPassword；文件 file",
-        "POST /accounts/import/session-files" => "categoryId；文件 files",
+        "POST /accounts/import/session-files" => "categoryId,accountId；文件 files",
         "PUT /channels/{id}" or "PUT /groups/{id}" => "title,about,isPublic,username,categoryId,forwardingAllowed；文件 photo",
         "PUT /bot-channels/{id}" => "title,about,editAvatar；文件 avatar",
         "POST /data-dictionaries/image" => "id,name,displayName,description,readMode,isEnabled,keepItemIds；文件 images",

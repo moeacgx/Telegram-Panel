@@ -33,8 +33,9 @@ public readonly record struct TelegramClientDeviceProfile(
 
     public static TelegramClientDeviceProfile ForStableKey(int apiId, string stableKey)
     {
-        var profiles = GetProfilesForApiId(apiId);
-        return PickProfile(profiles, stableKey);
+        // 无申请平台的旧接口用于还原历史会话，新账号通过申请平台选取设备。
+        var platform = TelegramApiPlatform.Known.GetValueOrDefault(apiId, TelegramApiPlatform.Android);
+        return ForPlatform(platform, stableKey);
     }
 
     public static TelegramClientDeviceProfile ForCurrentAuthorization(
@@ -55,21 +56,21 @@ public readonly record struct TelegramClientDeviceProfile(
 
     public static TelegramClientDeviceProfile ForStableKey(string stableKey) => PickProfile(AndroidProfiles, stableKey);
 
-    private static TelegramClientDeviceProfile[] GetProfilesForApiId(int apiId) => apiId switch
+    internal static TelegramClientDeviceProfile ForPlatform(string platform, string stableKey) => platform switch
     {
-        6 => AndroidProfiles,
-        2834 => MacOsProfiles,
-        2040 => DesktopProfiles,
-        _ => AndroidProfiles
+        TelegramApiPlatform.Android => PickProfile(AndroidProfiles, stableKey),
+        TelegramApiPlatform.MacOs => PickProfile(MacOsProfiles, stableKey),
+        TelegramApiPlatform.Desktop => PickProfile(DesktopProfiles, stableKey),
+        _ => throw new ArgumentException("此 API 申请平台没有可用的设备指纹")
     };
 
-    private static TelegramClientDeviceProfile PickProfile(TelegramClientDeviceProfile[] profiles, string stableKey)
+    internal static T PickProfile<T>(IReadOnlyList<T> profiles, string stableKey)
     {
         if (string.IsNullOrWhiteSpace(stableKey))
             stableKey = "telegram-panel";
 
         var hash = StableHash(stableKey.Trim());
-        var index = hash % profiles.Length;
+        var index = hash % profiles.Count;
         return profiles[index];
     }
 

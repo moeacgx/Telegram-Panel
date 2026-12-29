@@ -91,7 +91,7 @@ public sealed class ManualLoginErrorFeedbackTests
                 90173,
                 "+8613800000000",
                 new AccountProxyResolution(null, false),
-                new TelegramApiCredentials(12345, "0123456789abcdef0123456789abcdef"));
+                new TelegramApiCredentials(6, "0123456789abcdef0123456789abcdef"));
             return (result, pool, logger);
         }
         finally

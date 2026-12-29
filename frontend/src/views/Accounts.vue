@@ -202,18 +202,15 @@
           <el-form-item label="当前保存的二级密码">
             <el-input v-model="details.form.twoFactorPassword" type="text" autocomplete="off" />
           </el-form-item>
-          <el-form-item label="设备指纹">
-            <el-select v-model="details.form.deviceProfileKey" class="full" filterable :loading="profilesLoading" :disabled="profilesLoading">
-              <el-option label="跟随系统默认" value="" />
-              <el-option label="随机设备指纹" value="random" />
-              <el-option
-                v-for="profileOption in deviceProfiles"
-                :key="profileOption.key"
-                :label="`${profileOption.name} · ${profileOption.family}`"
-                :value="profileOption.key"
-              />
-            </el-select>
-            <div class="form-hint no-offset">仅影响该账号后续 Telegram 客户端连接；留空时使用系统默认，选择随机时会按账号稳定选取画像。</div>
+          <el-form-item label="固定设备指纹">
+            <div v-if="details.account.deviceProfile">
+              <div class="cell-main">{{ details.account.deviceProfile.deviceModel }} · {{ details.account.deviceProfile.systemVersion }}</div>
+              <div class="cell-sub">
+                App {{ details.account.deviceProfile.appVersion }} · 系统语言 {{ details.account.deviceProfile.systemLangCode }}
+                · 应用语言 {{ details.account.deviceProfile.langCode }}
+              </div>
+            </div>
+            <span v-else class="muted">尚未保存设备参数</span>
           </el-form-item>
         </el-form>
       </template>
@@ -755,7 +752,6 @@ import type {
   LoginEmailStatus,
   TelegramStatus,
   TelegramAuthorization,
-  TelegramDeviceProfile,
   TelegramSystemMessage,
 } from '@/api/types'
 import { formatTime } from '@/utils/format'
@@ -774,8 +770,6 @@ const categories = ref<AccountCategory[]>([])
 const dictionaries = shallowRef<DataDictionarySummary[]>([])
 const dictionariesLoading = ref(false)
 const proxies = shallowRef<OutboundProxy[]>([])
-const profilesLoading = ref(false)
-const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const warpStatus = ref<WgcfRuntimeStatus | null>(null)
 const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const batchChatMembershipRef = ref<InstanceType<typeof BatchChatMembershipDialog>>()
@@ -873,7 +867,6 @@ const details = reactive({
   form: {
     remark: '',
     twoFactorPassword: '',
-    deviceProfileKey: '',
   },
 })
 
@@ -1035,16 +1028,6 @@ async function reload() {
 async function loadCategories() {
   categories.value = await panelApi.accountCategories()
 }
-async function loadDeviceProfiles() {
-  if (profilesLoading.value) return
-  profilesLoading.value = true
-  try {
-    deviceProfiles.value = (await panelApi.deviceProfiles()).items
-  } finally {
-    profilesLoading.value = false
-  }
-}
-
 async function loadDictionaries() {
   if (dictionariesLoading.value) return
   dictionariesLoading.value = true
@@ -1186,7 +1169,6 @@ async function openDetails(row: Row) {
   details.account = null
   details.loginEmailStatusText = '正在读取…'
   details.loginEmailHint = ''
-  void loadDeviceProfiles().catch(() => { deviceProfiles.value = [] })
   // 邮箱状态可能需要访问 Telegram，账号本地资料先显示。
   void panelApi.loginEmailStatus(row.id).catch(() => null).then(status => {
     if (version !== detailVersion || !details.visible) return
@@ -1199,7 +1181,6 @@ async function openDetails(row: Row) {
     details.account = account
     details.form.remark = account.remark || ''
     details.form.twoFactorPassword = account.twoFactorPassword || ''
-    details.form.deviceProfileKey = account.deviceProfileKey || ''
   } finally {
     if (version === detailVersion) details.loading = false
   }
@@ -1218,7 +1199,6 @@ async function saveDetails() {
       remark: details.form.remark,
       twoFactorPassword: details.form.twoFactorPassword,
       categoryId: details.account.categoryId ?? null,
-      deviceProfileKey: details.form.deviceProfileKey,
     })
     ElMessage.success('账号详情已保存')
     details.visible = false

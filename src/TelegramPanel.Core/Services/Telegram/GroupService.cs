@@ -1093,7 +1093,8 @@ public class GroupService : IGroupService
                 sqliteSessionPath: absoluteSessionPath,
                 logger: _logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                deviceProfile: TelegramDeviceBinding.ForAccount(account, _configuration, _sessionPathResolver).Profile
             );
 
             if (!converted.Ok)

@@ -2,14 +2,14 @@
   <el-select-v2 v-model="value" :options="options">
     <template #label="{ label }">
       <span v-if="value" class="tg-identity compact">
-        <TelegramAvatar kind="account" :id="value" :name="selectedName || String(label)" :size="24" />
+        <TelegramAvatar v-if="!hideAvatar" kind="account" :id="value" :name="selectedName || String(label)" :size="24" />
         <span class="label-text">{{ label }}</span>
       </span>
       <template v-else>{{ label }}</template>
     </template>
     <template #default="{ item }">
       <span v-if="item.value" class="tg-identity compact">
-        <TelegramAvatar kind="account" :id="item.value" :name="item.name" :size="24" />
+        <TelegramAvatar v-if="!hideAvatar" kind="account" :id="item.value" :name="item.name" :size="24" />
         <span class="label-text">{{ item.label }}</span>
       </span>
       <span v-else>{{ item.label }}</span>
@@ -28,6 +28,7 @@ const value = defineModel<number | null>()
 const props = defineProps<{
   accounts: AccountIdentity[]
   showPhone?: boolean
+  hideAvatar?: boolean
   requireUsername?: boolean
   defaultLabel?: string
   defaultDisabled?: boolean

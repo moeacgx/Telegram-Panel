@@ -11,8 +11,9 @@
     <el-card shadow="never" class="page-card">
       <template #header>设备指纹目录</template>
       <el-form label-position="top">
-        <el-form-item label="默认设备指纹">
+        <el-form-item label="新账号默认设备指纹">
           <el-select v-model="defaultDeviceProfileKey" class="full" filterable :disabled="loading || saving">
+            <el-option label="跟随 API 申请平台" value="auto" />
             <el-option label="随机设备指纹" value="random" />
             <el-option
               v-for="profile in deviceProfiles"
@@ -21,13 +22,16 @@
               :value="profile.key"
             />
           </el-select>
-          <div v-if="randomDeviceProfileSelected" class="muted mt-2">
-            按账号/会话稳定随机选择适合当前 API 的内置画像，避免所有新账号共用同一设备参数。
+          <div v-if="defaultDeviceProfileKey === 'auto'" class="muted mt-2">
+            先按权重分配 API，再按申请平台匹配默认设备。桌面版优先使用 Windows 模板。
+          </div>
+          <div v-else-if="randomDeviceProfileSelected" class="muted mt-2">
+            每个新账号在 API 申请平台内随机选择一次，之后使用保存的设备参数。
           </div>
           <div v-else-if="selectedDeviceProfile" class="muted mt-2">
-            {{ selectedDeviceProfile.deviceModel }} · {{ selectedDeviceProfile.systemVersion }} · App {{ selectedDeviceProfile.appVersion }}
+            {{ selectedDeviceProfile.deviceModel }} · {{ selectedDeviceProfile.systemVersion }} · App {{ selectedDeviceProfile.appVersion }}。只分配与此模板匹配的 API。
           </div>
-          <div class="muted mt-2">这里管理 Telegram 客户端的设备画像目录和新账号/导入/连接使用的默认项；单个账号仍可在账号详情里单独覆盖。</div>
+          <div class="muted mt-2">已有账号的设备参数已固定，可在账号详情查看。</div>
         </el-form-item>
       </el-form>
 
@@ -85,7 +89,7 @@ async function load() {
     const data = await panelApi.deviceProfiles()
     localConfigPath.value = data.localConfigPath
     deviceProfiles.value = data.items
-    defaultDeviceProfileKey.value = data.defaultKey || data.items[0]?.key || ''
+    defaultDeviceProfileKey.value = data.defaultKey || 'auto'
   } finally {
     loading.value = false
   }

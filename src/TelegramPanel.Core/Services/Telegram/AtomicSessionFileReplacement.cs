@@ -26,6 +26,8 @@ internal sealed class AtomicSessionFileReplacement : IDisposable
 
     public string StagingPath { get; }
 
+    public bool IsApplied => _applied;
+
     public string? BackupPath { get; private set; }
 
     public Exception? CleanupError { get; private set; }

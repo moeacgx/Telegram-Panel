@@ -495,22 +495,20 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 }
 ```
 
-`profiles` 省略时保留当前 API 配置池；传空数组表示清空配置池。系统设置不再提供单独“默认 API”选择，启用中的内置官方 API 固定排在池子最顶上，保存时旧版 `apiId/apiHash` 会被前端带入配置池并清空旧字段。服务端会校验每个 ApiHash 为 32 位十六进制字符串，名称不可重复，`weight` 规范到 `1-1000`。新账号登录和不自带 API 的导入入口按启用池子顺序轮询；权重大于 1 时该配置会在轮询序列中出现对应次数。已有账号继续使用数据库中保存的 `ApiId/ApiHash`。
+`profiles` 省略时保留当前 API 配置池；传空数组表示清空配置池。系统设置不再提供单独“默认 API”选择，启用中的内置官方 API 固定排在池子最顶上，保存时旧版 `apiId/apiHash` 会被前端带入配置池并清空旧字段。服务端会校验每个 ApiHash 为 32 位十六进制字符串，名称不可重复，`weight` 规范到 `1-1000`。新账号登录和不自带 API 的导入入口按兼容平台筛选后轮询；权重大于 1 时该配置会在轮询序列中出现对应次数。已有账号继续使用数据库中保存的 `ApiId/ApiHash`。
 
 ### Telegram API 与设备画像
 
-系统设置页通过 `POST /api/panel/settings/telegram-api` 管理 Telegram API 池和设备画像配置。
-当前开发版的设备指纹页单独使用 `PUT /api/panel/settings/device-profiles`，请求体为
-`{"defaultDeviceProfileKey":"random"}` 或已启用的画像 key。缺失、未知或停用的值返回 `400`。
-成功返回 `200` 和 `success=true`，只有默认值改变时才保存对应配置并清理客户端池。
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。后台请求需要管理员登录。`POST /api/panel/settings/telegram-api` 管理 API 池，`GET /api/panel/settings/device-profiles` 返回 `items`、`defaultKey`、`localConfigPath`、`effectiveApiId` 和 `hasUsableApi`。
 
-`GET /api/panel/settings/device-profiles` 返回 `items`、`defaultKey`、`localConfigPath`、`effectiveApiId`
-和 `hasUsableApi`。手动登录和导入页用最后两项判断 Telegram API 可用性。保留值 `random`
-表示按账号或会话稳定随机选取画像，界面将它作为下拉首项单独显示。完整 API 池仍通过 `GET /api/panel/settings` 获取。
+- `GET /api/panel/settings` 中的 `telegram.knownApiPlatforms` 按 API ID 返回只读平台映射。`telegram.profiles[].platform` 和旧单项 `telegram.apiPlatform` 使用 `desktop`、`android`、`ios`、`macos`、`unknown`、`web` 或 `other`。后三种状态跳过新账号轮询。`hasUsableApi` 表示存在可分配项。
+- `POST /api/panel/settings/telegram-api` 接受上述 `profiles[].platform` 和旧单项 `apiPlatform`。已知 API 以固定平台为准。旧请求省略平台时按相同 ID、Hash 保留原值，传 `unknown` 可明确标为待补选。非法平台及同一自建 API 的冲突声明返回 `400`。省略 `defaultDeviceProfileKey` 时保留现有默认选择。
+- `PUT /api/panel/settings/device-profiles` 接受 `{"defaultDeviceProfileKey":"auto"}`、`random` 或已启用的画像键。缺失、未知或停用的值返回 `400`。成功返回 `200` 和 `success=true`，默认选择只影响新绑定。
+- `GET /api/panel/accounts/{id}` 返回来源 `deviceProfileKey` 和只读 `deviceProfile`，后者含 `deviceModel`、`systemVersion`、`appVersion`、`systemLangCode`、`langCode`。更新账号时省略设备字段。`PUT` 兼容相同键和 `null`，尝试更换或清空已绑定的键返回 `400`。
+- `POST /api/panel/accounts/login/start` 按手机号匹配原账号。`POST /api/panel/accounts/login/qr/start` 在重登时传 `accountId`，取自 `GET /api/panel/accounts/login/options` 的 `id`。新账号省略该值。重生成时保留原 `loginId`、账号和出口。授权与目标不一致时返回业务失败，保留原账号会话。
+- 登录、新账号导入可传 `deviceProfileKey`，留空使用当时的默认画像。`auto` 按 API 申请平台匹配设备，`random` 在该平台内随机选择一次。显式指定模板时仅选择兼容 API。`POST /api/panel/accounts/import/zip`、`POST /api/panel/accounts/import/session-files` 使用 multipart 字段，`POST /api/panel/accounts/import/string-session` 使用 JSON。后两者可用 `accountId` 指定已有账号。指定时仅支持一个 Session 文件。已有账号优先沿用保存的参数。新账号导入自带 API 的包前须有已知平台或本地同凭据的平台声明，包内设备冲突会返回导入失败。
 
-`PUT /api/panel/accounts/{id}` 的请求可携带 `deviceProfileKey`：传画像 key 表示绑定该账号，传 `random` 表示该账号后续按稳定随机画像连接，传空字符串表示清除绑定并跟随系统默认。`GET /api/panel/accounts/{id}` 返回 `deviceProfileKey`。`POST /api/panel/accounts/import/zip`、`POST /api/panel/accounts/import/session-files` 的 multipart 字段名为 `deviceProfileKey`；StringSession JSON 请求同名字段。`POST /api/panel/accounts/login/start` 与 `POST /api/panel/accounts/login/qr/start` 也接受 `deviceProfileKey`，在发送验证码或生成二维码前应用该画像，并在登录成功后保存到账号。未知或停用 key 返回 `400` 或业务失败响应，不会修改账号。
-
-成功判据是保存后重新读取账号详情仍返回该 key，清空后返回 `null`；画像只影响客户端设备字段，不改变 API 凭据、代理策略或 Session 文件格式。数据库列由 `20260818090000_AddAccountDeviceProfileKey` 迁移创建。
+验收时对比登录前后的账号详情，五项参数应相同。出现业务失败时核对所选内部 ID、导出包 API 和原账号身份。升级和回滚见[更新指南](../getting-started/update.md)。
 
 `POST /api/panel/settings/username` 的以下合同适用于 v1.31.42 及以上版本。调用方必须
 已经通过管理员 Cookie 认证，请求 JSON 必须提供 `currentPassword` 和 `newUsername`。

@@ -127,10 +127,14 @@
           </el-form>
 
           <template v-else-if="item.key === 'telegram'">
+            <el-alert v-if="fixedDefaultDevice" type="info" :closable="false" show-icon class="mb-3">
+              <template #title>默认使用「{{ fixedDefaultDevice }}」，新账号只会分配匹配此设备的 API。</template>
+              <el-link type="primary" @click="router.push('/device-profiles')">前往设备指纹，改为跟随 API 申请平台</el-link>
+            </el-alert>
             <el-form label-position="top">
               <div class="api-profile-row built-in-api-profile">
                 <div class="api-profile-title">
-                  <span>内置官方 API</span>
+                  <span>内置官方 API · Android</span>
                   <el-switch v-model="telegram.officialApiEnabled" active-text="启用" inactive-text="停用" />
                 </div>
                 <el-row :gutter="8">
@@ -165,7 +169,7 @@
                   </el-col>
                   <el-col :xs="24" :sm="5">
                     <el-form-item label="ApiId">
-                      <el-input v-model="profile.apiId" />
+                    <el-input v-model="profile.apiId" @change="profile.platform = knownApiPlatform(profile.apiId) || 'unknown'" />
                     </el-form-item>
                   </el-col>
                   <el-col :xs="24" :sm="6">
@@ -184,20 +188,34 @@
                     </el-form-item>
                   </el-col>
                 </el-row>
-                <el-form-item label="备注">
-                  <el-input v-model="profile.notes" placeholder="可选" />
-                </el-form-item>
+                <el-row :gutter="8">
+                  <el-col :xs="24" :sm="10">
+                    <el-form-item label="申请平台">
+                      <el-select v-model="profile.platform" class="full" :disabled="!!knownApiPlatform(profile.apiId)">
+                        <el-option v-for="choice in apiPlatforms" :key="choice.value" :label="choice.label" :value="choice.value" />
+                      </el-select>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :sm="14">
+                    <el-form-item label="备注">
+                      <el-input v-model="profile.notes" placeholder="可选" />
+                    </el-form-item>
+                  </el-col>
+                </el-row>
+                <el-alert v-if="profile.enabled && !canAssignApi(profile.platform)" type="warning" :closable="false" show-icon
+                  :title="profile.platform === 'unknown' ? '请按申请 API 时选择的平台补选，补选前暂停分配新账号。' : '该平台暂时没有适配的设备模板，已跳过新账号分配。'" />
                 <el-button text type="danger" @click="removeApiProfile(index)">删除此配置</el-button>
               </div>
               <el-button plain @click="addApiProfile">添加 API 配置</el-button>
             </el-form>
             <el-alert :type="settings?.telegram.hasUsableApi === false ? 'warning' : 'info'" :closable="false" show-icon class="mt-3 mb-3">
-              <template #title>当前生效 ApiId：{{ effectiveApiId || '（不可用）' }}</template>
-              <div>当前来源：{{ effectiveApiSourceLabel }}</div>
+              <template #title>{{ settings?.telegram.hasUsableApi === false ? '已保存的 API 池暂无可分配项' : '已保存的首个可用 ApiId：' + effectiveApiId }}</template>
+              <div v-if="settings?.telegram.hasUsableApi">当前来源：{{ effectiveApiSourceLabel }}</div>
             </el-alert>
             <details>
               <summary>轮询规则与旧版配置</summary>
-              <p>启用的 API 按权重轮询，内置官方 API 固定在最顶上。旧版单 API 会自动带入配置池，保存后参与轮询。</p>
+              <p>新账号默认按权重分配 API，再按申请平台匹配设备。Desktop 支持 Windows、Linux 和 macOS。手选模板时只轮询匹配的 API。</p>
+              <p>内置官方 API 固定在最顶上。已知 API 自动标注平台，已有账号沿用原 API 和设备。</p>
             </details>
           </template>
 
@@ -361,14 +379,14 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { panelApi } from '@/api/panel'
-import type { AccountOnlineMode, BucketBackupSettings, OperationResult, SettingsPayload, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
+import type { AccountOnlineMode, BucketBackupSettings, OperationResult, SettingsPayload, TelegramApiPlatform, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
 const settings = ref<SettingsPayload | null>(null)
 const cloudMail = reactive({ baseUrl: '', domain: '', token: '' })
 const cloudToken = reactive({ adminEmail: '', adminPassword: '' })
-const telegram = reactive({ officialApiEnabled: true, profiles: [] as TelegramApiProfile[] })
+const telegram = reactive({ officialApiEnabled: true, profiles: [] as TelegramApiProfile[], knownApiPlatforms: {} as Record<string, TelegramApiPlatform> })
 const ai = reactive({ endpoint: '', apiKey: '', defaultModel: '', presetModels: [] as string[], retryCount: 2 })
 const batch = reactive({ defaultDelayMs: 2000, maxConcurrent: 1, historyRetentionLimit: 0, autoRetry: false, maxRetries: 3 })
 const sync = reactive({ autoSyncEnabled: true, intervalHours: 6 })
@@ -396,6 +414,12 @@ const fallbackOfficialApiName = 'Telegram 官方 Android API'
 const officialApiId = computed(() => settings.value?.telegram.officialApiId || fallbackOfficialApiId)
 const officialApiName = computed(() => settings.value?.telegram.officialApiName || fallbackOfficialApiName)
 const effectiveApiId = computed(() => settings.value?.telegram.effectiveApiId || settings.value?.system.effectiveApiId || '')
+const fixedDefaultDevice = computed(() => {
+  const config = settings.value?.telegram
+  const key = config?.defaultDeviceProfileKey
+  if (!key || key === 'auto' || key === 'random') return ''
+  return config?.deviceProfiles?.find(profile => profile.key === key)?.name || key
+})
 const effectiveApiSourceLabel = computed(() => {
   const source = settings.value?.telegram.effectiveApiSource
   if (source === 'built_in_official') return '内置官方 API'
@@ -405,11 +429,31 @@ const effectiveApiSourceLabel = computed(() => {
   return settings.value ? '未配置' : '加载中'
 })
 
+const apiPlatforms = [
+  { value: 'unknown', label: '待补选' },
+  { value: 'desktop', label: 'Desktop（桌面版）' },
+  { value: 'android', label: 'Android' },
+  { value: 'ios', label: 'iOS' },
+  { value: 'macos', label: 'macOS 专用' },
+  { value: 'web', label: 'Web（暂不支持）' },
+  { value: 'other', label: '其他（暂不支持）' },
+] as const
+
+function knownApiPlatform(apiId?: string | null) {
+  return telegram.knownApiPlatforms[String(Number(apiId))]
+}
+
+function canAssignApi(platform?: TelegramApiPlatform | null) {
+  return platform === 'desktop' || platform === 'android' || platform === 'ios' || platform === 'macos'
+}
+
 function normalizeTelegramSettings(source: TelegramApiSettings) {
-  const profiles = (source.profiles || []).map((profile) => ({
+  const knownApiPlatforms = source.knownApiPlatforms || {}
+  const profiles = (source.profiles || []).map<TelegramApiProfile>((profile) => ({
     name: profile.name || '',
     apiId: profile.apiId || '',
     apiHash: profile.apiHash || '',
+    platform: knownApiPlatforms[String(Number(profile.apiId))] || profile.platform || 'unknown',
     enabled: profile.enabled !== false,
     weight: profile.weight || 1,
     notes: profile.notes || '',
@@ -421,12 +465,13 @@ function normalizeTelegramSettings(source: TelegramApiSettings) {
       name: '旧版单 API',
       apiId: legacyApiId,
       apiHash: legacyApiHash,
+      platform: knownApiPlatforms[String(Number(legacyApiId))] || source.apiPlatform || 'unknown',
       enabled: true,
       weight: 1,
-      notes: '从旧版单 API 自动带入，保存后参与 API 池轮询。',
+      notes: '从旧版单 API 自动带入。',
     })
   }
-  return { officialApiEnabled: source.officialApiEnabled !== false, profiles }
+  return { officialApiEnabled: source.officialApiEnabled !== false, profiles, knownApiPlatforms }
 }
 
 function sameApi(profile: TelegramApiProfile, apiId: string, apiHash: string) {
@@ -435,21 +480,19 @@ function sameApi(profile: TelegramApiProfile, apiId: string, apiHash: string) {
 }
 
 function addApiProfile() {
-  telegram.profiles.push({ name: '', apiId: '', apiHash: '', enabled: true, weight: 1, notes: '' })
+  telegram.profiles.push({ name: '', apiId: '', apiHash: '', platform: 'unknown', enabled: true, weight: 1, notes: '' })
 }
 
 function removeApiProfile(index: number) {
   telegram.profiles.splice(index, 1)
 }
 
-function saveTelegram(current: TelegramApiSettings) {
+function saveTelegram() {
   return panelApi.saveTelegramApiSettings({
     apiId: '',
     apiHash: '',
     officialApiEnabled: telegram.officialApiEnabled,
     profiles: telegram.profiles,
-    deviceProfiles: current.deviceProfiles || [],
-    defaultDeviceProfileKey: current.defaultDeviceProfileKey || null,
   })
 }
 
@@ -492,7 +535,7 @@ const items = computed<SettingItem[]>(() => {
   const data = settings.value
   if (!data) return []
   const pool = normalizeTelegramSettings(data.telegram)
-  const enabledCount = Number(pool.officialApiEnabled) + pool.profiles.filter(profile => profile.enabled).length
+  const enabledCount = Number(pool.officialApiEnabled) + pool.profiles.filter(profile => profile.enabled && canAssignApi(profile.platform)).length
   const apiUnavailable = data.telegram.hasUsableApi === false
   return [
     {
@@ -521,9 +564,9 @@ const items = computed<SettingItem[]>(() => {
     },
     {
       key: 'telegram', group: 'Telegram API', icon: 'code', title: 'Telegram API 池',
-      description: '管理内置官方 API 和自定义 API 的轮询顺序', keywords: 'ApiId ApiHash 权重 备注 添加 API 配置',
-      warning: apiUnavailable, value: apiUnavailable ? '当前不可用' : `${enabledCount} 个已启用`,
-      save: () => saveTelegram(data.telegram),
+      description: '设置申请平台和新账号分配权重', keywords: 'ApiId ApiHash 申请平台 桌面 Android iOS 权重 备注 添加 API 配置',
+      warning: apiUnavailable, value: apiUnavailable ? '暂无可分配项' : `${enabledCount} 个可分配`,
+      save: saveTelegram,
     },
     {
       key: 'batch', group: '任务与时区', icon: 'layers', title: '批量操作',

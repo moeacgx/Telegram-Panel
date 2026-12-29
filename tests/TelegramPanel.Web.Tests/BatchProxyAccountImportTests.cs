@@ -24,6 +24,62 @@ public sealed class BatchProxyAccountImportTests
     private const string ApiHash = "0123456789abcdef0123456789abcdef";
 
     [Fact]
+    public async Task 压缩包恢复导出的设备且再次导入不能覆盖本地绑定()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync();
+        var config = new ConfigurationBuilder().Build();
+        var original = TelegramDeviceBinding.Create(config, new(12345, ApiHash) { Platform = "desktop" }, "windows-default");
+        var other = TelegramDeviceBinding.Create(config, new(12345, ApiHash) { Platform = "android" }, "android-default");
+        var direct = new AccountProxyBindingInput("direct");
+        const string phone = "12025550108";
+        foreach (var device in new[] { original, other })
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                api_id = 12345, api_hash = ApiHash, phone, user_id = 108, device_profile = device
+            });
+            await using var zip = CreateAccountZip(new ZipAccount("test/account.json", json));
+            var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+                "account.zip", zip, proxyBinding: direct, deviceProfileKey: "macos-default"));
+            Assert.True(result.Success, result.Error);
+            var account = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+            Assert.Equal(original.Key, account.DeviceProfileKey);
+            Assert.Equal(original.Profile, TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot));
+        }
+
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        var mismatched = System.Text.Json.JsonSerializer.Serialize(new { api_id = 54321, api_hash = ApiHash, phone, user_id = 108 });
+        await using var badZip = CreateAccountZip(new ZipAccount("wrong/account.json", mismatched));
+        var failure = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync("other.zip", badZip, proxyBinding: direct));
+        Assert.False(failure.Success);
+        Assert.Contains("原有 API 不匹配", failure.Error);
+        Assert.Equal("session-for-test/account.json", await File.ReadAllTextAsync(stored.SessionPath));
+        Assert.True((await fixture.Db.Accounts.AsNoTracking().SingleAsync()).IsActive);
+    }
+
+    [Fact]
+    public async Task 压缩包设备与申请平台冲突或凭据未匹配时在首次连接前停止()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync();
+        var iphone = new TelegramDeviceBinding("ios-default", new("10.15.0", "iPhone 15", "iOS 17.5", "en-US", "en"));
+        foreach (var hash in new[] { ApiHash, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                api_id = 12345, api_hash = hash, phone = "12025550110", user_id = 110, device_profile = iphone
+            });
+            await using var zip = CreateAccountZip(new ZipAccount("conflict/account.json", json));
+            var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+                "account.zip", zip, proxyBinding: new AccountProxyBindingInput("direct")));
+            Assert.False(result.Success);
+            Assert.Contains(hash == ApiHash ? "不匹配" : "补选", result.Error);
+        }
+        Assert.Equal(0, fixture.Importer.ImportCount);
+        Assert.Equal(0, fixture.ClientPool.GetOrCreateCount);
+        Assert.Empty(await fixture.Db.Accounts.ToListAsync());
+    }
+
+    [Fact]
     public async Task 纯Tdata使用内置官方Api时解析失败仍无副作用()
     {
         await using var fixture = await BatchImportFixture.CreateAsync();
@@ -723,7 +779,11 @@ public sealed class BatchProxyAccountImportTests
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["Telegram:SessionsPath"] = sessionsPath
+                    ["Telegram:SessionsPath"] = sessionsPath,
+                    ["Telegram:ApiProfiles:0:ApiId"] = "12345",
+                    ["Telegram:ApiProfiles:0:ApiHash"] = ApiHash,
+                    ["Telegram:ApiProfiles:0:Platform"] = "desktop",
+                    ["Telegram:ApiProfiles:0:Enabled"] = "false"
                 })
                 .Build();
             var events = new ConcurrentQueue<string>();

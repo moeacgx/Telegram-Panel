@@ -561,23 +561,20 @@ public static class PanelAdminApiEndpoints
     private static async Task<IResult> UpdateAccountAsync(
         int id,
         UpdateAccountRequestDto request,
-        AccountManagementService accountManagement,
-        IConfiguration configuration)
+        AccountManagementService accountManagement)
     {
         var account = await accountManagement.GetForOperationAsync(id);
         if (account == null)
             return Results.NotFound(new OperationResultDto(false, "账号不存在"));
 
+        if (request.DeviceProfileKey != null && !string.Equals(
+                request.DeviceProfileKey.Trim(), account.DeviceProfileKey ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest(new OperationResultDto(false, "该账号的设备参数已固定，无法切换或清空画像"));
+
         account.Remark = NormalizeRemark(request.Remark);
         account.TwoFactorPassword = NormalizeNullable(request.TwoFactorPassword);
         if (request.CategoryId.HasValue)
             account.CategoryId = request.CategoryId.Value <= 0 ? null : request.CategoryId.Value;
-        if (request.DeviceProfileKey != null)
-        {
-            if (!TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, request.DeviceProfileKey, out var profileKey))
-                return Results.BadRequest(new OperationResultDto(false, "设备指纹不存在或已停用"));
-            account.DeviceProfileKey = profileKey;
-        }
         await accountManagement.UpdateAccountAsync(account);
         return Results.Ok(ToDetailDto(account));
     }
@@ -1954,8 +1951,6 @@ public static class PanelAdminApiEndpoints
         if (!httpRequest.HasFormContentType)
             return Results.BadRequest(new OperationResultDto(false, "请使用 multipart/form-data 上传 session 文件"));
 
-
-
         var form = await httpRequest.ReadFormAsync(cancellationToken);
         var files = form.Files.GetFiles("files");
         if (files.Count == 0)
@@ -1963,6 +1958,11 @@ public static class PanelAdminApiEndpoints
         if (files.Any(x => x.Length > 10L * 1024 * 1024))
             return Results.BadRequest(new OperationResultDto(false, "单个 Session 文件不能超过 10MB"));
 
+        var accountId = ParseNullableInt(form["accountId"]);
+        if (!string.IsNullOrWhiteSpace(form["accountId"]) && accountId == null)
+            return Results.BadRequest(new OperationResultDto(false, "请选择有效的已有账号"));
+        if (accountId.HasValue && files.Count != 1)
+            return Results.BadRequest(new OperationResultDto(false, "选择已有账号时请只上传该账号的一个 Session 文件"));
         var categoryId = ParseNullableInt(form["categoryId"]);
         var deviceProfileKey = NormalizeNullable(form["deviceProfileKey"]);
         var proxyBinding = ParseImportProxyBinding(form["proxyStrategy"], form["proxyId"],
@@ -1983,7 +1983,7 @@ public static class PanelAdminApiEndpoints
         }
         var importFiles = new List<AccountImportFile>();
         foreach (var file in files)
-            importFiles.Add(new AccountImportFile(file.FileName, file.OpenReadStream()));
+            importFiles.Add(new AccountImportFile(file.FileName, file.OpenReadStream()) { AccountId = accountId });
 
         try
         {
@@ -2008,8 +2008,6 @@ public static class PanelAdminApiEndpoints
         AccountManagementService accountManagement,
         CancellationToken cancellationToken)
     {
-
-
         var sessionString = (request.SessionString ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(sessionString))
             return Results.BadRequest(new OperationResultDto(false, "请填写 StringSession"));
@@ -2029,7 +2027,8 @@ public static class PanelAdminApiEndpoints
             request.CategoryId,
             proxyBinding,
             cancellationToken,
-            request.DeviceProfileKey);
+            request.DeviceProfileKey,
+            request.AccountId);
         return Results.Ok(await BuildImportResponseAsync(new[] { result }, accountManagement));
     }
 
@@ -2052,9 +2051,9 @@ public static class PanelAdminApiEndpoints
         IConfiguration configuration,
         CancellationToken cancellationToken)
     {
-
-
-        var phone = (request.Phone ?? string.Empty).Trim();
+        var phone = PhoneNumberFormatter.NormalizeToDigits(request.Phone);
+        if (phone.StartsWith("00", StringComparison.Ordinal))
+            phone = phone[2..];
         if (string.IsNullOrWhiteSpace(phone))
             return Results.BadRequest(new OperationResultDto(false, "请输入手机号（包含国家代码）"));
 
@@ -2065,16 +2064,6 @@ public static class PanelAdminApiEndpoints
                 request.LoginId,
                 loginProxy,
                 accountManagement);
-        TelegramApiCredentials apiCredentials;
-        try
-        {
-            var existingAccount = await accountManagement.GetAccountByPhoneAsync(phone);
-            apiCredentials = await apiProfilePool.SelectForAccountAsync(existingAccount, accountManagement);
-        }
-        catch (Exception ex)
-        {
-            return Results.BadRequest(new OperationResultDto(false, ex.Message));
-        }
         AccountLoginProxyStateLease? reuseLease = null;
         AccountLoginProxyState proxyState;
         try
@@ -2085,6 +2074,8 @@ public static class PanelAdminApiEndpoints
                     loginId,
                     request.ProxyStrategy,
                     request.ProxyId);
+                if (reuseLease.State.Login?.Phone != phone)
+                    throw new ArgumentException("当前登录已绑定其他账号，请先重置登录");
                 try
                 {
                     await accountService.ReleaseClientStrictAsync(loginId);
@@ -2105,6 +2096,8 @@ public static class PanelAdminApiEndpoints
             }
             else
             {
+                var existing = await accountManagement.GetAccountByPhoneAsync(phone);
+                var login = apiProfilePool.PrepareLogin(existing, request.DeviceProfileKey, phone);
                 proxyState = await loginProxy.PrepareAsync(
                     loginId,
                     request.ProxyStrategy,
@@ -2112,7 +2105,8 @@ public static class PanelAdminApiEndpoints
                     cancellationToken,
                     request.DeviceProfileKey,
                     request.AcceptWarpTerms,
-                    request.WarpRequestId);
+                    request.WarpRequestId,
+                    login);
             }
         }
         catch (Exception ex) when (IsLoginProxyInputError(ex))
@@ -2150,8 +2144,7 @@ public static class PanelAdminApiEndpoints
                 loginId,
                 phone,
                 proxyState.Resolution,
-                apiCredentials,
-                proxyState.DeviceProfileKey);
+                proxyState.Login!);
         }
         catch (Exception ex) when (IsLoginProxyInputError(ex))
         {
@@ -2193,8 +2186,6 @@ public static class PanelAdminApiEndpoints
         IConfiguration configuration,
         CancellationToken cancellationToken)
     {
-
-
         var reuseLoginId = request.LoginId > 0 && loginProxy.HasState(request.LoginId);
         var loginId = reuseLoginId
             ? request.LoginId
@@ -2202,15 +2193,6 @@ public static class PanelAdminApiEndpoints
                 request.LoginId,
                 loginProxy,
                 accountManagement);
-        TelegramApiCredentials apiCredentials;
-        try
-        {
-            apiCredentials = await apiProfilePool.SelectForNewAccountAsync(accountManagement);
-        }
-        catch (Exception ex)
-        {
-            return Results.Ok(new AccountQrLoginResponseDto(false, request.LoginId, "failed", ex.Message, null, null, null));
-        }
         AccountLoginProxyStateLease? reuseLease = null;
         AccountLoginProxyState proxyState;
         try
@@ -2221,6 +2203,8 @@ public static class PanelAdminApiEndpoints
                     loginId,
                     request.ProxyStrategy,
                     request.ProxyId);
+                if (reuseLease.State.Login is not { Phone: null } frozen || frozen.AccountId != request.AccountId)
+                    throw new ArgumentException("二维码已绑定原账号，请先取消后再切换账号");
                 try
                 {
                     await accountService.CancelQrLoginStrictAsync(loginId);
@@ -2243,6 +2227,13 @@ public static class PanelAdminApiEndpoints
             }
             else
             {
+                Account? existing = null;
+                if (request.AccountId.HasValue)
+                {
+                    existing = await accountManagement.GetForOperationAsync(request.AccountId.Value, cancellationToken)
+                        ?? throw new ArgumentException("选择的账号已不存在，请重新选择");
+                }
+                var login = apiProfilePool.PrepareLogin(existing, request.DeviceProfileKey);
                 proxyState = await loginProxy.PrepareAsync(
                     loginId,
                     request.ProxyStrategy,
@@ -2250,7 +2241,8 @@ public static class PanelAdminApiEndpoints
                     cancellationToken,
                     request.DeviceProfileKey,
                     request.AcceptWarpTerms,
-                    request.WarpRequestId);
+                    request.WarpRequestId,
+                    login);
             }
         }
         catch (Exception ex) when (IsLoginProxyInputError(ex))
@@ -2272,8 +2264,7 @@ public static class PanelAdminApiEndpoints
             result = await accountService.StartQrLoginAsync(
                 loginId,
                 proxyState.Resolution,
-                apiCredentials,
-                proxyState.DeviceProfileKey);
+                proxyState.Login!);
         }
         catch
         {
@@ -2346,28 +2337,11 @@ public static class PanelAdminApiEndpoints
     }
 
     private static async Task<IResult> CancelAccountQrLoginAsync(
-        AccountLoginSessionRequestDto request,
-        IAccountService accountService,
-        AccountLoginProxyCoordinator loginProxy)
+        AccountLoginSessionRequestDto request, AccountLoginProxyCoordinator loginProxy)
     {
-        if (request.LoginId > 0)
-        {
-            try
-            {
-                await accountService.CancelQrLoginStrictAsync(request.LoginId);
-            }
-            catch (Exception ex)
-            {
-                return Results.BadRequest(new OperationResultDto(
-                    false,
-                    $"旧二维码登录客户端无法安全停止，已保留冻结路由：{ex.Message}"));
-            }
-
-            if (!await TryAbandonLoginAsync(loginProxy, request.LoginId))
-                return Results.BadRequest(new OperationResultDto(false,
-                    "登录临时出口清理未完成，已保留冻结状态，请重试取消", "LOGIN_CLEANUP_PENDING"));
-        }
-
+        if (request.LoginId > 0 && !await TryAbandonLoginAsync(loginProxy, request.LoginId))
+            return Results.BadRequest(new OperationResultDto(false,
+                "登录临时出口清理未完成，已保留冻结状态，请重试取消", "LOGIN_CLEANUP_PENDING"));
         return Results.Ok(new OperationResultDto(true, "扫码登录会话已取消"));
     }
 
@@ -2454,28 +2428,11 @@ public static class PanelAdminApiEndpoints
     }
 
     private static async Task<IResult> ResetAccountLoginAsync(
-        AccountLoginSessionRequestDto request,
-        IAccountService accountService,
-        AccountLoginProxyCoordinator loginProxy)
+        AccountLoginSessionRequestDto request, AccountLoginProxyCoordinator loginProxy)
     {
-        if (request.LoginId > 0)
-        {
-            try
-            {
-                await accountService.ReleaseClientStrictAsync(request.LoginId);
-            }
-            catch (Exception ex)
-            {
-                return Results.BadRequest(new OperationResultDto(
-                    false,
-                    $"旧登录客户端无法安全停止，已保留冻结路由：{ex.Message}"));
-            }
-
-            if (!await TryAbandonLoginAsync(loginProxy, request.LoginId))
-                return Results.BadRequest(new OperationResultDto(false,
-                    "登录临时出口清理未完成，已保留冻结状态，请重试释放", "LOGIN_CLEANUP_PENDING"));
-        }
-
+        if (request.LoginId > 0 && !await TryAbandonLoginAsync(loginProxy, request.LoginId))
+            return Results.BadRequest(new OperationResultDto(false,
+                "登录临时出口清理未完成，已保留冻结状态，请重试释放", "LOGIN_CLEANUP_PENDING"));
         return Results.Ok(new OperationResultDto(true, "登录会话已释放"));
     }
 
@@ -2516,7 +2473,11 @@ public static class PanelAdminApiEndpoints
                 telegramApiStatus.EffectiveApiName,
                 TelegramApiProfilePool.OfficialAndroidApiId.ToString(CultureInfo.InvariantCulture),
                 TelegramApiProfilePool.OfficialAndroidApiName,
-                telegramApiStatus.HasUsableApi),
+                telegramApiStatus.HasUsableApi)
+            {
+                ApiPlatform = TelegramApiPlatform.Normalize(int.TryParse(configuration["Telegram:ApiId"], out var legacyId) ? legacyId : 0,
+                    configuration["Telegram:ApiPlatform"])
+            },
             GlobalProxy: ReadGlobalProxySettings(configuration),
             CloudMail: new CloudMailSettingsDto(configuration["CloudMail:BaseUrl"] ?? "", configuration["CloudMail:Domain"] ?? "", configuration["CloudMail:Token"] ?? ""),
             Ai: new AiSettingsDto(
@@ -2565,7 +2526,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> SaveDefaultDeviceProfileAsync(
         DefaultDeviceProfileRequest request, IConfiguration configuration, IWebHostEnvironment environment,
-        ITelegramClientPool clients, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.DefaultDeviceProfileKey)
             || !TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, request.DefaultDeviceProfileKey, out var key))
@@ -2574,11 +2535,10 @@ public static class PanelAdminApiEndpoints
         if (TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration) == key)
             return Results.Ok(new OperationResultDto(true, "当前已使用该默认设备指纹"));
 
-        var root = await LoadLocalConfigRootAsync(LocalConfigFile.ResolvePath(configuration, environment));
-        EnsureObject(root, "Telegram")["DefaultDeviceProfileKey"] = key;
-        await SaveLocalRootAsync(configuration, environment, root, cancellationToken);
-        await clients.RemoveAllClientsAsync();
-        return Results.Ok(new OperationResultDto(true, "默认设备指纹已保存，Telegram 客户端缓存已清理"));
+        await LocalConfigFile.UpdateSectionAsync(LocalConfigFile.ResolvePath(configuration, environment),
+            "Telegram", telegram => telegram["DefaultDeviceProfileKey"] = key, cancellationToken);
+        ReloadConfiguration(configuration);
+        return Results.Ok(new OperationResultDto(true, "默认设备指纹已保存，仅用于新账号"));
     }
 
     private static async Task<IResult> GetVersionInfoAsync(AppSelfUpdateService selfUpdate, CancellationToken cancellationToken)
@@ -2617,15 +2577,14 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(new UpdateModeResultDto(true, mode, "更新方式已保存，重启面板后生效"));
     }
 
-    private static async Task<IResult> SaveTelegramApiSettingsAsync(
+    internal static async Task<IResult> SaveTelegramApiSettingsAsync(
         TelegramApiSettingsDto request,
         IConfiguration configuration,
         IWebHostEnvironment environment,
-        ITelegramClientPool telegramClientPool,
         CancellationToken cancellationToken)
     {
         var requestedProfiles = request.Profiles ?? ReadTelegramApiProfiles(configuration);
-        var profiles = NormalizeTelegramApiProfiles(requestedProfiles, out var profileError);
+        var profiles = NormalizeTelegramApiProfiles(configuration, requestedProfiles, out var profileError);
         if (profileError != null)
             return Results.BadRequest(new OperationResultDto(false, profileError));
 
@@ -2636,24 +2595,17 @@ public static class PanelAdminApiEndpoints
                 return Results.BadRequest(new OperationResultDto(false, "旧版单 API ID 格式错误"));
             if (!TelegramApiConfigValidator.TryNormalizeApiHash(defaultApiHashText, out var apiHash, out var reason))
                 return Results.BadRequest(new OperationResultDto(false, $"旧版单 API Hash 无效：{reason}"));
-            request = request with { ApiId = apiId.ToString(CultureInfo.InvariantCulture), ApiHash = apiHash };
-        }
-        var root = await LoadLocalConfigRootAsync(LocalConfigFile.ResolvePath(configuration, environment));
-        var telegram = EnsureObject(root, "Telegram");
-        if (hasDefaultApi)
-        {
-            telegram["ApiId"] = int.Parse(request.ApiId, CultureInfo.InvariantCulture);
-            telegram["ApiHash"] = request.ApiHash;
-        }
-        else
-        {
-            telegram["ApiId"] = 0;
-            telegram["ApiHash"] = string.Empty;
+            var platform = request.ApiPlatform == null
+                ? TelegramApiProfilePool.FindPlatform(configuration, apiId, apiHash)
+                : TelegramApiPlatform.Normalize(apiId, request.ApiPlatform);
+            if (!TelegramApiPlatform.IsSelectable(platform))
+                return Results.BadRequest(new OperationResultDto(false, "旧版单 API 的申请平台无效"));
+            if (profiles.Any(p => p.ApiId == apiId && p.Platform != platform))
+                return Results.BadRequest(new OperationResultDto(false, "旧版单 API 和 API 池中同一 API 的申请平台不一致"));
+            request = request with { ApiId = apiId.ToString(CultureInfo.InvariantCulture), ApiHash = apiHash, ApiPlatform = platform };
         }
         if (!TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, request.DefaultDeviceProfileKey, out var selectedDeviceProfileKey))
             return Results.BadRequest(new OperationResultDto(false, "默认设备指纹不存在或已停用"));
-        telegram["DefaultDeviceProfileKey"] = selectedDeviceProfileKey ?? TelegramDeviceProfileCatalog.DefaultProfileKey;
-        telegram["OfficialApiEnabled"] = request.OfficialApiEnabled;
         var normalizedProfiles = new JsonArray();
         foreach (var profile in profiles)
         {
@@ -2662,15 +2614,27 @@ public static class PanelAdminApiEndpoints
                 ["Name"] = profile.Name,
                 ["ApiId"] = profile.ApiId,
                 ["ApiHash"] = profile.ApiHash,
+                ["Platform"] = profile.Platform,
                 ["Enabled"] = profile.Enabled,
                 ["Weight"] = profile.Weight,
                 ["Notes"] = profile.Notes
             });
         }
-        telegram["ApiProfiles"] = normalizedProfiles;
-        await SaveLocalRootAsync(configuration, environment, root, cancellationToken);
-        await telegramClientPool.RemoveAllClientsAsync();
-        return Results.Ok(new OperationResultDto(true, "API 配置已保存，Telegram 客户端缓存已清理"));
+        await LocalConfigFile.UpdateSectionAsync(LocalConfigFile.ResolvePath(configuration, environment), "Telegram", telegram =>
+        {
+            telegram["ApiId"] = hasDefaultApi ? int.Parse(request.ApiId, CultureInfo.InvariantCulture) : 0;
+            telegram["ApiHash"] = hasDefaultApi ? request.ApiHash : string.Empty;
+            if (hasDefaultApi)
+                telegram["ApiPlatform"] = request.ApiPlatform;
+            else
+                telegram.Remove("ApiPlatform");
+            if (selectedDeviceProfileKey != null)
+                telegram["DefaultDeviceProfileKey"] = selectedDeviceProfileKey;
+            telegram["OfficialApiEnabled"] = request.OfficialApiEnabled;
+            telegram["ApiProfiles"] = normalizedProfiles;
+        }, cancellationToken);
+        ReloadConfiguration(configuration);
+        return Results.Ok(new OperationResultDto(true, "API 配置已保存，仅用于新账号"));
     }
 
     internal static (bool HasDefaultApi, string ApiId, string ApiHash) NormalizeTelegramApiDefaultInput(string? apiId, string? apiHash)
@@ -2683,7 +2647,7 @@ public static class PanelAdminApiEndpoints
         return (!string.IsNullOrWhiteSpace(apiIdText) || !string.IsNullOrWhiteSpace(apiHashText), apiIdText, apiHashText);
     }
 
-    private static IReadOnlyList<TelegramApiProfileDto> ReadTelegramApiProfiles(IConfiguration configuration) =>
+    internal static IReadOnlyList<TelegramApiProfileDto> ReadTelegramApiProfiles(IConfiguration configuration) =>
         TelegramApiProfilePool.ReadConfiguredProfiles(configuration)
             .Select(profile => new TelegramApiProfileDto(
                 profile.Name,
@@ -2691,7 +2655,7 @@ public static class PanelAdminApiEndpoints
                 profile.ApiHash,
                 profile.Enabled,
                 profile.Weight,
-                profile.Notes))
+                profile.Notes) { Platform = profile.Platform })
             .ToList();
 
     internal sealed record TelegramApiRuntimeStatus(
@@ -2726,8 +2690,7 @@ public static class PanelAdminApiEndpoints
                 true);
         }
 
-        var configuredApiId = ReadConfiguredTelegramApiId(configuration);
-        return new TelegramApiRuntimeStatus(configuredApiId, "invalid", "不可用", false);
+        return new TelegramApiRuntimeStatus(string.Empty, "invalid", "不可用", false);
     }
 
     private static string ReadConfiguredTelegramApiId(IConfiguration configuration)
@@ -2740,6 +2703,7 @@ public static class PanelAdminApiEndpoints
         configuration["Telegram:ApiHash"] ?? string.Empty;
 
     private static IReadOnlyList<TelegramApiProfile> NormalizeTelegramApiProfiles(
+        IConfiguration configuration,
         IReadOnlyList<TelegramApiProfileDto>? profiles,
         out string? error)
     {
@@ -2749,6 +2713,7 @@ public static class PanelAdminApiEndpoints
             return normalized;
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var platforms = new Dictionary<int, string>();
         for (var i = 0; i < profiles.Count; i++)
         {
             var profile = profiles[i];
@@ -2773,13 +2738,28 @@ public static class PanelAdminApiEndpoints
                 return Array.Empty<TelegramApiProfile>();
             }
 
+            // 旧版请求省略平台时沿用同一凭据的记录，明确选择“待补选”则暂停分配。
+            var platform = profile.Platform == null
+                ? TelegramApiProfilePool.FindPlatform(configuration, apiId, apiHash)
+                : TelegramApiPlatform.Normalize(apiId, profile.Platform);
+            if (!TelegramApiPlatform.IsSelectable(platform))
+            {
+                error = $"API 配置 {name} 的申请平台无效";
+                return Array.Empty<TelegramApiProfile>();
+            }
+            if (platforms.TryGetValue(apiId, out var existingPlatform) && existingPlatform != platform)
+            {
+                error = $"同一 API {apiId} 的申请平台不一致，请核对重复配置";
+                return Array.Empty<TelegramApiProfile>();
+            }
+            platforms[apiId] = platform;
             normalized.Add(new TelegramApiProfile(
                 name,
                 apiId,
                 apiHash,
                 profile.Enabled,
                 Math.Clamp(profile.Weight <= 0 ? 1 : profile.Weight, 1, 1000),
-                string.IsNullOrWhiteSpace(profile.Notes) ? null : profile.Notes.Trim()));
+                string.IsNullOrWhiteSpace(profile.Notes) ? null : profile.Notes.Trim()) { Platform = platform });
         }
 
         return normalized;
@@ -6442,7 +6422,8 @@ public static class PanelAdminApiEndpoints
             account.CreatedAt,
             account.EstimatedRegistrationAt,
             account.LastSyncAt,
-            account.LastLoginAt);
+            account.LastLoginAt,
+            TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot));
 
     private static AccountListItemDto ToDto(Account account, AccountProxyStatusDto? globalProxyStatus = null) =>
         new(
@@ -7337,7 +7318,7 @@ public static class PanelAdminApiEndpoints
         try
         {
             await loginProxy.AbandonAsync(loginId, CancellationToken.None);
-            return true;
+            return !loginProxy.HasState(loginId);
         }
         catch
         {
@@ -7363,9 +7344,9 @@ public static class PanelAdminApiEndpoints
     {
         if (result.Success && result.Account != null)
         {
-            if (!loginProxy.HasState(loginId))
+            using var lease = loginProxy.ClaimAuthorizedLogin(loginId);
+            if (lease == null)
             {
-                await accountService.ReleaseClientAsync(loginId);
                 return Results.BadRequest(new AccountLoginResponseDto(
                     false,
                     loginId,
@@ -7374,27 +7355,18 @@ public static class PanelAdminApiEndpoints
                     null));
             }
 
-            var deviceProfileKey = loginProxy.GetDeviceProfileKey(loginId);
-
             Account? account = null;
             try
             {
-                account = await SaveLoggedInAccountAsync(
-                    result.Account,
-                    accountManagement,
-                    configuration,
-                    twoFactorPasswordToSave,
-                    activate: false,
-                    deviceProfileKey: deviceProfileKey);
-                await loginProxy.CompleteAsync(
-                    loginId,
-                    account.Id,
-                    cancellationToken);
+                account = await accountManagement.SaveLoggedInAccountAsync(
+                    result.Account, lease.State.Login, twoFactorPasswordToSave);
+                await loginProxy.CompleteAsync(lease, account.Id, cancellationToken);
             }
             catch (Exception ex)
             {
+                lease.Dispose();
                 var message = await PreserveLoginFailureAsync(loginProxy, loginId,
-                    $"Telegram 登录成功，但代理绑定失败，账号已保持停用：{ex.Message}");
+                    $"登录保存或代理绑定失败：{ex.Message}");
                 try
                 {
                     await accountService.ReleaseClientAsync(loginId);
@@ -7493,9 +7465,9 @@ public static class PanelAdminApiEndpoints
     {
         if (result.Success && result.Account != null)
         {
-            if (!loginProxy.HasState(result.LoginId))
+            using var lease = loginProxy.ClaimAuthorizedLogin(result.LoginId);
+            if (lease == null)
             {
-                await accountService.ReleaseCompletedQrLoginAsync(result.LoginId);
                 return Results.Ok(new AccountQrLoginResponseDto(
                     false,
                     result.LoginId,
@@ -7506,27 +7478,24 @@ public static class PanelAdminApiEndpoints
                     null));
             }
 
-            var deviceProfileKey = loginProxy.GetDeviceProfileKey(result.LoginId);
-
             Account? account = null;
             try
             {
-                account = await SaveLoggedInAccountAsync(
-                    result.Account,
-                    accountManagement,
-                    configuration,
-                    twoFactorPasswordToSave,
-                    activate: false,
-                    deviceProfileKey: deviceProfileKey);
-                await loginProxy.CompleteAsync(
-                    result.LoginId,
-                    account.Id,
-                    cancellationToken);
+                var existingId = await loginProxy.ClaimLoginTargetAsync(
+                    result.LoginId, result.Account.Phone, result.Account.TelegramUserId);
+                // 扫码已有独立的候选文件，持有连接锁直到入库，失败时旧会话仍可恢复。
+                using (await accountManagement.PauseForSessionReplacementAsync(existingId, cancellationToken))
+                {
+                    account = await accountService.SaveQrLoginAsync(result.LoginId, () =>
+                        accountManagement.SaveLoggedInAccountAsync(result.Account, lease.State.Login, twoFactorPasswordToSave));
+                }
+                await loginProxy.CompleteAsync(lease, account.Id, cancellationToken);
             }
             catch (Exception ex)
             {
+                lease.Dispose();
                 var message = await PreserveLoginFailureAsync(loginProxy, result.LoginId,
-                    $"Telegram 登录成功，但代理绑定失败，账号已保持停用：{ex.Message}");
+                    $"扫码登录保存或代理绑定失败：{ex.Message}");
                 try
                 {
                     await accountService.ReleaseCompletedQrLoginAsync(result.LoginId);
@@ -7583,90 +7552,6 @@ public static class PanelAdminApiEndpoints
             result.QrLoginUrl,
             result.ExpiresAtUtc,
             null));
-    }
-
-    private static async Task<Account> SaveLoggedInAccountAsync(
-        AccountInfo accountInfo,
-        AccountManagementService accountManagement,
-        IConfiguration configuration,
-        string? twoFactorPasswordToSave = null,
-        bool activate = true,
-        string? deviceProfileKey = null)
-    {
-        int apiId;
-        string apiHash;
-        if (TelegramApiProfilePool.TryNormalizeCredentials(accountInfo.ApiId, accountInfo.ApiHash, out var assignedApiHash, out _))
-        {
-            apiId = accountInfo.ApiId;
-            apiHash = assignedApiHash;
-        }
-        else if (!TryGetTelegramApi(configuration, out apiId, out apiHash, out var apiError))
-        {
-            throw new InvalidOperationException(apiError);
-        }
-        if (!TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, deviceProfileKey, out var selectedDeviceProfileKey))
-            throw new InvalidOperationException("登录设备指纹不存在或已停用");
-        var savedDeviceProfileKey = selectedDeviceProfileKey ?? TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration);
-
-
-        var sessionsPath = configuration["Telegram:SessionsPath"] ?? "sessions";
-        var phoneDigits = PhoneNumberFormatter.NormalizeToDigits(accountInfo.Phone);
-        if (string.IsNullOrWhiteSpace(phoneDigits))
-            throw new InvalidOperationException("手机号无效，无法保存账号");
-
-        var normalizedTwoFactorPassword = NormalizeNullable(twoFactorPasswordToSave);
-        var existing = await accountManagement.GetAccountByPhoneAsync(phoneDigits);
-        if (existing != null)
-        {
-            existing.SessionPath = Path.Combine(sessionsPath, $"{phoneDigits}.session");
-            existing.UserId = accountInfo.TelegramUserId;
-            existing.Username = accountInfo.Username;
-            existing.Nickname = BuildNickname(accountInfo);
-            existing.IsActive = activate;
-            existing.ApiId = apiId;
-            existing.ApiHash = apiHash;
-            existing.DeviceProfileKey = savedDeviceProfileKey;
-            existing.TelegramStatusSummary = "正常";
-            existing.TelegramStatusDetails = null;
-            existing.TelegramStatusOk = true;
-            existing.TelegramStatusCheckedAtUtc = DateTime.UtcNow;
-            existing.LastSyncAt = DateTime.UtcNow;
-            existing.LastLoginAt = DateTime.UtcNow;
-            if (normalizedTwoFactorPassword != null)
-                existing.TwoFactorPassword = normalizedTwoFactorPassword;
-            await accountManagement.UpdateAccountAsync(existing);
-            return existing;
-        }
-
-        var account = new Account
-        {
-            Phone = phoneDigits,
-            UserId = accountInfo.TelegramUserId,
-            Nickname = BuildNickname(accountInfo),
-            Username = accountInfo.Username,
-            SessionPath = Path.Combine(sessionsPath, $"{phoneDigits}.session"),
-            ApiId = apiId,
-            ApiHash = apiHash,
-            DeviceProfileKey = savedDeviceProfileKey,
-            IsActive = activate,
-            TwoFactorPassword = normalizedTwoFactorPassword,
-            CreatedAt = DateTime.UtcNow,
-            LastSyncAt = DateTime.UtcNow,
-            LastLoginAt = DateTime.UtcNow
-        };
-
-        return await accountManagement.CreateAccountAsync(account);
-    }
-
-    private static string? BuildNickname(AccountInfo accountInfo)
-    {
-        var first = accountInfo.FirstName?.Trim();
-        var last = accountInfo.LastName?.Trim();
-        var display = string.Join(" ", new[] { first, last }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        if (!string.IsNullOrWhiteSpace(display))
-            return display;
-
-        return string.IsNullOrWhiteSpace(accountInfo.Username) ? null : accountInfo.Username.Trim();
     }
 
     private static IResult? ValidateTaskSubmission(string? taskType, string? config)
@@ -7737,25 +7622,6 @@ public static class PanelAdminApiEndpoints
             .Where(x => x > 0)
             .Distinct()
             .ToList();
-    }
-
-    private static bool TryGetTelegramApi(
-        IConfiguration configuration,
-        out int apiId,
-        out string apiHash,
-        out string error)
-    {
-        if (!TelegramApiProfilePool.TrySelectDefault(configuration, out var credentials, out error))
-        {
-            apiId = 0;
-            apiHash = string.Empty;
-            return false;
-        }
-
-        apiId = credentials.ApiId;
-        apiHash = credentials.ApiHash;
-        error = string.Empty;
-        return true;
     }
 
     private static string? NormalizeRemark(string? value)
@@ -8513,7 +8379,8 @@ public sealed record AccountDetailDto(
     DateTime CreatedAt,
     DateTime? EstimatedRegistrationAt,
     DateTime LastSyncAt,
-    DateTime? LastLoginAt);
+    DateTime? LastLoginAt,
+    TelegramClientDeviceProfile? DeviceProfile = null);
 
 public sealed record TelegramSystemMessageDto(int Id, DateTime? DateUtc, string Text);
 
@@ -8710,7 +8577,8 @@ public sealed record ImportStringSessionRequestDto(
     int? ProxyId,
     string? DeviceProfileKey,
     bool AcceptWarpTerms = false,
-    string? WarpRequestId = null);
+    string? WarpRequestId = null,
+    int? AccountId = null);
 public sealed record StartAccountLoginRequestDto(
     string? Phone,
     int LoginId = 0,
@@ -8725,7 +8593,8 @@ public sealed record StartAccountQrLoginRequestDto(
     int? ProxyId = null,
     string? DeviceProfileKey = null,
     bool AcceptWarpTerms = false,
-    string? WarpRequestId = null);
+    string? WarpRequestId = null,
+    int? AccountId = null);
 public sealed record AccountLoginSessionRequestDto(int LoginId);
 public sealed record AccountLoginCodeRequestDto(int LoginId, string? Code);
 public sealed record AccountLoginPasswordRequestDto(int LoginId, string? Password, bool? SaveTwoFactorPassword = null);
@@ -8956,8 +8825,15 @@ public sealed record TelegramApiSettingsDto(
     string? EffectiveApiName = null,
     string? OfficialApiId = null,
     string? OfficialApiName = null,
-    bool HasUsableApi = true);
-public sealed record TelegramApiProfileDto(string? Name, string? ApiId, string? ApiHash, bool Enabled = true, int Weight = 1, string? Notes = null);
+    bool HasUsableApi = true)
+{
+    public string? ApiPlatform { get; init; }
+    public IReadOnlyDictionary<int, string> KnownApiPlatforms => TelegramApiPlatform.Known;
+}
+public sealed record TelegramApiProfileDto(string? Name, string? ApiId, string? ApiHash, bool Enabled = true, int Weight = 1, string? Notes = null)
+{
+    public string? Platform { get; init; }
+}
 public sealed record TelegramDeviceProfileDto(
     string Key,
     string Name,

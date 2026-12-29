@@ -11,10 +11,12 @@ public sealed class TelegramDeviceProfileCatalogTests
     {
         var configuration = new ConfigurationBuilder().Build();
 
-        var profile = TelegramDeviceProfileCatalog.Find(configuration, null);
+        Assert.Equal("auto", TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration));
+        Assert.Null(TelegramDeviceProfileCatalog.Find(configuration, null));
+        var profile = TelegramDeviceProfileCatalog.Find(configuration, "android-default");
 
         Assert.NotNull(profile);
-        Assert.Equal(TelegramDeviceProfileCatalog.DefaultProfileKey, profile!.Key);
+        Assert.Equal("android-default", profile!.Key);
         Assert.Equal(profile.AppVersion, profile.ToClientProfile().GetConfigValue("app_version"));
         Assert.Equal(profile.DeviceModel, profile.ToClientProfile().GetConfigValue("device_model"));
     }
@@ -39,13 +41,15 @@ public sealed class TelegramDeviceProfileCatalogTests
         Assert.Equal(TelegramClientDeviceProfile.ForStableKey(6, "stable-key"), profile);
     }
 
-    [Fact]
-    public void RandomKeyIsSelectableButReservedFromConfiguredCatalog()
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("random")]
+    public void 自动分配键可选且不能被同名模板覆盖(string key)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Telegram:DeviceProfiles:0:Key"] = "random",
+                ["Telegram:DeviceProfiles:0:Key"] = key,
                 ["Telegram:DeviceProfiles:0:Name"] = "Should Not Appear",
                 ["Telegram:DeviceProfiles:0:Enabled"] = "true"
             })
@@ -53,9 +57,9 @@ public sealed class TelegramDeviceProfileCatalogTests
 
         var profiles = TelegramDeviceProfileCatalog.ReadProfiles(configuration);
 
-        Assert.True(TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, "random", out var normalizedKey));
-        Assert.Equal(TelegramDeviceProfileCatalog.RandomProfileKey, normalizedKey);
-        Assert.DoesNotContain(profiles, profile => profile.Key == TelegramDeviceProfileCatalog.RandomProfileKey);
+        Assert.True(TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(configuration, key, out var normalizedKey));
+        Assert.Equal(key, normalizedKey);
+        Assert.DoesNotContain(profiles, profile => profile.Key == key);
     }
 
     [Fact]

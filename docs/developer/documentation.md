@@ -343,18 +343,17 @@ WTelegram 的 `FloodRetryThreshold` 设为 `0`，池内所有账号客户端收�
 
 ## Telegram 设备指纹合同
 
-适用版本：包含 `Account.DeviceProfileKey` 与迁移 `20260818090000_AddAccountDeviceProfileKey` 的版本。
+适用于包含迁移 `20261230000000_AddAccountDeviceProfileSnapshot` 的版本。`Accounts.DeviceProfileKey` 记录来源，`DeviceProfileSnapshot` 是实际设备参数的 JSON，包含 `DeviceModel`、`SystemVersion`、`AppVersion`、`SystemLangCode` 和 `LangCode`。API 凭据沿用账号上的 `ApiId` 和 `ApiHash`。
 
-- `TelegramDeviceProfileCatalog` 是唯一画像解析入口；未知、停用或空 key 必须回退系统默认画像，不得在各服务中复制默认值。保留 key `random` 表示不绑定目录项，而是按账号/会话 stable key 走 `TelegramClientDeviceProfile.ForStableKey` 稳定随机生成画像；自定义目录不得复用该 key。侧栏 `/device-profiles` 是设备画像独立入口，只展示画像目录和默认画像保存，不展示 Telegram API 状态；默认画像下拉必须把“随机设备指纹”作为首项单独展示，Telegram API 池必须保留在系统设置页，不再新增独立侧栏页。
-- `TelegramApiProfilePool` 把启用中的内置官方 API 与自定义 API 配置合并成一个池子，并按权重轮询分配给新账号登录和不自带 API 的导入。`Telegram:ApiId`/`Telegram:ApiHash` 仅作旧版单 API 兼容；新版系统设置保存时应把它带入 `ApiProfiles` 并清空旧字段。设置接口必须通过 `telegram.officialApiEnabled`、`telegram.effectiveApiId`、`telegram.effectiveApiSource`、`telegram.officialApiId` 和 `telegram.hasUsableApi` 暴露有效状态，前端不得只用已写入的 `telegram.apiId/apiHash` 判断可用性。
-- `TelegramClientPool`、Session 导入验证、账号导出和账号登录必须在创建 `WTelegram.Client` 前解析画像；手动登录页必须在发送验证码/生成二维码前提交 `deviceProfileKey`，后端需在临时登录状态中冻结该 key，登录成功后保存到账号。代理解析与画像解析相互独立，画像不得改变连接出口。
-- 新登录/导入成功入库时保存画像 key；账号详情更新允许清空 key，表示跟随系统默认。更新画像不改写现有 Session，客户端缓存清理后在下一次创建客户端时生效。
-- 系统设置通过 `GET /api/panel/settings` 读取完整 API 池，通过 `POST /api/panel/settings/telegram-api` 保存。
-  当前开发版的 `GET /api/panel/settings/device-profiles` 还返回 API 可用状态和本地配置路径，
-  对应 `PUT` 只修改 `Telegram:DefaultDeviceProfileKey`。默认值变化时重新加载配置并清理客户端池。
-  账号 `PUT /api/panel/accounts/{id}` 和登录、导入请求接受画像 key、空字符串和 `random`。
+- 启动时先执行 EF 迁移，再由 `TelegramDeviceBinding.PinExistingAccountsAsync` 处理快照为 NULL 的旧账号。旧版默认模板、显式模板和随机路径种子仅在首次固化时参与计算。已存快照优先于模板，缺字段或格式损坏要报告错误并阻止连接。
+- 首次连接前确定 `TelegramLoginParameters`。`TelegramApiProfilePool` 按权重选择启用且已标注可用平台的 API。`auto` 根据申请平台选择对应模板，`random` 在该平台内一次选定设备，显式模板按 `Family` 筛选 API。选中的 `TelegramApiCredentials.Platform` 随首次登录参数传递，配置重载只影响后续新分配。已有账号从数据库读取原凭据和设备，允许模板或池项已经停用。
+- `TelegramApiPlatform.Known` 统一维护已知平台。自建 API 通过 `Telegram:ApiProfiles` 的 `Platform` 声明，旧单项读取 `Telegram:ApiPlatform`。显式传入凭据和导入包按 ID、Hash 匹配本地声明，停用项可用于核对。新账号恢复包内快照时校验实际系统，未知平台、系统无法识别或平台冲突时在首次联网前返回错误。
+- 手机号登录先查账号，重登时先停用原客户端。扫码重登应在生成二维码前传入原账号的内部 `accountId`。重发验证码和刷新二维码复用登录状态里的 API、设备和路由。扫码授权后核对手机号、Telegram 用户编号与所选账号，再持有连接锁原子替换会话。保存失败时恢复原文件。账号入库后由同一个登录租约交接代理绑定，成功后启用。
+- Session 文件、StringSession、TData、SQLite 转换和独立导出传递具体参数。导入时先按所选账号、手机号或可读取的本地用户编号匹配。验证原会话前先断开常驻客户端，身份与参数检查通过后才替换正式文件。TData 复用首次验证结果。面板导出包携带 `device_profile`。已有账号优先使用本地绑定，包内 API 冲突时拒绝覆盖。
+- 正式连接由 `AccountProxyResolver.ResolveClientAsync` 一次读取路由及账号绑定。保留旧模块的客户端池和 SQLite 转换签名。原地转换按手机号与 Session 路径读取原账号。旧版 StringSession 和 SQLite 转换入口在宿主内优先读取已绑定设备，新账号按自带 API 核对申请平台。独立工具转换自建 API 时需传入匹配的设备参数。
+- `GET /api/panel/settings` 保留 API 池和有效状态。`PUT /api/panel/settings/device-profiles` 只修改新账号默认画像。修改模板和 API 池后保留现有连接。账号详情只读展示设备，修改备注、分类或二级密码时省略设备字段。
 
-验证：运行 .NET Release 构建和完整 Web 测试；运行前端 `vue-tsc`/build 与前端测试；手工检查系统设置中的 Telegram API 池、内置官方 API 顶部项、API 池轮询、设备指纹页面默认画像下拉首项“随机设备指纹”、手动登录设备指纹选择、账号详情清空/保存及新客户端创建。失败排查先检查迁移、画像 key、API 配置和本地配置文件权限。回滚需先备份数据库和 `appsettings.local.json`，再恢复旧程序；旧程序不会使用画像字段，但不应删除迁移历史。
+验收时运行 .NET Release 构建与测试、前端构建和测试，核对重登录、移动目录、修改模板、身份冲突和迁移回滚。出现异常先检查启动日志中的旧路径错误、原 API 和快照完整性。升级前置条件和回滚步骤见[更新指南](../getting-started/update.md)。
 
 ## GitHub Pages 发布
 

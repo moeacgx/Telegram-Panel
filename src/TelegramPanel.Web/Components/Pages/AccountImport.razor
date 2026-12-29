@@ -7,7 +7,6 @@
 @inject TelegramPanel.Core.Services.Proxy.ProxyManagementService ProxyManagement
 @inject TelegramPanel.Web.Services.WgcfWarpService WgcfWarp
 @inject IConfiguration Configuration
-@inject TelegramApiProfilePool ApiProfilePool
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @using TelegramPanel.Core.Models
@@ -120,7 +119,7 @@
                             <li><strong>tdata 协议包</strong>：支持 Zip 内包含 <strong>tdata</strong> 目录（含 key_datas / D877F783D5D3EF8C*）；首次导入会自动安装解析依赖</li>
                             <li><strong>二级密码</strong>：自动解析账号目录下的 <strong>2fa.txt</strong> 文件作为二级密码保存到数据库</li>
                         </ul>
-                        <div style="margin-top: 6px;">提示：导入 tdata 需要先在【系统设置】配置全局 Telegram API（ApiId/ApiHash）。</div>
+                        <div style="margin-top: 6px;">已识别账号沿用原 API 和设备。新账号按申请平台分配设备，自带的自建 API 需先在 API 池中标注申请平台。</div>
                         <div style="margin-top: 6px;">批量结构示例：</div>
                         <pre style="margin: 4px 0 0; white-space: pre; overflow: auto;">xx.zip
   ├─ 8613111111111
@@ -456,20 +455,6 @@
         {
             _pageCts.Dispose();
         }
-    }
-
-    private bool TryGetTelegramApi(out int apiId, out string apiHash)
-    {
-        if (!TelegramApiProfilePool.TrySelectDefault(Configuration, out var credentials, out _))
-        {
-            apiId = 0;
-            apiHash = string.Empty;
-            return false;
-        }
-
-        apiId = credentials.ApiId;
-        apiHash = credentials.ApiHash;
-        return true;
     }
 
     private static string FormatProxyOption(OutboundProxy proxy)

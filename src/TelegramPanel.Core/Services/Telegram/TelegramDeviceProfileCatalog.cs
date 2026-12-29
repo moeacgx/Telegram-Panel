@@ -25,27 +25,38 @@ public sealed record TelegramDeviceProfileDefinition(
 
 public static class TelegramDeviceProfileCatalog
 {
-    public const string DefaultProfileKey = "android-default";
+    public const string DefaultProfileKey = "auto";
+    private const string LegacyDefaultProfileKey = "android-default";
     public const string RandomProfileKey = "random";
 
-    private static readonly TelegramDeviceProfileDefinition[] BuiltInProfiles =
+    private static readonly TelegramDeviceProfileDefinition[] LegacyProfiles =
     {
-        new("android-default", "Android 默认指纹", "android", "12.7.3", "Samsung SM-G991B", "Android 14", BuiltIn: true, Notes: "适合统一使用安卓设备画像的账号。"),
-        new("ios-default", "iOS 默认指纹", "ios", "10.15.0", "iPhone 15", "iOS 17.5", BuiltIn: true, Notes: "iOS 设备画像；不会改变当前 API 配置。"),
+        new(LegacyDefaultProfileKey, "Android 默认指纹", "android", "12.7.3", "Samsung SM-G991B", "Android 14", BuiltIn: true),
+        new("ios-default", "iOS 默认指纹", "ios", "10.15.0", "iPhone 15", "iOS 17.5", BuiltIn: true),
         new("macos-default", "macOS 默认指纹", "macos", "10.15.4", "MacBook Pro", "macOS 14.6", BuiltIn: true),
         new("windows-default", "Windows 默认指纹", "windows", "5.16.4 x64", "PC 64bit", "Windows 11", BuiltIn: true),
     };
 
-    public static IReadOnlyList<TelegramDeviceProfileDefinition> ReadProfiles(IConfiguration configuration)
+    private static readonly TelegramDeviceProfileDefinition[] BuiltInProfiles =
+    [
+        .. LegacyProfiles,
+        new("linux-default", "Linux 默认指纹", "linux", "5.15.4 x64", "PC 64bit", "GNU/Linux 12 (bookworm)", BuiltIn: true)
+    ];
+
+    public static IReadOnlyList<TelegramDeviceProfileDefinition> ReadProfiles(IConfiguration configuration) =>
+        ReadProfiles(configuration, legacy: false);
+
+    private static IReadOnlyList<TelegramDeviceProfileDefinition> ReadProfiles(IConfiguration configuration, bool legacy)
     {
+        var builtIns = legacy ? LegacyProfiles : BuiltInProfiles;
         var configured = new List<TelegramDeviceProfileDefinition>();
         foreach (var child in configuration.GetSection("Telegram:DeviceProfiles").GetChildren())
         {
             var key = NormalizeKey(child["Key"]);
-            if (string.IsNullOrWhiteSpace(key) || IsRandomProfileKey(key))
+            if (key.Length == 0 || key == RandomProfileKey || (!legacy && key == DefaultProfileKey))
                 continue;
 
-            var fallback = BuiltInProfiles.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            var fallback = builtIns.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             configured.Add(new TelegramDeviceProfileDefinition(
                 key,
                 NormalizeText(child["Name"], fallback?.Name ?? key),
@@ -60,7 +71,7 @@ public static class TelegramDeviceProfileCatalog
                 NormalizeNullable(child["Notes"])));
         }
 
-        foreach (var builtIn in BuiltInProfiles)
+        foreach (var builtIn in builtIns)
         {
             if (configured.All(x => !string.Equals(x.Key, builtIn.Key, StringComparison.OrdinalIgnoreCase)))
                 configured.Insert(0, builtIn);
@@ -73,20 +84,27 @@ public static class TelegramDeviceProfileCatalog
             .ToList();
     }
 
-    public static string ResolveDefaultKey(IConfiguration configuration)
+    // 旧版允许名为 auto 的自定义模板，也没有内置 Linux 模板。首次固化需按旧目录还原。
+    internal static TelegramDeviceProfileDefinition? FindLegacy(IConfiguration configuration, string? profileKey)
     {
-        var requested = NormalizeKey(configuration["Telegram:DefaultDeviceProfileKey"]);
-        if (string.IsNullOrWhiteSpace(requested))
-            return DefaultProfileKey;
-        return IsRandomProfileKey(requested) ? RandomProfileKey : requested;
+        var key = NormalizeKey(string.IsNullOrWhiteSpace(profileKey) ? configuration["Telegram:DefaultDeviceProfileKey"] : profileKey);
+        if (key.Length == 0)
+            key = LegacyDefaultProfileKey;
+        return key == RandomProfileKey ? null : ReadProfiles(configuration, legacy: true).FirstOrDefault(p => p.Key == key);
     }
+
+    public static string ResolveDefaultKey(IConfiguration configuration) =>
+        NormalizeText(configuration["Telegram:DefaultDeviceProfileKey"], DefaultProfileKey).ToLowerInvariant();
+
+    internal static bool IsAutomatic(string key) => key is DefaultProfileKey or RandomProfileKey;
+
+    internal static string ResolveKey(IConfiguration configuration, string? key) =>
+        string.IsNullOrWhiteSpace(key) ? ResolveDefaultKey(configuration) : NormalizeKey(key);
 
     public static TelegramDeviceProfileDefinition? Find(IConfiguration configuration, string? key)
     {
-        var normalized = NormalizeKey(key);
-        if (string.IsNullOrWhiteSpace(normalized))
-            normalized = ResolveDefaultKey(configuration);
-        if (IsRandomProfileKey(normalized))
+        var normalized = ResolveKey(configuration, key);
+        if (IsAutomatic(normalized))
             return null;
         return ReadProfiles(configuration).FirstOrDefault(x => string.Equals(x.Key, normalized, StringComparison.OrdinalIgnoreCase));
     }
@@ -97,8 +115,47 @@ public static class TelegramDeviceProfileCatalog
         string? profileKey,
         string stableKey)
     {
-        var definition = Find(configuration, profileKey);
-        return definition?.ToClientProfile() ?? TelegramClientDeviceProfile.ForStableKey(apiId, stableKey);
+        var platform = TelegramApiProfilePool.RequirePlatform(configuration, apiId);
+        var key = ResolveKey(configuration, profileKey);
+        // 此旧接口允许已停用的键回退到同平台设备。
+        if (!IsAutomatic(key) && Find(configuration, key) == null)
+            key = RandomProfileKey;
+        return ResolveForPlatform(configuration, platform, key, stableKey);
+    }
+
+    internal static TelegramClientDeviceProfile ResolveForPlatform(
+        IConfiguration configuration, string platform, string key, string stableKey)
+    {
+        if (key == RandomProfileKey && platform != TelegramApiPlatform.Ios)
+            return TelegramClientDeviceProfile.ForPlatform(platform, stableKey);
+
+        var profiles = ReadProfiles(configuration);
+        TelegramDeviceProfileDefinition? selected;
+        if (IsAutomatic(key))
+        {
+            var preferredKey = platform == TelegramApiPlatform.Desktop ? "windows-default" : $"{platform}-default";
+            var compatible = profiles.Where(p => TelegramApiPlatform.Supports(platform, p.Family.ToLowerInvariant())).ToList();
+            if (compatible.Count == 0)
+                throw new ArgumentException("申请平台缺少可用的设备指纹，请检查设备指纹配置");
+            // iOS 使用目录中的 iPhone 模板，避免落到旧版的 Android 随机池。
+            if (key == RandomProfileKey)
+                selected = TelegramClientDeviceProfile.PickProfile(compatible, stableKey);
+            else
+                selected = compatible.FirstOrDefault(p => p.Key == preferredKey) ?? compatible[0];
+        }
+        else
+        {
+            selected = profiles.FirstOrDefault(p => p.Key == key)
+                ?? throw new ArgumentException("设备指纹不存在或已停用，请重新选择");
+        }
+
+        var family = selected.Family.ToLowerInvariant();
+        var system = TelegramApiPlatform.SystemFamily(selected.SystemVersion);
+        if (!TelegramApiPlatform.Supports(platform, family)
+            || system != null && (family == TelegramApiPlatform.Desktop
+                ? !TelegramApiPlatform.Supports(platform, system) : system != family))
+            throw new ArgumentException("设备指纹的系统与 API 申请平台不匹配，请核对设备模板或选择「跟随 API 申请平台」");
+        return selected.ToClientProfile();
     }
 
     public static string NormalizeKey(string? value) =>
@@ -116,9 +173,9 @@ public static class TelegramDeviceProfileCatalog
             return true;
         }
 
-        if (IsRandomProfileKey(requested))
+        if (IsAutomatic(requested))
         {
-            normalizedKey = RandomProfileKey;
+            normalizedKey = requested;
             return true;
         }
 

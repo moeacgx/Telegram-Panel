@@ -6,7 +6,42 @@ using TelegramPanel.Data.Entities;
 
 namespace TelegramPanel.Core.Services.Telegram;
 
-public sealed record TelegramApiCredentials(int ApiId, string ApiHash, string? ProfileName = null);
+public sealed record TelegramApiCredentials(int ApiId, string ApiHash, string? ProfileName = null)
+{
+    // 登录开始后使用选中时的申请平台，避免在配置重载后再次查询。
+    public string? Platform { get; internal init; }
+}
+
+/// <summary>首次连接前确定的 API 和设备。手机号为空表示扫码，账号 ID 为空表示新账号。</summary>
+public sealed record TelegramLoginParameters(
+    TelegramApiCredentials Api, TelegramDeviceBinding Device, int? AccountId, string? Phone)
+{
+    internal long? UserId { get; init; }
+
+    public static TelegramLoginParameters ForExisting(Account account, IConfiguration configuration, string? phone = null)
+    {
+        if (!TelegramApiProfilePool.TryGetAccountCredentials(account, out var stored))
+            throw new InvalidOperationException("账号原有的 Telegram API 配置无效，请先恢复原配置");
+        return new(stored, TelegramDeviceBinding.ForAccount(account, configuration), account.Id, phone)
+        {
+            UserId = account.UserId > 0 ? account.UserId : null
+        };
+    }
+
+    public void EnsureTarget(Account? existing, string phone)
+    {
+        if (Phone != null && phone != Phone)
+            throw new InvalidOperationException("登录手机号与本次选择不一致，请重新登录");
+        if (AccountId == null && existing != null)
+            throw new InvalidOperationException("该账号已存在，请先选择已有账号再生成二维码，沿用原设备参数");
+        if (AccountId != existing?.Id)
+            throw new InvalidOperationException("登录账号与所选账号不一致，已保留原设备和会话");
+        if (existing != null && (existing.ApiId != Api.ApiId
+            || !string.Equals(existing.ApiHash?.Trim(), Api.ApiHash, StringComparison.OrdinalIgnoreCase)
+            || (TelegramDeviceBinding.ReadSnapshot(existing.DeviceProfileSnapshot) is { } stored && stored != Device.Profile)))
+            throw new InvalidOperationException("账号的 API 或设备参数已变化，请重新发起登录");
+    }
+}
 
 public sealed record TelegramApiProfile(
     string Name,
@@ -14,7 +49,12 @@ public sealed record TelegramApiProfile(
     string ApiHash,
     bool Enabled = true,
     int Weight = 1,
-    string? Notes = null);
+    string? Notes = null)
+{
+    public string Platform { get; init; } = TelegramApiPlatform.Normalize(ApiId, null);
+
+    internal TelegramApiCredentials Credentials() => new(ApiId, ApiHash, Name) { Platform = Platform };
+}
 
 public sealed class TelegramApiProfilePool
 {
@@ -23,9 +63,9 @@ public sealed class TelegramApiProfilePool
     public const string OfficialAndroidApiName = "Telegram 官方 Android API";
 
     private const int MaxWeight = 1000;
+    private const string NoUsableApi = "请先在【系统设置】中启用内置官方 API，或为启用的自建 API 补选支持的申请平台";
     private readonly IConfiguration _configuration;
     private int _roundRobinCursor = -1;
-
 
     public TelegramApiProfilePool(IConfiguration configuration)
     {
@@ -42,9 +82,11 @@ public sealed class TelegramApiProfilePool
         Account? existingAccount,
         AccountManagementService accountManagement)
     {
-        return Task.FromResult(TryGetAccountCredentials(existingAccount, out var existingCredentials)
-            ? existingCredentials
-            : SelectForNewAccount(Array.Empty<Account>()));
+        if (existingAccount == null)
+            return Task.FromResult(SelectForNewAccount(Array.Empty<Account>()));
+        if (!TryGetAccountCredentials(existingAccount, out var existingCredentials))
+            throw new InvalidOperationException("账号原有的 Telegram API 配置无效，请先恢复原配置");
+        return Task.FromResult(existingCredentials);
     }
 
     public Task<TelegramApiCredentials> SelectForNewAccountAsync(AccountManagementService accountManagement)
@@ -52,21 +94,45 @@ public sealed class TelegramApiProfilePool
         return Task.FromResult(SelectForNewAccount(Array.Empty<Account>()));
     }
 
-    public TelegramApiCredentials SelectForNewAccount(IReadOnlyList<Account> existingAccounts)
+    public TelegramLoginParameters PrepareLogin(Account? account, string? profileKey, string? phone = null)
+    {
+        if (account != null)
+            return TelegramLoginParameters.ForExisting(account, _configuration, phone);
+
+        var api = SelectForDevice(profileKey);
+        return new(api, TelegramDeviceBinding.Create(_configuration, api, profileKey, phone), null, phone);
+    }
+
+    public TelegramApiCredentials SelectForNewAccount(IReadOnlyList<Account> existingAccounts) => SelectWeighted(null);
+
+    public TelegramApiCredentials SelectForDevice(string? profileKey)
+    {
+        var key = TelegramDeviceProfileCatalog.ResolveKey(_configuration, profileKey);
+        if (TelegramDeviceProfileCatalog.IsAutomatic(key))
+            return SelectWeighted(null);
+        var definition = TelegramDeviceProfileCatalog.Find(_configuration, key)
+            ?? throw new ArgumentException("设备指纹不存在或已停用，请重新选择");
+        return SelectWeighted(definition.Family.ToLowerInvariant());
+    }
+
+    private TelegramApiCredentials SelectWeighted(string? family)
     {
         var profiles = GetEnabledPoolProfiles(_configuration);
         if (profiles.Count == 0)
-            throw new InvalidOperationException("请先在【系统设置】中启用内置官方 API 或至少一个 API 池配置");
+            throw new InvalidOperationException(NoUsableApi);
 
-        var weightedProfiles = new List<TelegramApiProfile>();
-        foreach (var profile in profiles)
+        var eligible = profiles.Where(p => family == null || TelegramApiPlatform.Supports(p.Platform, family)).ToList();
+        if (eligible.Count == 0)
+            throw new InvalidOperationException("没有与所选设备匹配的 API，请核对申请平台或选择「跟随 API 申请平台」");
+
+        var index = GetNextRoundRobinIndex(eligible.Sum(p => p.Weight));
+        foreach (var profile in eligible)
         {
-            for (var i = 0; i < profile.Weight; i++)
-                weightedProfiles.Add(profile);
+            if (index < profile.Weight)
+                return profile.Credentials();
+            index -= profile.Weight;
         }
-
-        var selected = weightedProfiles[GetNextRoundRobinIndex(weightedProfiles.Count)];
-        return new TelegramApiCredentials(selected.ApiId, selected.ApiHash, selected.Name);
+        throw new InvalidOperationException(NoUsableApi);
     }
 
     public static IReadOnlyList<TelegramApiProfile> ReadConfiguredProfiles(IConfiguration configuration)
@@ -79,7 +145,7 @@ public sealed class TelegramApiProfilePool
             if (string.IsNullOrWhiteSpace(name))
                 name = $"API {index + 1}";
 
-            var apiIdText = (child["ApiId"] ?? string.Empty).Trim();
+            int.TryParse(child["ApiId"], out var apiId);
             var apiHash = (child["ApiHash"] ?? string.Empty).Trim();
             var enabledText = (child["Enabled"] ?? string.Empty).Trim();
             var weightText = (child["Weight"] ?? string.Empty).Trim();
@@ -87,11 +153,14 @@ public sealed class TelegramApiProfilePool
 
             profiles.Add(new TelegramApiProfile(
                 name,
-                int.TryParse(apiIdText, out var apiId) ? apiId : 0,
+                apiId,
                 apiHash,
                 string.IsNullOrWhiteSpace(enabledText) || bool.TryParse(enabledText, out var enabled) && enabled,
                 int.TryParse(weightText, out var weight) ? weight : 1,
-                string.IsNullOrWhiteSpace(notes) ? null : notes));
+                string.IsNullOrWhiteSpace(notes) ? null : notes)
+            {
+                Platform = TelegramApiPlatform.Normalize(apiId, child["Platform"])
+            });
             index++;
         }
 
@@ -102,7 +171,7 @@ public sealed class TelegramApiProfilePool
     public static IReadOnlyList<TelegramApiProfile> GetEnabledProfiles(IConfiguration configuration)
     {
         return ReadConfiguredProfiles(configuration)
-            .Where(profile => profile.Enabled)
+            .Where(profile => profile.Enabled && TelegramApiPlatform.CanAssign(profile.Platform))
             .Select(profile => TryNormalize(profile, out var normalized) ? normalized : null)
             .Where(profile => profile != null)
             .Cast<TelegramApiProfile>()
@@ -123,6 +192,7 @@ public sealed class TelegramApiProfilePool
         }
 
         if (TryGetCustomDefault(configuration, out var customDefault)
+            && TelegramApiPlatform.CanAssign(customDefault.Platform)
             && !profiles.Any(profile => SameCredentials(profile, customDefault)))
         {
             profiles.Add(new TelegramApiProfile(
@@ -130,13 +200,12 @@ public sealed class TelegramApiProfilePool
                 customDefault.ApiId,
                 customDefault.ApiHash,
                 Enabled: true,
-                Weight: 1));
+                Weight: 1) { Platform = customDefault.Platform! });
         }
 
         foreach (var profile in GetEnabledProfiles(configuration))
         {
-            var credentials = new TelegramApiCredentials(profile.ApiId, profile.ApiHash, profile.Name);
-            if (!profiles.Any(existing => SameCredentials(existing, credentials)))
+            if (!profiles.Any(existing => SameCredentials(existing, profile)))
                 profiles.Add(profile);
         }
 
@@ -165,12 +234,15 @@ public sealed class TelegramApiProfilePool
 
     public static bool TryGetGlobalFallback(IConfiguration configuration, out TelegramApiCredentials credentials)
     {
-        if (TryGetCustomDefault(configuration, out credentials))
+        if (TryGetCustomDefault(configuration, out credentials) && TelegramApiPlatform.CanAssign(credentials.Platform))
             return true;
 
         if (IsOfficialApiEnabled(configuration))
         {
-            credentials = new TelegramApiCredentials(OfficialAndroidApiId, OfficialAndroidApiHash, OfficialAndroidApiName);
+            credentials = new TelegramApiCredentials(OfficialAndroidApiId, OfficialAndroidApiHash, OfficialAndroidApiName)
+            {
+                Platform = TelegramApiPlatform.Android
+            };
             return true;
         }
 
@@ -190,8 +262,33 @@ public sealed class TelegramApiProfilePool
             || !TryNormalizeCredentials(apiId, apiHashText, out var apiHash, out _))
             return false;
 
-        credentials = new TelegramApiCredentials(apiId, apiHash, "旧版单 API");
+        credentials = new TelegramApiCredentials(apiId, apiHash, "旧版单 API")
+        {
+            Platform = TelegramApiPlatform.Normalize(apiId, configuration["Telegram:ApiPlatform"])
+        };
         return true;
+    }
+
+    // 导入包、旧调用方自带 API 时只核对原凭据。停用轮询的 API 仍可提供申请平台。
+    internal static string FindPlatform(IConfiguration configuration, int apiId, string? apiHash)
+    {
+        if (TelegramApiPlatform.Known.TryGetValue(apiId, out var known))
+            return known;
+
+        bool Matches(int id, string hash) => apiId == id && (apiHash == null
+            || string.Equals(apiHash.Trim(), hash, StringComparison.OrdinalIgnoreCase));
+        var platform = ReadConfiguredProfiles(configuration).FirstOrDefault(p => Matches(p.ApiId, p.ApiHash))?.Platform;
+        if (platform == null && TryGetCustomDefault(configuration, out var legacy) && Matches(legacy.ApiId, legacy.ApiHash))
+            platform = legacy.Platform;
+        return platform ?? TelegramApiPlatform.Unknown;
+    }
+
+    internal static string RequirePlatform(IConfiguration configuration, int apiId, string? apiHash = null)
+    {
+        var platform = FindPlatform(configuration, apiId, apiHash);
+        if (!TelegramApiPlatform.CanAssign(platform))
+            throw new ArgumentException($"请在【系统设置】的 Telegram API 池中核对 API {apiId} 的凭据并补选支持的申请平台");
+        return platform;
     }
 
     public static bool TrySelectDefault(IConfiguration configuration, out TelegramApiCredentials credentials, out string error)
@@ -200,13 +297,13 @@ public sealed class TelegramApiProfilePool
         if (profiles.Count > 0)
         {
             var profile = profiles[0];
-            credentials = new TelegramApiCredentials(profile.ApiId, profile.ApiHash, profile.Name);
+            credentials = profile.Credentials();
             error = string.Empty;
             return true;
         }
 
         credentials = default!;
-        error = "请先在【系统设置】中启用内置官方 API 或至少一个 API 池配置";
+        error = NoUsableApi;
         return false;
     }
 

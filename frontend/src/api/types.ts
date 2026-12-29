@@ -271,6 +271,7 @@ export interface AccountDetail {
   twoFactorPassword?: string | null
   categoryId?: number | null
   deviceProfileKey?: string | null
+  deviceProfile?: Pick<TelegramDeviceProfile, 'deviceModel' | 'systemVersion' | 'appVersion' | 'systemLangCode' | 'langCode'> | null
   isActive: boolean
   createdAt: string
   estimatedRegistrationAt?: string | null
@@ -427,9 +428,13 @@ export interface SettingsPayload {
   system: SystemInfoSettings
 }
 
+export type TelegramApiPlatform = 'unknown' | 'desktop' | 'android' | 'ios' | 'macos' | 'web' | 'other'
+
 export interface TelegramApiSettings {
   apiId: string
   apiHash: string
+  apiPlatform?: TelegramApiPlatform | null
+  knownApiPlatforms?: Record<string, TelegramApiPlatform>
   profiles?: TelegramApiProfile[] | null
   officialApiEnabled?: boolean | null
   deviceProfiles?: TelegramDeviceProfile[] | null
@@ -446,6 +451,7 @@ export interface TelegramApiProfile {
   name?: string | null
   apiId?: string | null
   apiHash?: string | null
+  platform?: TelegramApiPlatform | null
   enabled: boolean
   weight: number
   notes?: string | null
