@@ -380,7 +380,7 @@
         <el-table-column label="Telegram 状态" min-width="180">
           <template #default="{ row }">
             <el-tooltip v-if="row.telegramStatusSummary" :content="row.telegramStatusDetails || row.telegramStatusSummary" placement="top">
-              <el-tag :type="telegramStatusTagType(row)" size="small">{{ telegramStatusText(row) }}</el-tag>
+              <el-tag :type="telegramStatusDisplay(row).type" size="small">{{ telegramStatusDisplay(row).text }}</el-tag>
             </el-tooltip>
             <el-tag v-else type="info" size="small">未检测</el-tag>
           </template>
@@ -421,7 +421,7 @@ import type {
 import { formatTime } from '@/utils/format'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
 import { getImportResultFeedback, summarizeImportResults } from '@/utils/importResultFeedback'
-import { isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
+import { telegramStatusDisplay } from '@/utils/telegramStatus'
 
 type Row = AccountListItem
 const PER_ACCOUNT_PROXY_LIMIT = 100
@@ -501,20 +501,6 @@ const hasImportProxyDetails = computed(() => importResults.value.some((result) =
   || Boolean(result.proxyName)
   || Boolean(result.proxyEgressIp),
 ))
-
-function telegramStatusText(row: Row) {
-  if (!row.telegramStatusSummary) return '未检测'
-  if (!row.telegramStatusOk && isTransientTelegramStatus(row.telegramStatusSummary)) return '连接异常'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return '检测异常'
-  return row.telegramStatusOk ? row.telegramStatusSummary : '失效'
-}
-
-function telegramStatusTagType(row: Row) {
-  if (!row.telegramStatusSummary) return 'info'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return 'warning'
-  return row.telegramStatusOk ? 'success' : 'danger'
-}
-
 
 function onZipChange(file: UploadFile, files: UploadFile[]) {
   zipUploadFiles.value = files.slice(-1)

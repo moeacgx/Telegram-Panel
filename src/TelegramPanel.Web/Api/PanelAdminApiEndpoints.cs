@@ -724,7 +724,7 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(new AccountBatchOperationResultDto(results.Count(x => x.Success), results.Count(x => !x.Success), results));
     }
 
-    private static async Task<IResult> CleanupWasteAccountsAsync(
+    internal static async Task<IResult> CleanupWasteAccountsAsync(
         CleanupWasteAccountsRequestDto request,
         AppDbContext db,
         AccountManagementService accountManagement,
@@ -762,22 +762,22 @@ public static class PanelAdminApiEndpoints
         var results = new List<AccountOperationItemDto>();
         foreach (var account in targets.GroupBy(x => x.Id).Select(x => x.First()))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var status = await accountTools.RefreshAccountStatusAsync(
                     account.Id,
                     probeCreateChannel: request.ProbeCreateChannel == true,
                     cancellationToken: cancellationToken);
-                if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out var reason))
-                {
-                    skipped++;
-                    results.Add(new AccountOperationItemDto(account.Id, account.DisplayPhone, true, "跳过", "未判定为废号"));
-                    continue;
-                }
-
-                await accountManagement.PurgeAccountAsync(account.Id, cancellationToken);
-                deleted++;
-                results.Add(new AccountOperationItemDto(account.Id, account.DisplayPhone, true, "已清理", reason));
+                var result = await accountManagement.TryPurgeWasteAccountAsync(account.Id, status, cancellationToken);
+                if (result.Deleted) deleted++;
+                else skipped++;
+                results.Add(new AccountOperationItemDto(account.Id, account.DisplayPhone, true,
+                    result.Deleted ? "已清理" : "跳过", result.Reason));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -6480,7 +6480,8 @@ public static class PanelAdminApiEndpoints
                     account.Proxy.LastTestedAtUtc),
             account.TwoFactorResetUntilUtc,
             account.TwoFactorResetReady,
-            account.ProxyId == null && account.UseGlobalProxy ? globalProxyStatus : null);
+            account.ProxyId == null && account.UseGlobalProxy ? globalProxyStatus : null,
+            account.LastLoginAt);
 
     private static RiskAccountDto ToRiskAccountDto(Account account)
     {
@@ -8472,7 +8473,8 @@ public sealed record AccountListItemDto(
     AccountProxySummaryDto? Proxy,
     DateTimeOffset? TwoFactorResetUntilUtc,
     bool TwoFactorResetReady,
-    AccountProxyStatusDto? GlobalProxyStatus = null);
+    AccountProxyStatusDto? GlobalProxyStatus = null,
+    DateTime? LastLoginAt = null);
 
 public sealed record AccountProxyStatusDto(
     int Id,

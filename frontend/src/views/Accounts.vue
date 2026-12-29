@@ -47,7 +47,7 @@
             <el-dropdown-item command="export-page">导出当前页</el-dropdown-item>
             <li class="menu-group" role="presentation">清理与删除</li>
             <el-dropdown-item class="danger" command="cleanup-selected" :disabled="selectedMutationDisabled">清理废号（已选）</el-dropdown-item>
-            <el-dropdown-item class="danger" command="delete" :disabled="selectedMutationDisabled">删除已选</el-dropdown-item>
+            <el-dropdown-item class="danger" command="delete" :disabled="filters.onlyWaste || selectedMutationDisabled">删除已选</el-dropdown-item>
             <el-dropdown-item v-if="filters.onlyWaste" class="danger" command="cleanup-filtered" :disabled="!rows.length || statusRefreshCount > 0">清理废号（筛选）</el-dropdown-item>
             <el-dropdown-item class="danger" command="cleanup-all" :disabled="statusRefreshCount > 0">清理所有废号</el-dropdown-item>
           </ListActionMenu>
@@ -151,7 +151,7 @@
             <el-dropdown-item command="login-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑登录邮箱</el-dropdown-item>
             <li class="menu-group" role="presentation">账号管理</li>
             <el-dropdown-item command="toggle" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">{{ row.isActive ? '停用' : '启用' }}</el-dropdown-item>
-            <el-dropdown-item class="danger" command="delete" :icon="Delete" :disabled="isStatusRefreshing(row.id)">删除账号</el-dropdown-item>
+            <el-dropdown-item class="danger" command="delete" :icon="Delete" :disabled="filters.onlyWaste || isStatusRefreshing(row.id)">删除账号</el-dropdown-item>
           </ListActionMenu>
         </template>
       </ResponsiveList>
@@ -670,7 +670,8 @@
         </el-table-column>
         <el-table-column label="结果" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.success ? 'success' : 'danger'" size="small">{{ row.success ? '成功' : '失败' }}</el-tag>
+            <el-tag v-if="row.summary === '跳过'" type="info" size="small">已保留</el-tag>
+            <el-tag v-else :type="row.success ? 'success' : 'danger'" size="small">{{ row.success ? '成功' : '失败' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="summary" label="摘要" min-width="120" />
@@ -703,7 +704,7 @@
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
 import { loginEmailDisplay } from '@/utils/loginEmailDisplay'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
 import {
   ChatDotRound,
@@ -726,7 +727,7 @@ import {
   UserFilled,
 } from '@element-plus/icons-vue'
 import type { UploadFile } from 'element-plus'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
 import { canShareProxy } from '@/utils/proxyRows'
 import { panelApi } from '@/api/panel'
 import BatchChatMembershipDialog from '@/components/BatchChatMembershipDialog.vue'
@@ -758,7 +759,7 @@ import type {
   TelegramSystemMessage,
 } from '@/api/types'
 import { formatTime } from '@/utils/format'
-import { failedAccountProxy, isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
+import { failedAccountProxy, isTransientTelegramStatus, telegramStatusDisplay } from '@/utils/telegramStatus'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
 import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
 import { usePagedList } from '@/utils/usePagedList'
@@ -1153,19 +1154,14 @@ function telegramStatusText(row: Row) {
   if (isStatusRefreshing(row.id)) return '刷新中…'
   if (!row.isActive) return '停用'
   if (failedAccountProxy(row)) return '代理失效'
-  if (!row.telegramStatusSummary) return '未检测'
-  if (!row.telegramStatusOk && isTransientTelegramStatus(row.telegramStatusSummary)) return '连接异常'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return '检测异常'
-  return row.telegramStatusOk ? row.telegramStatusSummary : '失效'
+  return telegramStatusDisplay(row).text
 }
 
 function telegramStatusTagType(row: Row) {
   if (isStatusRefreshing(row.id)) return 'warning'
   if (!row.isActive) return 'info'
   if (failedAccountProxy(row)) return 'danger'
-  if (!row.telegramStatusSummary) return 'info'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return 'warning'
-  return row.telegramStatusOk ? 'success' : 'danger'
+  return telegramStatusDisplay(row).type
 }
 
 function proxyKindLabel(kind?: ProxyKind | null) {
@@ -1384,7 +1380,9 @@ async function refreshStatusRows(accountIds: number[], probeCreateChannel: boole
 
   // 刷新 Telegram 时可能已自动换绑，整批结束后只回读一次当前页。
   if (reservedIds.length) {
-    await refreshProxyStatuses()
+    // 复查后移出已恢复或无法确认的账号，同时清除废号筛选下的旧勾选。
+    if (filters.onlyWaste) await load()
+    else await refreshProxyStatuses()
     const currentRows = new Map(rows.value.map(row => [row.id, row]))
     for (const item of items) {
       const row = currentRows.get(item.accountId)
@@ -1526,29 +1524,47 @@ async function cleanupWaste(scope: 'selected' | 'filtered' | 'all') {
     return
   }
 
-  const countText = scope === 'selected' ? `已选 ${selectedIds.value.length} 个账号` : scope === 'filtered' ? '当前筛选结果' : `系统全部账号（共 ${total.value} 个）`
-  const probe = await chooseProbe(
-    scope === 'all' ? '清理所有废号' : scope === 'filtered' ? '清理筛选废号' : '清理已选废号',
-    `将对${countText}执行 Telegram 状态检测，并删除判定为废号的账号与 session 文件。\n\n是否进行深度探测？`,
-  )
-  if (probe === null) return
+  // 弹窗期间列表可能自动刷新，提交时仅使用用户确认的范围。
+  const accountIds = scope === 'selected' ? [...selectedIds.value] : undefined
+  const { categoryId, search } = filters
+  const scopeText = {
+    selected: `已选的 ${accountIds?.length} 个账号`,
+    filtered: '当前筛选出的全部废号',
+    all: '系统全部账号（含筛选范围外的账号）',
+  }[scope]
+  const probe = ref(false)
+  const confirmed = await ElMessageBox.confirm(() => h('div', [
+    h('p', `将逐个复查${scopeText}。仅删除 Telegram 明确确认封禁或注销的账号及 Session，删除后无法恢复。`),
+    h('p', '连接失败、代理异常、受限、接口冻结和登录问题均会保留。'),
+    h(ElCheckbox, {
+      modelValue: probe.value,
+      'onUpdate:modelValue': (value: boolean | string | number) => { probe.value = value === true },
+    }, () => '深度探测（会创建并删除测试频道）'),
+  ]), '确认清理废号', {
+    type: 'warning',
+    confirmButtonText: '复查并清理',
+    confirmButtonClass: 'el-button--danger',
+    cancelButtonText: '取消',
+  }).then(() => true, () => false)
+  if (!confirmed) return
 
-  if (scope === 'all' && probe) {
-    await ElMessageBox.confirm('你选择了【深度探测】并且范围是【全部账号】。这会对每个账号创建并删除测试频道，属于高频敏感操作。确定继续吗？', '二次确认（高风险）', {
+  if (scope === 'all' && probe.value) {
+    const proceed = await ElMessageBox.confirm('全部账号深度探测会频繁创建并删除测试频道，可能触发 Telegram 风控。确定继续吗？', '二次确认（高风险）', {
       type: 'warning',
-      confirmButtonText: '继续',
+      confirmButtonText: '继续清理',
       cancelButtonText: '取消',
-    })
+    }).then(() => true, () => false)
+    if (!proceed) return
   }
 
   batchRunning.value = true
   try {
     const result = await panelApi.cleanupWasteAccounts({
       scope,
-      accountIds: scope === 'selected' ? selectedIds.value : undefined,
-      categoryId: filters.categoryId,
-      search: filters.search,
-      probeCreateChannel: probe,
+      accountIds,
+      categoryId,
+      search,
+      probeCreateChannel: probe.value,
     })
     resultDialog.title = '清理完成'
     resultDialog.summary = `删除 ${result.deleted}，跳过 ${result.skipped}，失败 ${result.failed}`

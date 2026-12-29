@@ -265,7 +265,17 @@ public class DataSyncService
 
     internal static bool HasUnusableSession(Account account)
     {
-        var statusText = $"{account.TelegramStatusSummary} {account.TelegramStatusDetails}".Trim();
+        // 超时详情会列举“可能是 Session 失效”，资料详情还可能含用户自定义昵称。
+        // 有检测摘要时只按摘要判断，避免把提示文字当成登录失败而停止后续同步。
+        var summary = account.TelegramStatusSummary?.Trim();
+        if (summary is ConfirmedAccountStatus.Banned or ConfirmedAccountStatus.Deleted or "未恢复登录")
+            return true;
+        if (summary?.StartsWith("连接失败", StringComparison.Ordinal) == true
+            || summary?.StartsWith("请求超时", StringComparison.Ordinal) == true
+            || summary?.StartsWith("刷新失败", StringComparison.Ordinal) == true)
+            return false;
+
+        var statusText = string.IsNullOrEmpty(summary) ? account.TelegramStatusDetails ?? string.Empty : summary;
         if (statusText.Length == 0)
             return false;
 

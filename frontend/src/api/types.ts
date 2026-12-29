@@ -246,6 +246,7 @@ export interface AccountListItem {
   groupCount: number
   estimatedRegistrationAt?: string | null
   lastSyncAt: string
+  lastLoginAt?: string | null
   telegramStatusSummary?: string | null
   telegramStatusDetails?: string | null
   telegramStatusOk?: boolean | null

@@ -2,6 +2,13 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace TelegramPanel.Data.Entities;
 
+/// <summary>只有本次账号检测得到 Telegram 明确答复时才写入这些摘要。</summary>
+public static class ConfirmedAccountStatus
+{
+    public const string Banned = "账号被封禁（Telegram 已确认）";
+    public const string Deleted = "账号已注销（Telegram 已确认）";
+}
+
 /// <summary>
 /// 账号实体
 /// </summary>

@@ -93,8 +93,7 @@ public partial class AccountTelegramToolsService
                     Summary: "无法获取账号资料",
                     Details: "Users_GetUsers(Self) 未返回 User",
                     CheckedAtUtc: checkedAt);
-                await TryPersistStatusAsync(accountId, missingProfile, cancellationToken: cancellationToken);
-                return missingProfile;
+                return await TryPersistStatusAsync(accountId, missingProfile, cancellationToken: cancellationToken);
             }
 
             var profile = new TelegramAccountProfile(
@@ -111,17 +110,14 @@ public partial class AccountTelegramToolsService
                 IsPremium: self.flags.HasFlag(User.Flags.premium)
             );
 
-            var account = await _accountManagement.GetForOperationAsync(accountId);
-            if (account != null)
+            var account = await _accountManagement.GetForOperationAsync(accountId, cancellationToken);
+            if (profile.IsDeleted)
             {
-                profile.ApplyTo(account);
+                var deleted = BuildDeletedProfileStatus(account, profile, checkedAt);
+                return await TryPersistStatusAsync(accountId, deleted, account, cancellationToken: cancellationToken);
             }
 
-            var summary = "正常";
-            if (profile.IsDeleted)
-                summary = "账号已注销/被删除";
-            else if (profile.IsRestricted)
-                summary = "账号受限（Restricted）";
+            var summary = profile.IsRestricted ? "账号受限（Restricted）" : "正常";
 
             if (probeCreateChannel)
             {
@@ -134,8 +130,7 @@ public partial class AccountTelegramToolsService
                         Details: $"创建频道探测：{probe.Message}{Environment.NewLine}{BuildProfileDetails(profile)}",
                         CheckedAtUtc: checkedAt,
                         Profile: profile);
-                    await TryPersistStatusAsync(accountId, frozen, account, persistProfile: true, cancellationToken: cancellationToken);
-                    return frozen;
+                    return await TryPersistStatusAsync(accountId, frozen, account, persistProfile: true, cancellationToken: cancellationToken);
                 }
 
                 if (!probe.Success)
@@ -146,8 +141,7 @@ public partial class AccountTelegramToolsService
                         Details: $"创建频道探测：{probe.Message}{Environment.NewLine}{BuildProfileDetails(profile)}",
                         CheckedAtUtc: checkedAt,
                         Profile: profile);
-                    await TryPersistStatusAsync(accountId, failed, account, persistProfile: true, cancellationToken: cancellationToken);
-                    return failed;
+                    return await TryPersistStatusAsync(accountId, failed, account, persistProfile: true, cancellationToken: cancellationToken);
                 }
 
                 // 探测成功，不影响原状态，仅补充详情
@@ -157,8 +151,7 @@ public partial class AccountTelegramToolsService
                     Details: $"创建频道探测：可用（已自动清理测试频道）{Environment.NewLine}{BuildProfileDetails(profile)}",
                     CheckedAtUtc: checkedAt,
                     Profile: profile);
-                await TryPersistStatusAsync(accountId, okWithProbe, account, persistProfile: true, cancellationToken: cancellationToken);
-                return okWithProbe;
+                return await TryPersistStatusAsync(accountId, okWithProbe, account, persistProfile: true, cancellationToken: cancellationToken);
             }
 
             var ok = new TelegramAccountStatusResult(
@@ -167,8 +160,7 @@ public partial class AccountTelegramToolsService
                 Details: BuildProfileDetails(profile),
                 CheckedAtUtc: checkedAt,
                 Profile: profile);
-            await TryPersistStatusAsync(accountId, ok, account, persistProfile: true, cancellationToken: cancellationToken);
-            return ok;
+            return await TryPersistStatusAsync(accountId, ok, account, persistProfile: true, cancellationToken: cancellationToken);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -180,19 +172,40 @@ public partial class AccountTelegramToolsService
         }
         catch (Exception ex)
         {
-            var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "RefreshAccountStatus failed for account {AccountId}", accountId);
-            var failed = new TelegramAccountStatusResult(
-                Ok: false,
-                Summary: summary,
-                Details: details,
-                CheckedAtUtc: checkedAt);
-            await TryPersistStatusAsync(accountId, failed, cancellationToken: cancellationToken);
-            return failed;
+            var failed = BuildAccountFailureStatus(accountId, ex, checkedAt);
+            return await TryPersistStatusAsync(accountId, failed, cancellationToken: cancellationToken);
         }
     }
 
-    private async Task TryPersistStatusAsync(
+    internal static TelegramAccountStatusResult BuildDeletedProfileStatus(
+        Account? account, TelegramAccountProfile profile, DateTime checkedAt)
+    {
+        if (!profile.IsDeleted || account is not { UserId: > 0 } || account.UserId != profile.UserId)
+            return new(false, "无法获取账号资料", "无法确认注销标记属于当前账号", checkedAt);
+
+        return new(false, ConfirmedAccountStatus.Deleted, BuildProfileDetails(profile), checkedAt, profile)
+        {
+            ConfirmedWasteAccountId = account.Id
+        };
+    }
+
+    // 只解开连接代码自身的包装，网络错误、代理提示和其他操作的错误文本均不能作为清理依据。
+    internal sealed class TelegramSessionLoadException(Exception error)
+        : InvalidOperationException($"Telegram 会话加载失败：{error.Message}", error);
+
+    internal static TelegramAccountStatusResult BuildAccountFailureStatus(int accountId, Exception ex, DateTime checkedAt)
+    {
+        var error = ex is TelegramSessionLoadException { InnerException: { } inner } ? inner : ex;
+        var confirmed = TelegramAccountWasteJudge.FromAccountRpcError(accountId, error, checkedAt);
+        if (confirmed != null)
+            return confirmed;
+
+        var (summary, details) = MapTelegramException(ex);
+        return new(false, summary, details, checkedAt);
+    }
+
+    private async Task<TelegramAccountStatusResult> TryPersistStatusAsync(
         int accountId,
         TelegramAccountStatusResult result,
         Account? account = null,
@@ -201,12 +214,17 @@ public partial class AccountTelegramToolsService
     {
         try
         {
-            if (cancellationToken.IsCancellationRequested)
-                return;
-
-            account ??= await _accountManagement.GetForOperationAsync(accountId);
+            cancellationToken.ThrowIfCancellationRequested();
+            account ??= await _accountManagement.GetForOperationAsync(accountId, cancellationToken);
             if (account == null)
-                return;
+                return new(false, "账号不存在", null, result.CheckedAtUtc);
+
+            if (result.ConfirmedWasteAccountId != null)
+            {
+                if (await _accountManagement.TrySaveConfirmedWasteAsync(account, result, cancellationToken))
+                    return result;
+                return new(false, "复查结果已过期", "账号或检测状态已更新，请刷新列表", result.CheckedAtUtc);
+            }
 
             if (persistProfile && result.Profile != null)
                 result.Profile.ApplyTo(account);
@@ -217,16 +235,18 @@ public partial class AccountTelegramToolsService
             account.TelegramStatusCheckedAtUtc = result.CheckedAtUtc;
 
             await _accountManagement.UpdateAccountAsync(account);
+            return result;
         }
-        catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            // 页面/作用域已销毁导致的 DbContext 释放，忽略即可
+            return new(false, "已取消", "检测结果未保存", result.CheckedAtUtc);
         }
         catch (Exception ex)
         {
-            // 取消场景不需要噪声日志
-            if (!cancellationToken.IsCancellationRequested)
-                _logger.LogWarning(ex, "Failed to persist Telegram status cache for account {AccountId}", accountId);
+            _logger.LogWarning(ex, "Failed to persist Telegram status cache for account {AccountId}", accountId);
+            return result.ConfirmedWasteAccountId == null
+                ? result
+                : new(false, "复查结果未保存", "请检查数据库状态后重试", result.CheckedAtUtc);
         }
     }
 
@@ -2747,7 +2767,7 @@ public partial class AccountTelegramToolsService
                     ex);
             }
 
-            throw new InvalidOperationException($"Telegram 会话加载失败：{ex.Message}", ex);
+            throw new TelegramSessionLoadException(ex);
         }
         finally
         {
@@ -2949,6 +2969,9 @@ public partial class AccountTelegramToolsService
             || msg.Contains("timeout", StringComparison.OrdinalIgnoreCase))
             return ("请求超时", msg);
 
+        if (TelegramTransientConnectionRetry.ShouldRetry(ex, CancellationToken.None))
+            return ("连接失败", msg);
+
         if (msg.Contains("EMAIL_HASH_EXPIRED", StringComparison.OrdinalIgnoreCase))
             return (
                 "邮箱验证码已过期（EMAIL_HASH_EXPIRED）",
@@ -2981,8 +3004,7 @@ public partial class AccountTelegramToolsService
         if (msg.Contains("CHANNELS_TOO_MUCH", StringComparison.OrdinalIgnoreCase))
             return ("频道/群组数量已达上限（CHANNELS_TOO_MUCH）", "该账号已达到 Telegram 允许创建的频道或超级群组数量上限，请清理不需要的频道/群组或更换账号后重试。" + Environment.NewLine + msg);
 
-        if (msg.Contains("USER_RESTRICTED", StringComparison.OrdinalIgnoreCase)
-            || msg.Contains("USER_DEACTIVATED", StringComparison.OrdinalIgnoreCase))
+        if (msg.Contains("USER_RESTRICTED", StringComparison.OrdinalIgnoreCase))
             return ("账号受限，无法创建频道/群组", "Telegram 限制了该账号的操作权限，请在官方客户端确认账号状态，或更换正常账号后重试。" + Environment.NewLine + msg);
 
         if (msg.Contains("API_ID_INVALID", StringComparison.OrdinalIgnoreCase)
@@ -3015,7 +3037,7 @@ public partial class AccountTelegramToolsService
             || msg.Contains("session已失效", StringComparison.OrdinalIgnoreCase)
             || msg.Contains("账号未登录", StringComparison.OrdinalIgnoreCase)
             || msg.Contains("not logged in", StringComparison.OrdinalIgnoreCase))
-            return ("Session 失效", msg);
+            return ("未恢复登录", msg);
 
         if (msg.Contains("AUTH_KEY_DUPLICATED", StringComparison.OrdinalIgnoreCase))
             return ("Session 冲突（AUTH_KEY_DUPLICATED）", "该 Session 可能在其他设备/应用上同时使用，导致密钥冲突。" + Environment.NewLine + msg);
@@ -3032,8 +3054,7 @@ public partial class AccountTelegramToolsService
         if (msg.Contains("PHOTO_FILE_MISSING", StringComparison.OrdinalIgnoreCase))
             return ("头像上传失败（PHOTO_FILE_MISSING）", msg);
 
-        if (msg.Contains("PHONE_NUMBER_BANNED", StringComparison.OrdinalIgnoreCase)
-            || msg.Contains("USER_DEACTIVATED_BAN", StringComparison.OrdinalIgnoreCase))
+        if (ex is RpcException { Message: "PHONE_NUMBER_BANNED" or "USER_DEACTIVATED_BAN" or "USER_DEACTIVATED" })
             return ("账号被封禁/停用", msg);
 
         if (msg.Contains("Can't read session block", StringComparison.OrdinalIgnoreCase))
