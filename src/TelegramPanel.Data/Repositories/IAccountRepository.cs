@@ -8,6 +8,8 @@ namespace TelegramPanel.Data.Repositories;
 public interface IAccountRepository : IRepository<Account>
 {
     Task<Account?> GetForOperationAsync(int id, CancellationToken cancellationToken = default);
+    Task<bool> TrySaveConfirmedWasteAsync(Account account, DateTime checkedAtUtc, string summary, string? details,
+        CancellationToken cancellationToken);
     Task<int> SetCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, bool replaceAssignments, CancellationToken cancellationToken);
     Task<Account?> GetByPhoneAsync(string phone);
     Task<Account?> GetByUserIdAsync(long userId);

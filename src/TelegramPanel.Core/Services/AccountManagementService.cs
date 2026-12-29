@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TelegramPanel.Core.Interfaces;
+using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Proxy;
 using TelegramPanel.Core.Utils;
 using TelegramPanel.Data.Entities;
@@ -160,6 +161,9 @@ public class AccountManagementService
         await _accountRepository.UpdateAsync(account);
     }
 
+    internal Task<bool> TrySaveConfirmedWasteAsync(Account account, TelegramAccountStatusResult status, CancellationToken cancellationToken) =>
+        _accountRepository.TrySaveConfirmedWasteAsync(account, status.CheckedAtUtc, status.Summary, status.Details, cancellationToken);
+
     public async Task DeleteAccountAsync(
         int id,
         CancellationToken cancellationToken = default)
@@ -178,19 +182,30 @@ public class AccountManagementService
     }
 
     /// <summary>
-    /// 清理废号：强制尝试删除账号记录与 session 文件。
-    /// - 删除前会先从 TelegramClientPool 释放客户端，避免 session 被占用
-    /// - 若仍存在被占用的 session 文件，会重试并在最终失败时抛出异常（用于提示 UI）
+    /// 复查结论仍属于当前账号时，才解绑代理并清理账号和会话文件。
     /// </summary>
-    public async Task PurgeAccountAsync(int id, CancellationToken cancellationToken = default)
+    public async Task<(bool Deleted, string Reason)> TryPurgeWasteAccountAsync(
+        int id, TelegramAccountStatusResult status, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out var reason))
+            return (false, $"本次复查：{status.Summary}，已保留账号和 Session");
+        if (status.ConfirmedWasteAccountId != id)
+            return (false, "复查账号与待清理账号不一致");
+
         await using var mutationLease =
             await _proxyManagement.AcquireMutationLeaseAsync(cancellationToken);
         var account = await _accountRepository.GetByIdAsync(id);
-        if (account == null)
-            return;
+        // 复查、重新登录和后台刷新可能并发。直接查询数据库，避免沿用当前上下文跟踪的旧状态。
+        if (account == null || await _accountRepository.CountAsync(a =>
+                a.Id == id && a.UserId == account.UserId && a.SessionPath == account.SessionPath
+                && (a.LastLoginAt == null || a.LastLoginAt <= status.CheckedAtUtc)
+                && a.TelegramStatusOk == false && a.TelegramStatusSummary == status.Summary
+                && a.TelegramStatusCheckedAtUtc == status.CheckedAtUtc) == 0)
+            return (false, "复查结果未保存或账号状态已变化，已跳过清理");
 
         // 代理资源清理可能失败；必须在销毁 session 前完成，确保失败后账号仍可重试。
+        cancellationToken.ThrowIfCancellationRequested();
         await ReleaseAccountBindingAsync(mutationLease, account, cancellationToken);
 
         var sessionCandidates = ResolveSessionFileCandidates(account).ToList();
@@ -228,6 +243,7 @@ public class AccountManagementService
         // session 删除成功后，再尽力清理其它关联文件（json/备份等）
         TryDeleteAccountFiles(account);
         await _accountRepository.DeleteAsync(account);
+        return (true, reason);
     }
 
     private async Task ReleaseAccountBindingAsync(

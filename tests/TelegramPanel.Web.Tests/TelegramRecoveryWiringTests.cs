@@ -23,7 +23,7 @@ public sealed class TelegramRecoveryWiringTests
     public void 状态刷新目标解析和任务入口均接入瞬时连接重试()
     {
         Assert.Matches(
-            "RefreshAccountStatusAsync\\([\\s\\S]*?TelegramTransientConnectionRetry\\.ExecuteAsync[\\s\\S]*?private async Task TryPersistStatusAsync",
+            "RefreshAccountStatusAsync\\([\\s\\S]*?TelegramTransientConnectionRetry\\.ExecuteAsync[\\s\\S]*?private async Task<TelegramAccountStatusResult> TryPersistStatusAsync",
             ServiceSource);
         Assert.Matches(
             "ResolveChatTargetAsync\\([\\s\\S]*?TelegramTransientConnectionRetry\\.ExecuteAsync[\\s\\S]*?SendMessageToResolvedChatAsync",

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
+using TelegramPanel.Data.Repositories;
 using TelegramPanel.Web.Services;
 
 namespace TelegramPanel.Web.OpenApi;
@@ -224,31 +225,8 @@ internal static class OpenSystemOperations
     {
         var accountIds = call.AccountIds;
         var db = call.Get<AppDbContext>();
-        var accounts = await db.Accounts.AsNoTracking().Where(a => accountIds.Contains(a.Id))
-            .Select(a => new { a.TelegramStatusSummary, a.TelegramStatusOk, a.IsActive,
-                Excluded = a.Category != null && a.Category.ExcludeFromOperations })
-            .ToListAsync(call.CancellationToken);
-
-        var total = accounts.Count;
-        var normal = 0;
-        var limited = 0;
-        var invalid = 0;
-        foreach (var account in accounts)
-        {
-            var summary = (account.TelegramStatusSummary ?? string.Empty).Trim();
-            var isLimited = IsLimitedSummary(summary);
-            var isInvalid = IsInvalidSummary(summary);
-            if (isLimited) limited++;
-            if (isInvalid) invalid++;
-            if (account.IsActive
-                && !account.Excluded
-                && (account.TelegramStatusOk == true || summary.Length == 0 || summary.Contains("正常", StringComparison.OrdinalIgnoreCase))
-                && !isLimited
-                && !isInvalid)
-            {
-                normal++;
-            }
-        }
+        var (total, normal, limited, invalid) = await AccountRepository.CountDashboardAsync(
+            db.Accounts.Where(a => accountIds.Contains(a.Id)), call.CancellationToken);
 
         var channelCount = 0;
         var groupCount = 0;
@@ -330,30 +308,6 @@ internal static class OpenSystemOperations
                 created_at = x.CreatedAt
             }).ToList()
     };
-
-    private static bool IsLimitedSummary(string summary) =>
-        summary.Contains("受限", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("冻结", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Restricted", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("FROZEN_METHOD_INVALID", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("PEER_FLOOD", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("FLOOD_WAIT", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("创建频道接口被冻结", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsInvalidSummary(string summary) =>
-        summary.Contains("封禁", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("注销", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("停用", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("USER_DEACTIVATED", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("PHONE_NUMBER_BANNED", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Session 失效", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("AUTH_KEY_UNREGISTERED", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Session 冲突", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("AUTH_KEY_DUPLICATED", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Session 已被撤销", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("SESSION_REVOKED", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Session 无法读取", StringComparison.OrdinalIgnoreCase)
-        || summary.Contains("Can't read session block", StringComparison.OrdinalIgnoreCase);
 
     private static string? OptionalText(OpenCall call, string name)
     {

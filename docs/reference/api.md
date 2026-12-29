@@ -368,7 +368,7 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 - `DELETE /api/panel/accounts/{id}`：删除账号
 - `POST /api/panel/accounts/{id}/telegram-status`：刷新单个账号 Telegram 状态
 - `POST /api/panel/accounts/telegram-status`：批量刷新账号 Telegram 状态
-- `POST /api/panel/accounts/cleanup-waste`：复查并清理明确失效的账号
+- `POST /api/panel/accounts/cleanup-waste`：复查并清理 Telegram 已确认封禁或注销的账号
 - `POST /api/panel/accounts/batch/category`：由账号列表页发起的批量修改账号分类操作；`categoryId=null` 表示改为未分类，只影响请求里的 `accountIds`，不会覆盖分类的全部成员。自 v1.31.78 起，账号分类页只维护分类并显示账号数量，不再提供此操作入口；接口、鉴权和数据合同保持不变。
 - `POST /api/panel/accounts/batch/recovery-email`：批量换绑 2FA 找回邮箱，可选同时换绑登录邮箱。单个账号可能等待 Telegram 发信和 Cloud Mail 收码；前端会按账号逐个调用该接口并聚合结果，外部自动化调用大量账号时也应拆成单账号或小批次请求，避免长连接被浏览器、Nginx 或网关超时中断。
 - `GET /api/panel/accounts/{id}/login-email`：查询 Telegram 当前登录邮箱状态，结合本地已确认记录返回邮箱展示与核验结果，字段和失败语义见下文。
@@ -550,11 +550,16 @@ Telegram 检测结果和废号筛选仍使用账号自身字段。旧客户端�
 客户端、重新解析当前代理并重试一次。调用方主动取消以及 Telegram RPC、权限、限流和 Session
 错误不会重试。单账号端点仍返回 `TelegramStatusDto`，批量端点仍逐项返回结果，响应结构不变。
 
-`POST /api/panel/accounts/cleanup-waste` 会在删除前重新检测账号，但只删除明确封禁、注销、受限、
-冻结、需要两步验证密码或 Session 永久失效的账号。`连接失败`、`请求超时`、`刷新失败`、
-创建频道探测失败和无法获取账号资料不会删除，
-也不会被 `GET /api/panel/accounts?onlyWaste=true` 返回。成功判据是临时故障账号得到“跳过”结果且
-数据库记录与 Session 文件均保留。持续连接失败时先检查代理出口；回滚到 v1.31.45 无需迁移数据。
+基于 v1.31.91 的开发版在面板账号列表增加可空的 `lastLoginAt`。`GET /api/panel/accounts?onlyWaste=true`、
+开放接口的 `only_waste=true` 和仪表盘的 `invalidAccountCount`（开放接口为 `invalid_account_count`）
+只计入上次登录后检测确认封禁或注销的账号。历史旧摘要需重新检测。开放接口仍限定在令牌授权的账号内。
+
+`POST /api/panel/accounts/cleanup-waste` 对 `scope=selected|filtered|all` 的每个账号重新检测，
+只有本次得到明确封禁或注销结果且持久化核对成功才会清理。`probeCreateChannel=true` 额外检查创建频道能力。
+连接失败、超时、探测失败、限流、受限、冻结、两步验证或会话问题都计入 `skipped`。
+跳过项沿用 `success=true`、`summary=跳过`，`error` 说明保留原因。实际删除数量读取 `deleted`。
+复查遇到临时故障时，账号记录、代理绑定和 Session 文件应全部保留。先检查代理出口，再刷新状态。
+回滚时同步恢复前后端，无需数据库迁移。
 
 ### Zip 逐账号批量代理
 

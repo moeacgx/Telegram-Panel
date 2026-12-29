@@ -87,7 +87,7 @@
          <MudMenuItem Disabled="@(selectedAccounts.Count == 0)" OnClick="OpenBatchChangeAvatar">批量改头像（已选）</MudMenuItem>
          <MudMenuItem Disabled="@(selectedAccounts.Count == 0)" OnClick="OpenBatchChangeUsername">批量改用户名（已选）</MudMenuItem>
          <MudMenuItem Disabled="@(selectedAccounts.Count == 0)" OnClick="OpenBatchChangeBio">批量改Bio（已选）</MudMenuItem>
-        <MudMenuItem Disabled="@(selectedAccounts.Count == 0)" OnClick="DeleteSelectedAccounts">删除已选</MudMenuItem>
+        <MudMenuItem Disabled="@(onlyWaste || selectedAccounts.Count == 0)" OnClick="DeleteSelectedAccounts">删除已选</MudMenuItem>
         <MudMenuItem OnClick="ExportSelectedAccountsAsync">导出已选</MudMenuItem>
         <MudMenuItem OnClick="ExportCurrentPageAccountsAsync">导出当前页</MudMenuItem>
     </MudMenu>
@@ -205,7 +205,7 @@
                                             OnClick="@(() => ToggleActive(context))">
                                   @(context.IsActive ? "停用" : "启用")
                               </MudMenuItem>
-                              <MudMenuItem Icon="@Icons.Material.Filled.Delete" Disabled="@loading" OnClick="@(() => DeleteAccount(context))">删除账号</MudMenuItem>
+                              <MudMenuItem Icon="@Icons.Material.Filled.Delete" Disabled="@(loading || onlyWaste)" OnClick="@(() => DeleteAccount(context))">删除账号</MudMenuItem>
                         </MudMenu>
                     </MudStack>
                 </MudTd>
@@ -1130,6 +1130,11 @@
         }
     }
 
+    private Task<bool?> ConfirmWasteCleanupAsync(string title, string scope) =>
+        DialogService.ShowMessageBox(title,
+            $"将复查{scope}。仅删除 Telegram 明确确认封禁或注销的账号及 Session，无法撤销。连接异常、受限和登录问题均会保留。深度检测会额外创建并删除测试频道。",
+            yesText: "深度检测并清理", noText: "普通检测并清理", cancelText: "取消");
+
     private async Task CleanupSelectedWasteAccounts()
     {
         var targets = selectedAccounts
@@ -1147,13 +1152,10 @@
         loading = true;
         try
         {
-            bool? probeResult = await DialogService.ShowMessageBox(
-                "清理已选废号",
-                $"将对已选 {targets.Count} 个账号执行 Telegram 状态检测，并删除判定为废号的账号与 session 文件。\n\n是否进行深度探测（将对每个账号创建并删除一个测试频道，用于判断【创建频道接口是否被冻结】）？",
-                yesText: "深度检测并清理",
-                cancelText: "普通检测并清理");
-
-            var probe = probeResult == true;
+            var probeResult = await ConfirmWasteCleanupAsync("清理已选废号", $"已选 {targets.Count} 个账号");
+            if (probeResult == null)
+                return;
+            var probe = probeResult.Value;
 
             // 批量风控检查：深度探测是敏感操作
             if (probe && targets.Count > 0)
@@ -1207,14 +1209,9 @@
                         cancellationToken: _pageCts.Token);
                     telegramStatus[a.Id] = status;
 
-                    if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out var reason))
-                    {
-                        skipped++;
-                        continue;
-                    }
-
-                    await AccountManagement.PurgeAccountAsync(a.Id, _pageCts.Token);
-                    deleted++;
+                    var result = await AccountManagement.TryPurgeWasteAccountAsync(a.Id, status, _pageCts.Token);
+                    if (result.Deleted) deleted++;
+                    else skipped++;
                 }
                 catch (Exception ex)
                 {
@@ -1274,13 +1271,10 @@
         loading = true;
         try
         {
-            bool? probeResult = await DialogService.ShowMessageBox(
-                "清理筛选废号",
-                $"将对筛选结果 {targets.Count} 个账号执行 Telegram 状态检测，并删除判定为废号的账号与 session 文件。\n\n是否进行深度探测（将对每个账号创建并删除一个测试频道，用于判断【创建频道接口是否被冻结】）？",
-                yesText: "深度检测并清理",
-                cancelText: "普通检测并清理");
-
-            var probe = probeResult == true;
+            var probeResult = await ConfirmWasteCleanupAsync("清理筛选废号", $"筛选结果中的 {targets.Count} 个账号");
+            if (probeResult == null)
+                return;
+            var probe = probeResult.Value;
 
             // 批量风控检查：深度探测是敏感操作
             if (probe && targets.Count > 0)
@@ -1334,14 +1328,9 @@
                         cancellationToken: _pageCts.Token);
                     telegramStatus[a.Id] = status;
 
-                    if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out _))
-                    {
-                        skipped++;
-                        continue;
-                    }
-
-                    await AccountManagement.PurgeAccountAsync(a.Id, _pageCts.Token);
-                    deleted++;
+                    var result = await AccountManagement.TryPurgeWasteAccountAsync(a.Id, status, _pageCts.Token);
+                    if (result.Deleted) deleted++;
+                    else skipped++;
                 }
                 catch (Exception ex)
                 {
@@ -1393,13 +1382,10 @@
                 pageSize: 1,
                 cancellationToken: _pageCts.Token);
 
-            bool? probeResult = await DialogService.ShowMessageBox(
-                "清理所有废号",
-                $"将扫描系统全部账号（共 {total} 个），执行 Telegram 状态检测，并删除判定为废号的账号与 session 文件。\n\n是否进行深度探测（将对每个账号创建并删除一个测试频道，用于判断【创建频道接口是否被冻结】）？",
-                yesText: "深度检测并清理",
-                cancelText: "普通检测并清理");
-
-            var probe = probeResult == true;
+            var probeResult = await ConfirmWasteCleanupAsync("清理所有废号", $"系统全部 {total} 个账号");
+            if (probeResult == null)
+                return;
+            var probe = probeResult.Value;
 
             // 全量深度探测风险很高，额外要求确认
             if (probe)
@@ -1443,14 +1429,9 @@
                         cancellationToken: _pageCts.Token);
                     telegramStatus[a.Id] = status;
 
-                    if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out _))
-                    {
-                        skipped++;
-                        continue;
-                    }
-
-                    await AccountManagement.PurgeAccountAsync(a.Id, _pageCts.Token);
-                    deleted++;
+                    var result = await AccountManagement.TryPurgeWasteAccountAsync(a.Id, status, _pageCts.Token);
+                    if (result.Deleted) deleted++;
+                    else skipped++;
                 }
                 catch (Exception ex)
                 {
