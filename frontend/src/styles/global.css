@@ -345,11 +345,6 @@ body,
   padding: 16px;
 }
 
-.page-title:has(+ .accounts-page),
-.accounts-page > .page-card {
-  width: 100%;
-}
-
 .list-tools {
   display: flex;
   align-items: center;
