@@ -4,7 +4,7 @@
       <h2>工具目录</h2>
       <span class="api-note">{{ filtered.length }} 个工具<span v-if="actions.length"> · {{ matches.length }} 项面板操作</span></span>
     </div>
-    <p class="api-lead">展开查看 HTTP 路径、工具名和参数。调用 <code>telegram_context</code> 获取当前令牌的可用范围。</p>
+    <p class="api-lead">展开查看 HTTP 路径、工具名和参数。调用 <code>telegram_context</code> 时传入 <code>compact=true</code> 可快速核对账号和权限。</p>
     <div class="filters">
       <el-input v-model="query" :prefix-icon="Search" clearable placeholder="搜索工具、路径、权限或用途" aria-label="搜索工具" />
       <el-select v-model="category" aria-label="按分类筛选" placeholder="全部分类" clearable>
@@ -29,6 +29,9 @@
           <el-button link type="primary" @click="emit('copy', '/api/v1' + op.path, '接口路径')">复制接口路径</el-button>
           <el-button v-if="exampleTitles.has(op.name)" link type="primary" @click="emit('example', op.name)">查看示例</el-button>
         </div>
+        <p v-if="op.scope === messageScope.send || op.scope === messageScope.reply" class="api-note">
+          群组填写 <code>group</code>，私聊填写 <code>user_id</code>，二选一。令牌还需有该会话的专用读取权限。
+        </p>
         <div v-if="Object.keys(op.inputSchema.properties).length" class="params">
           <table>
             <thead><tr><th>参数</th><th>类型</th><th>要求</th><th>说明</th></tr></thead>
@@ -76,6 +79,7 @@ import { computed, ref } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import type { OpenApiOperation, PanelAction } from '@/api/types'
 import { examples } from './guides'
+import { isMessageScope, messageScope } from './messageAccess'
 
 const props = withDefaults(defineProps<{ operations: OpenApiOperation[]; actions?: PanelAction[] }>(), { actions: () => [] })
 const emit = defineEmits<{ copy: [text: string, label: string]; example: [name: string] }>()
@@ -92,6 +96,7 @@ const groups: Record<string, string> = {
 
 function group(op: OpenApiOperation) {
   if (!op.scope) return '接入'
+  if (isMessageScope(op.scope)) return '消息助手'
   return groups[op.scope.split(':')[0]] ?? '统计'
 }
 

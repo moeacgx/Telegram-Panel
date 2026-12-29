@@ -456,9 +456,13 @@ export const panelApi = {
   externalApiBotChats: (botId: number) =>
     api.get<BotChatOption[]>(`/external-apis/bots/${botId}/chats`).then((r) => r.data),
 
-  accessTokens: () => api.get<AccessTokenOverview>('/access-tokens').then((r) => r.data),
+  accessTokens: (signal?: AbortSignal) => api.get<AccessTokenOverview>('/access-tokens', { signal }).then((r) => r.data),
   createAccessToken: (payload: CreateAccessTokenRequest) =>
     api.post<CreateAccessTokenResult>('/access-tokens', payload).then((r) => r.data),
+  setAccessTokenReplyPaused: (id: string, paused: boolean) =>
+    api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/reply-pause`, { paused }).then((r) => r.data),
+  setGlobalReplyPaused: (paused: boolean) =>
+    api.post<OperationResult>('/access-tokens/reply-pause', { paused }).then((r) => r.data),
   revokeAccessToken: (id: string) =>
     api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/revoke`).then((r) => r.data),
 
