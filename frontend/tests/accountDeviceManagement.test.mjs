@@ -23,28 +23,33 @@ test('踢出设备失败时显示失败结果，成功后立即移除并刷新�
   assert.match(accountsSource, /await refreshDevicesAfterKick\(removedHashes\)/)
 })
 
-test('账号详情清空设备画像时提交空字符串', () => {
-  assert.match(accountsSource, /<el-option label="跟随系统默认" value="" \/>/)
-  assert.match(accountsSource, /deviceProfileKey: details\.form\.deviceProfileKey,/)
-  assert.doesNotMatch(accountsSource, /deviceProfileKey: details\.form\.deviceProfileKey \|\| null/)
+test('账号详情只读展示五项实际设备参数，编辑备注不提交画像', () => {
+  for (const field of ['deviceModel', 'systemVersion', 'appVersion', 'systemLangCode', 'langCode']) {
+    assert.ok(accountsSource.includes('details.account.deviceProfile.' + field))
+  }
+  assert.doesNotMatch(accountsSource, /deviceProfileKey:|v-model="details\.form\.deviceProfile/)
 })
 
 test('设备指纹页只展示画像目录不展示 API 状态', () => {
   assert.match(deviceProfilesSource, /<template #header>设备指纹目录<\/template>/)
   assert.match(deviceProfilesSource, /保存默认画像/)
+  for (const source of [deviceProfilesSource, importSource, loginSource]) {
+    assert.match(source, /label="跟随 API 申请平台" value="auto"/)
+    assert.ok(source.includes("data.defaultKey || 'auto'"))
+  }
   assert.match(deviceProfilesSource, /<el-option label="随机设备指纹" value="random" \/>[\s\S]*v-for="profile in deviceProfiles"/)
   assert.match(importSource, /<el-option label="随机设备指纹" value="random" \/>[\s\S]*v-for="profile in deviceProfiles"/)
   assert.match(loginSource, /<el-option label="随机设备指纹" value="random" \/>[\s\S]*v-for="profile in deviceProfiles"/)
-  assert.match(accountsSource, /<el-option label="随机设备指纹" value="random" \/>[\s\S]*v-for="profileOption in deviceProfiles"/)
+  assert.doesNotMatch(accountsSource, /<el-option label="随机设备指纹"/)
   assert.match(deviceProfilesSource, /const requestedDefaultKey = defaultDeviceProfileKey\.value[\s\S]*defaultDeviceProfileKey: requestedDefaultKey[\s\S]*defaultDeviceProfileKey\.value = requestedDefaultKey/)
   assert.doesNotMatch(deviceProfilesSource, /Telegram API 状态/)
   assert.doesNotMatch(deviceProfilesSource, /去系统设置/)
   assert.doesNotMatch(deviceProfilesSource, /effectiveApiSource/)
 })
 
-test('导出独立 session 注入当前授权的设备画像', () => {
-  assert.match(exportSource, /Account_GetAuthorizations\(\)/)
-  assert.match(exportSource, /Authorization\.Flags\.current/)
-  assert.match(exportSource, /ForCurrentAuthorization\(/)
-  assert.match(exportSource, /"app_version" or "device_model" or "system_version"/) 
+test('独立导出和压缩包沿用账号绑定的设备参数', () => {
+  assert.match(exportSource, /device_profile = TelegramDeviceBinding\.ForAccount\(account,/)
+  assert.match(exportSource, /var fingerprint = .*TelegramDeviceBinding\.ForAccount\(account,/)
+  assert.match(exportSource, /"app_version" or "device_model" or "system_version" or "system_lang_code" or "lang_code" => fingerprint\.GetConfigValue/)
+  assert.doesNotMatch(exportSource, /ForCurrentAuthorization\(|ForStableKey\(/)
 })

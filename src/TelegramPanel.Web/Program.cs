@@ -160,6 +160,8 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
             TelegramPanel.Core.Services.Telegram.SessionDataConverter.SessionConvertResult converted;
             if (TelegramPanel.Core.Services.Telegram.SessionDataConverter.LooksLikeSqliteSession(sessionPath))
             {
+                var device = TelegramDeviceBinding.ForPackage(diagConfiguration, root, apiId, apiHash, null,
+                    TelegramPanel.Core.Utils.PhoneNumberFormatter.NormalizeToDigits(phone)).Profile;
                 if (!string.IsNullOrWhiteSpace(sessionString))
                 {
                     converted = await TelegramPanel.Core.Services.Telegram.SessionDataConverter.TryCreateWTelegramSessionFromSessionStringAsync(
@@ -170,7 +172,9 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
                         phone: phone,
                         userId: userId,
                         logger: logger,
-                        proxy: diagProxy);
+                        proxy: diagProxy,
+                        cancellationToken: CancellationToken.None,
+                        deviceProfile: device);
                 }
                 else
                 {
@@ -182,7 +186,9 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
                         phone: phone,
                         userId: userId,
                         logger: logger,
-                        proxy: diagProxy);
+                        proxy: diagProxy,
+                        cancellationToken: CancellationToken.None,
+                        deviceProfile: device);
                 }
             }
             else
@@ -598,6 +604,8 @@ builder.Services.AddAuthorization();
 // builder.Services.AddHangfireServer();
 
 var app = builder.Build();
+if (app.Services.GetRequiredService<IAccountProxyResolver>() is AccountProxyResolver accountResolver)
+    SessionDataConverter.RegisterHostAccounts(accountResolver, app.Lifetime.ApplicationStopped);
 
 // 确保数据库已创建并应用最新迁移
 // 注意：SQLite 在首次连接时只会创建空文件，不会自动建表，因此需要显式执行迁移。
@@ -697,6 +705,10 @@ using (var scope = app.Services.CreateScope())
                 Log.Error("Accounts table missing. Existing tables: {Tables}", string.Join(", ", tables));
             }
         }
+
+        // 在常驻在线和后台任务启动前，按旧版实际选取规则一次性固定存量账号。
+        await TelegramDeviceBinding.PinExistingAccountsAsync(
+            db, app.Configuration, scope.ServiceProvider.GetRequiredService<ISessionPathResolver>(), app.Logger);
 
         void ConfigureSqliteConnection(System.Data.Common.DbConnection connection)
         {

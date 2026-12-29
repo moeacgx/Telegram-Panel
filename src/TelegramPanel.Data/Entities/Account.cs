@@ -47,9 +47,12 @@ public class Account
     public int ApiId { get; set; }
     public string ApiHash { get; set; } = null!;
     /// <summary>
-    /// 账号使用的设备画像键；为空时跟随系统默认兜底画像。
+    /// 首次绑定时的画像来源。实际连接使用已经保存的参数快照。
     /// </summary>
     public string? DeviceProfileKey { get; set; }
+
+    /// <summary>首次绑定的机型、系统、应用版本和语言。旧数据在启动时补齐。</summary>
+    public string? DeviceProfileSnapshot { get; set; }
     public bool IsActive { get; set; } = true;
     public int? CategoryId { get; set; }
     public int? ProxyId { get; set; }

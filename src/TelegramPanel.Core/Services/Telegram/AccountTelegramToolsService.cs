@@ -2679,9 +2679,7 @@ public partial class AccountTelegramToolsService
         cancellationToken.ThrowIfCancellationRequested();
 
         var accountId = account.Id;
-        var apiId = ResolveApiId(account);
-        var apiHash = ResolveApiHash(account);
-        var sessionKey = ResolveSessionKey(account, apiHash);
+        var api = TelegramApiProfilePool.RequireAccountCredentials(account);
 
         if (string.IsNullOrWhiteSpace(account.SessionPath))
             throw new InvalidOperationException("账号缺少 SessionPath，无法创建 Telegram 客户端");
@@ -2709,12 +2707,13 @@ public partial class AccountTelegramToolsService
 
             var converted = await SessionDataConverter.TryConvertSqliteSessionFromJsonAsync(
                 phone: account.Phone,
-                apiId: apiId,
-                apiHash: apiHash,
+                apiId: api.ApiId,
+                apiHash: api.ApiHash,
                 sqliteSessionPath: absoluteSessionPath,
                 logger: _logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                deviceProfile: TelegramDeviceBinding.ForAccount(account, _configuration, _sessionPathResolver).Profile
             );
 
             if (!converted.Ok)
@@ -2729,10 +2728,10 @@ public partial class AccountTelegramToolsService
 
         var client = await _clientPool.GetOrCreateClientAsync(
             accountId: accountId,
-            apiId: apiId,
-            apiHash: apiHash,
+            apiId: api.ApiId,
+            apiHash: api.ApiHash,
             sessionPath: absoluteSessionPath,
-            sessionKey: sessionKey,
+            sessionKey: api.ApiHash,
             phoneNumber: account.Phone,
             userId: account.UserId > 0 ? account.UserId : null,
             deviceProfileKey: account.DeviceProfileKey);
@@ -2843,30 +2842,6 @@ public partial class AccountTelegramToolsService
 
             throw new TimeoutException($"Telegram 请求超时：{operation} 超过 {timeout.TotalSeconds:0} 秒，可能是 Session 失效、账号受限、网络异常或代理异常");
         }
-    }
-
-    private int ResolveApiId(Account account)
-    {
-        if (account.ApiId > 0)
-            return account.ApiId;
-        if (int.TryParse(_configuration["Telegram:ApiId"], out var globalApiId) && globalApiId > 0)
-            return globalApiId;
-        throw new InvalidOperationException("账号缺少 ApiId，且未配置全局 ApiId");
-    }
-
-    private string ResolveApiHash(Account account)
-    {
-        if (!string.IsNullOrWhiteSpace(account.ApiHash))
-            return account.ApiHash.Trim();
-        var global = _configuration["Telegram:ApiHash"];
-        if (!string.IsNullOrWhiteSpace(global))
-            return global.Trim();
-        throw new InvalidOperationException("账号缺少 ApiHash，且未配置全局 ApiHash");
-    }
-
-    private static string ResolveSessionKey(Account account, string apiHash)
-    {
-        return !string.IsNullOrWhiteSpace(account.ApiHash) ? account.ApiHash.Trim() : apiHash.Trim();
     }
 
     private static bool LooksLikeSessionApiMismatchOrCorrupted(Exception ex)
@@ -3006,6 +2981,12 @@ public partial class AccountTelegramToolsService
 
         if (msg.Contains("USER_RESTRICTED", StringComparison.OrdinalIgnoreCase))
             return ("账号受限，无法创建频道/群组", "Telegram 限制了该账号的操作权限，请在官方客户端确认账号状态，或更换正常账号后重试。" + Environment.NewLine + msg);
+
+        if (msg.Contains("Telegram API 配置无效", StringComparison.Ordinal))
+            return ("Telegram API 配置无效", msg);
+
+        if (msg.Contains("设备参数快照损坏", StringComparison.Ordinal))
+            return ("设备参数快照损坏", msg);
 
         if (msg.Contains("API_ID_INVALID", StringComparison.OrdinalIgnoreCase)
             || msg.Contains("API_ID_PUBLISHED_FLOOD", StringComparison.OrdinalIgnoreCase))

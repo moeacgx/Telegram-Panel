@@ -21,6 +21,45 @@ async function script(path, names, dependencies = {}) {
   return new Function(...Object.keys(bindings), js + '\nreturn { ' + names + ' }')(...Object.values(bindings))
 }
 
+test('API 池读取和保存申请平台，旧版单 API 一起带入且未标注项暂停分配', async () => {
+  let request
+  const state = await script('views/Settings.vue',
+    'settings, telegram, normalizeTelegramSettings, knownApiPlatform, canAssignApi, saveTelegram, addApiProfile, fixedDefaultDevice', {
+      useRoute: () => ({}), useRouter: () => ({}), onBeforeRouteLeave: () => {}, onMounted: () => {},
+      panelApi: { saveTelegramApiSettings: async value => { request = value } },
+    })
+  const pool = state.normalizeTelegramSettings({
+    apiId: '510', apiHash: 'hash-a', apiPlatform: 'desktop', officialApiEnabled: false,
+    knownApiPlatforms: { 2040: 'desktop', 2834: 'macos', 6: 'android' },
+    profiles: [
+      { apiId: '511', apiHash: 'hash-b', platform: 'ios', weight: 2 },
+      { apiId: '512', apiHash: 'hash-c' },
+      { apiId: '2834', apiHash: 'hash-d', platform: 'android' },
+    ],
+  })
+  Object.assign(state.telegram, pool)
+  state.settings.value = { telegram: { defaultDeviceProfileKey: 'ios-default', deviceProfiles: [{ key: 'ios-default', name: '苹果手机' }] } }
+  assert.equal(state.fixedDefaultDevice.value, '苹果手机')
+  state.settings.value.telegram.defaultDeviceProfileKey = 'random'
+  assert.equal(state.fixedDefaultDevice.value, '')
+  state.settings.value.telegram.defaultDeviceProfileKey = 'auto'
+  assert.equal(state.fixedDefaultDevice.value, '')
+  assert.equal(state.knownApiPlatform(' 2040 '), 'desktop')
+  assert.equal(state.knownApiPlatform('512'), undefined)
+  assert.equal(state.canAssignApi('unknown'), false)
+  assert.equal(state.canAssignApi('web'), false)
+  assert.equal(state.canAssignApi('ios'), true)
+  state.addApiProfile()
+  assert.equal(state.telegram.profiles.at(-1).platform, 'unknown')
+  Object.assign(state.telegram.profiles.at(-1), { apiId: '513', apiHash: 'hash-e', platform: 'android' })
+  await state.saveTelegram()
+  assert.deepEqual(request.profiles.map(item => item.platform), ['desktop', 'ios', 'unknown', 'macos', 'android'])
+  assert.equal(request.profiles[1].weight, 2)
+  assert.equal(request.apiId, '')
+  assert.equal(request.officialApiEnabled, false)
+  assert.equal(Object.hasOwn(request, 'defaultDeviceProfileKey'), false)
+})
+
 function deferred() {
   let resolve
   const promise = new Promise(done => { resolve = done })
@@ -271,8 +310,8 @@ test('扫码登录串行轮询，复用图片，重新生成后忽略原会话�
   const starts = []
   let polls = 0
   const panelApi = {
-    async startAccountQrLogin({ loginId }) {
-      starts.push(loginId)
+    async startAccountQrLogin({ loginId, accountId, deviceProfileKey }) {
+      starts.push([loginId, accountId, deviceProfileKey])
       return loginId ? { ...pending, qrLoginUrl: 'second' } : pending
     },
     async pollAccountQrLogin() {
@@ -282,18 +321,20 @@ test('扫码登录串行轮询，复用图片，重新生成后忽略原会话�
       return { success: true, status: 'authorized', loginId: 10 }
     },
   }
-  const state = await script('views/AccountLogin.vue', 'startQrLogin, proxyStrategy, qrStatus, qrDataUrl', {
+  const state = await script('views/AccountLogin.vue', 'startQrLogin, proxyStrategy, qrStatus, qrDataUrl, qrStoredAccountId, deviceProfileKey', {
     window, panelApi, useRouter: () => ({}), onMounted() {}, onBeforeUnmount() {}, ElMessage: { success() {} },
     QRCode: { async toDataURL(url) { images.push(url); return url } },
   })
   state.proxyStrategy.value = 'direct'
+  state.qrStoredAccountId.value = 27
+  state.deviceProfileKey.value = 'random'
   await state.startQrLogin()
   await tick()
   assert.deepEqual(images, ['first'])
   const oldPoll = tick()
   assert.equal(timers.size, 0)
   await state.startQrLogin()
-  assert.deepEqual(starts, [undefined, 10])
+  assert.deepEqual(starts, [[undefined, 27, null], [10, 27, null]])
   delayed.resolve({ status: 'expired', loginId: 10 })
   await oldPoll
   assert.equal(state.qrStatus.value, 'pending')

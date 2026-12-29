@@ -198,6 +198,10 @@ public sealed class GlobalProxyBindingSelectionTests
             var configuration = new ConfigurationManager();
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Telegram:ApiProfiles:0:ApiId"] = "12345",
+                ["Telegram:ApiProfiles:0:ApiHash"] = "0123456789abcdef0123456789abcdef",
+                ["Telegram:ApiProfiles:0:Platform"] = "android",
+                ["Telegram:ApiProfiles:0:Enabled"] = "false",
                 ["Telegram:Proxy:Enabled"] = "true",
                 ["Telegram:Proxy:SourceMode"] = GlobalTelegramProxyConfiguration.ExistingSourceMode,
                 ["Telegram:Proxy:ProxyId"] = string.Empty

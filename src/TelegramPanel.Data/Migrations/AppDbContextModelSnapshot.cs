@@ -56,6 +56,9 @@ namespace TelegramPanel.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("DeviceProfileSnapshot")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("EstimatedRegistrationAt")
                         .HasColumnType("TEXT");
 

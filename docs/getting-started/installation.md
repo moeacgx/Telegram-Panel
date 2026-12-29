@@ -70,7 +70,9 @@ v1.31.87 起不再使用通用默认口令。Docker 默认文件为宿主机 `do
 
 面板内置 Telegram 官方 Android API（ApiId `6`），系统设置里的 Telegram API 池默认把它放在最顶上并启用；不需要手工填写官方 API Hash。
 
-如果需要自建 API、隔离额度或分散新账号，可到 https://my.telegram.org/apps 用任意一个 Telegram 账号申请 `api_id` / `api_hash`，然后在面板「系统设置」的 Telegram API 区块添加到 API 池。`api_hash` 是 **32 位十六进制字符串（0-9a-f）**，请不要填 Token/用户名/URL 等其它值。
+如需自建 API，可在 [Telegram 应用管理](https://my.telegram.org/apps) 申请 `api_id` 和 `api_hash`。在「系统设置 → Telegram API 池」添加凭据，按申请时填写的平台选择 Desktop、Android、iOS 或 macOS 专用，然后保存。`api_hash` 是 **32 位十六进制字符串（0-9a-f）**。
+
+新账号默认跟随 API 申请平台选择设备。显示「待补选」的自建 API 暂停分配。已有账号沿用原 API 和固定设备，升级步骤见[更新指南](update.md)。
 
 ### 导入或登录前先选择账号出口
 

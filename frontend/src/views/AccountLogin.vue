@@ -70,10 +70,22 @@
           <span class="material-icons">fingerprint</span>
           <div>
             <div class="cell-main">本次登录设备指纹</div>
-            <div class="cell-sub">发送验证码或生成二维码前生效；成功后保存到账号，类似 TokensPro 的设备画像选择</div>
+            <div class="cell-sub">{{ loginMode === 'qr' ? '重新登录请先选已有账号，新账号留空。' : '手机号已在面板中时，自动沿用原设备和 API。' }}</div>
           </div>
         </div>
-        <el-select v-model="deviceProfileKey" class="login-device-select" filterable :disabled="proxyRouteLocked">
+        <StoredAccountSelect
+          v-if="loginMode === 'qr'"
+          v-model="qrStoredAccountId"
+          class="full"
+          :disabled="proxyRouteLocked"
+          placeholder="新账号扫码，或选择已有账号重新登录"
+        />
+        <div v-if="qrStoredAccountId" class="login-device-summary">
+          <span class="material-icons">lock</span>
+          <span>沿用该账号的固定设备和 API，请使用所选账号扫码。</span>
+        </div>
+        <el-select v-else v-model="deviceProfileKey" class="login-device-select" filterable :disabled="proxyRouteLocked">
+          <el-option label="跟随 API 申请平台" value="auto" />
           <el-option label="随机设备指纹" value="random" />
           <el-option
             v-for="profile in deviceProfiles"
@@ -82,11 +94,15 @@
             :label="`${profile.name} · ${profile.family}`"
           />
         </el-select>
-        <div v-if="randomDeviceProfileSelected" class="login-device-summary">
-          <span class="material-icons">casino</span>
-          <span>按账号/会话稳定随机选择适合当前 API 的内置画像</span>
+        <div v-if="!qrStoredAccountId && deviceProfileKey === 'auto'" class="login-device-summary">
+          <span class="material-icons">devices</span>
+          <span>新账号按 API 申请平台匹配设备，首次登录成功后固定。</span>
         </div>
-        <div v-else-if="selectedDeviceProfile" class="login-device-summary">
+        <div v-else-if="!qrStoredAccountId && randomDeviceProfileSelected" class="login-device-summary">
+          <span class="material-icons">casino</span>
+          <span>新账号在 API 申请平台内随机选择一次，首次登录后固定设备参数。</span>
+        </div>
+        <div v-else-if="!qrStoredAccountId && selectedDeviceProfile" class="login-device-summary">
           <span class="material-icons">devices</span>
           <span>{{ selectedDeviceProfile.deviceModel }} · {{ selectedDeviceProfile.systemVersion }} · App {{ selectedDeviceProfile.appVersion }}</span>
         </div>
@@ -95,13 +111,13 @@
       <template v-if="loginMode === 'qr'">
         <div class="qr-body">
           <el-alert
-            v-if="telegramApiChecked && !telegramApiConfigured"
+            v-if="telegramApiChecked && !telegramApiConfigured && !qrStoredAccountId"
             type="error"
             :closable="false"
             show-icon
             class="mb-3"
           >
-            <template #title>Telegram API 当前不可用，无法登录。</template>
+            <template #title>请为新账号启用 API 并补选申请平台，或选择已有账号重新登录。</template>
             <div class="login-api-warning">
               <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
               <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
@@ -155,20 +171,8 @@
                   <input tabindex="-1" autocomplete="username" name="username" type="text" />
                   <input tabindex="-1" autocomplete="current-password" name="password" type="password" />
                 </div>
-                <el-form-item label="系统账号已保存二级密码">
-                  <OperationAccountSelect
-                    v-model="qrStoredAccountId"
-                    :accounts="storedAccounts"
-                    show-phone
-                    class="full"
-                    filterable
-                    clearable
-                    :loading="storedAccountsLoading"
-                    placeholder="可选：选择系统中已有账号"
-                    @visible-change="onStoredAccountSelectVisible"
-                    @change="onQrStoredAccountChanged"
-                  />
-                  <div class="muted mt-2">扫码登录无法提前识别手机号，选择对应账号后会带入系统已保存的二级密码。</div>
+                <el-form-item v-if="qrStoredAccountId">
+                  <el-button @click="loadQrPassword">使用所选账号已保存的二级密码</el-button>
                 </el-form-item>
                 <el-alert
                   v-if="qrPasswordSource"
@@ -217,14 +221,14 @@
             show-icon
             class="mb-3"
           >
-            <template #title>Telegram API 当前不可用，无法登录。</template>
+          <template #title>请为新账号启用 API 并补选申请平台，已有账号可使用原 API 登录。</template>
             <div class="login-api-warning">
               <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
               <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
             </div>
           </el-alert>
           <el-alert
-            title="手机号需包含国家代码，例如 +8613800138000。系统会使用系统设置里的 Telegram API 池发送验证码。"
+            title="手机号需包含国家代码，例如 +8613800138000。"
             type="info"
             :closable="false"
             show-icon
@@ -322,7 +326,7 @@
             <el-button
               type="primary"
               :loading="logging"
-              :disabled="(telegramApiChecked && !telegramApiConfigured) || proxySelectionInvalid"
+              :disabled="(telegramApiChecked && !telegramApiConfigured && !qrStoredAccountId) || proxySelectionInvalid"
               @click="startQrLogin"
             >
               {{ qrLoginId > 0 ? '重新生成二维码' : '生成二维码' }}
@@ -335,7 +339,7 @@
               v-if="currentStep !== 'done'"
               type="primary"
               :loading="logging"
-              :disabled="currentStep === 'phone' && ((telegramApiChecked && !telegramApiConfigured) || proxySelectionInvalid)"
+              :disabled="currentStep === 'phone' && proxySelectionInvalid"
               @click="next"
             >
               {{ primaryButtonText }}
@@ -349,14 +353,14 @@
 
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { panelApi } from '@/api/panel'
 import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
-import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
+import StoredAccountSelect from '@/components/StoredAccountSelect.vue'
 import type {
   AccountIdentity,
   AccountListItem,
@@ -388,9 +392,6 @@ const qrStatus = ref('idle')
 const qrMessage = ref('')
 const qrExpiresAt = ref<string | null>(null)
 const qrPassword = ref('')
-const storedAccounts = shallowRef<AccountIdentity[]>([])
-const storedAccountsLoading = ref(false)
-const storedAccountsLoaded = ref(false)
 const qrStoredAccountId = ref<number | null>(null)
 const qrPasswordSource = ref('')
 const phonePasswordLoading = ref(false)
@@ -507,17 +508,13 @@ async function loadWarpStatus() {
   }
 }
 
-watch([proxyStrategy, phone, deviceProfileKey], () => {
+watch([proxyStrategy, phone, deviceProfileKey, qrStoredAccountId], () => {
   if (!hasActiveLoginSession.value) warpRequestId.value = ''
 }, { flush: 'sync' })
 watch(proxyStrategy, () => { acceptWarpTerms.value = false }, { flush: 'sync' })
 
 async function next() {
   if (logging.value) return
-  if (currentStep.value === 'phone' && telegramApiChecked.value && !telegramApiConfigured.value) {
-    ElMessage.warning('请先检查 Telegram API 配置')
-    return
-  }
   if (currentStep.value === 'phone' && !ensureProxySelected()) return
 
   logging.value = true
@@ -574,7 +571,7 @@ async function loadTelegramApiStatus() {
   try {
     const data = await panelApi.deviceProfiles()
     deviceProfiles.value = data.items
-    if (!deviceProfileKey.value) deviceProfileKey.value = data.defaultKey || data.items[0]?.key || ''
+    if (!deviceProfileKey.value) deviceProfileKey.value = data.defaultKey || 'auto'
     effectiveApiId.value = data.effectiveApiId === '0' ? '' : data.effectiveApiId
     telegramApiConfigured.value = data.hasUsableApi
   } catch {
@@ -586,8 +583,8 @@ async function loadTelegramApiStatus() {
 
 async function startQrLogin() {
   if (logging.value) return
-  if (telegramApiChecked.value && !telegramApiConfigured.value) {
-    ElMessage.warning('请先检查 Telegram API 配置')
+  if (telegramApiChecked.value && !telegramApiConfigured.value && !qrStoredAccountId.value) {
+    ElMessage.warning('请先启用 Telegram API 并核对申请平台')
     return
   }
   if (!ensureProxySelected()) return
@@ -602,14 +599,14 @@ async function startQrLogin() {
     qrDataUrl.value = ''
     qrPassword.value = ''
     qrPasswordSource.value = ''
-    qrStoredAccountId.value = null
     saveQrPasswordToSystem.value = false
     qrStatus.value = 'pending'
     qrMessage.value = '正在生成二维码'
 
     const response = await panelApi.startAccountQrLogin({
       loginId: existingLoginId || undefined,
-      deviceProfileKey: deviceProfileKey.value || null,
+      accountId: qrStoredAccountId.value || null,
+      deviceProfileKey: qrStoredAccountId.value ? null : deviceProfileKey.value || null,
       ...selectedProxyPayload(),
     })
     await handleQrResponse(response, generation)
@@ -668,23 +665,8 @@ function accountAvatarName(account: AccountIdentity) {
   return account.nickname || account.username || account.displayPhone || ''
 }
 
-async function ensureStoredAccountsLoaded() {
-  if (storedAccountsLoaded.value || storedAccountsLoading.value) return
-  storedAccountsLoading.value = true
-  try {
-    storedAccounts.value = await panelApi.loginAccountOptions()
-    storedAccountsLoaded.value = true
-  } finally {
-    storedAccountsLoading.value = false
-  }
-}
-
-function onStoredAccountSelectVisible(visible: boolean) {
-  if (visible) void ensureStoredAccountsLoaded()
-}
-
-async function onQrStoredAccountChanged(value: number | null) {
-  qrStoredAccountId.value = value || null
+async function loadQrPassword() {
+  const value = qrStoredAccountId.value
   if (qrPasswordSource.value) qrPassword.value = ''
   qrPasswordSource.value = ''
   if (!value) return

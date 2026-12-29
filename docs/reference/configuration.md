@@ -133,7 +133,7 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 
 ### Telegram API 配置池
 
-`Telegram:OfficialApiEnabled` 控制内置 Telegram 官方 Android API（ApiId `6`）是否参与 API 池，默认 `true`。`Telegram:ApiId` / `Telegram:ApiHash` 只保留为兼容旧版本的单 API 字段；在新版系统设置保存时会被带入 `Telegram:ApiProfiles` 并清空旧字段。需要自建 API、隔离额度或分散新账号时，在「系统设置」里的 Telegram API 区块添加多个启用项，或手工配置：
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。`Telegram:OfficialApiEnabled` 控制内置 Android API（ID `6`）是否参与新账号分配，默认 `true`。在「系统设置 → Telegram API 池」为每个自建 API 选择申请时填写的平台。旧版单项使用 `Telegram:ApiId`、`Telegram:ApiHash` 和 `Telegram:ApiPlatform`，在新版设置中保存时一并转入 `Telegram:ApiProfiles`。下例使用模拟凭据。
 
 ```json
 {
@@ -142,24 +142,25 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
     "ApiId": 0,
     "ApiHash": "",
     "ApiProfiles": [
-      { "Name": "api-a", "ApiId": 123456, "ApiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Enabled": true, "Weight": 1, "Notes": "备用配置" },
-      { "Name": "api-b", "ApiId": 234567, "ApiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Enabled": true, "Weight": 1 }
+      { "Name": "桌面端", "ApiId": 123456, "ApiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Platform": "desktop", "Enabled": true, "Weight": 1 },
+      { "Name": "手机端", "ApiId": 234567, "ApiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Platform": "ios", "Enabled": true, "Weight": 1 }
     ]
   }
 }
 ```
 
-新手机号登录、二维码登录、Session 文件导入、StringSession 导入和纯 TData 导入会在启用池子中按顺序轮询；`Weight` 越大，该配置在轮询序列里出现次数越多。禁用项不会被分配。Telethon Zip 内自带 `api_id/api_hash` 的账号继续使用包内配置。已有账号操作优先使用账号表中保存的 `ApiId/ApiHash`；保存配置池不会迁移或改写已有账号。
+`Platform` 支持 `desktop`、`android`、`ios` 和 `macos`。`desktop` 默认选择 Windows，支持手选 Windows、Linux 和 macOS，`macos` 仅支持 macOS。已知 API `6`、`2040`、`2834` 分别固定为 Android、Desktop 和 macOS。自建 API 缺少平台时显示「待补选」。`unknown`、`web` 和 `other` 可保存，暂时跳过新账号轮询。
 
-如果关闭内置官方 API 且没有任何启用的自定义配置，新账号登录和不带 API 的导入会被视为 Telegram API 不可用。保存 Telegram API 设置会清理客户端缓存；正在使用旧 Session 的账号不会被批量改写，如需切换 API 请重新登录或重新导入对应账号。
+新账号手机号登录、扫码及普通导入按启用项的 `Weight` 轮询。没有可分配项时，启用内置 API 或补选自建 API 的申请平台。自带凭据的包按原 API 核对，允许使用已停用但已标注的平台配置。已有账号重登从本地读取原 API 与设备快照。
+
 ### Telegram 设备指纹画像
 
-适用版本：包含 `20260818090000_AddAccountDeviceProfileKey` 迁移的版本。通过侧栏「设备指纹」管理默认画像；面板内置四个可选画像：`android-default`、`ios-default`、`macos-default`、`windows-default`；也可在 `Telegram:DeviceProfiles` 中按同样字段覆盖或增加画像。
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。在侧栏「设备指纹」选择新账号默认画像。内置模板有 `android-default`、`ios-default`、`macos-default`、`linux-default` 和 `windows-default`，可通过 `Telegram:DeviceProfiles` 覆盖或添加模板。
 
 ```json
 {
   "Telegram": {
-    "DefaultDeviceProfileKey": "android-default",
+    "DefaultDeviceProfileKey": "auto",
     "DeviceProfiles": [
       {
         "Key": "android-default",
@@ -177,12 +178,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 }
 ```
 
-设备指纹页可保存默认画像；手动登录页、导入页和账号详情页可为单次登录/导入或单个账号选择画像，留空表示跟随系统默认。新手机号登录、二维码登录、Session/StringSession/TData 导入会把当时选定的 key 保存到账号；已有账号继续使用其已保存的 key。画像只控制 Telegram 客户端的 `app_version`、`device_model`、`system_version`、语言字段，不改变 API ID/Hash 或代理出口。
+`Telegram:DefaultDeviceProfileKey` 缺省为 `auto`（跟随 API 申请平台），`random` 在匹配的平台内首次随机选择一次。两者都是保留键。指定固定模板时，只有匹配其 `Family` 的 API 参与分配。自定义模板请填写准确的 `Family` 和 `SystemVersion`，例如 `ios` 与 `iOS 17.5`。账号创建后，`DeviceProfileKey` 记录来源，`DeviceProfileSnapshot` 固定连接时使用的 `device_model`、`system_version`、`app_version`、`system_lang_code` 和 `lang_code`。
 
-当前开发版在设备指纹页单独保存 `Telegram:DefaultDeviceProfileKey`。改变默认画像会清理客户端池，
-再次选择同一个有效值可直接完成。登录页与导入页通过画像接口同时读取可用 API 状态。
-
-成功判据：刷新设备指纹页仍显示默认画像；手动登录和导入账号后账号详情显示所选画像；账号详情保存后重新打开仍显示所选画像；下一次客户端创建日志/Telegram 授权显示对应设备字段。失败时检查 key 是否启用、`appsettings.local.json` 权限和 `DeviceProfileKey` 数据库列；不要手工删除账号 Session。回滚到不含该迁移的版本前，先把账号画像改回默认并备份数据库；旧版会忽略该列，但需要按项目启动迁移兼容策略执行。
+在「账号详情」中记录五项参数。更改默认值、停用原模板、移动 Session 目录或重启后，重新打开详情应看到相同的值。新账号出现平台不匹配时，检查模板的 `Family` 和可用 API。已有账号提示快照损坏时，按[更新指南](../getting-started/update.md)恢复备份。
 
 ### 批量操作间隔与并发
 

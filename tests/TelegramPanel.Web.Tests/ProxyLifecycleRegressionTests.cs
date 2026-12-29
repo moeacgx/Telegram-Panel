@@ -339,6 +339,8 @@ public sealed class ProxyLifecycleRegressionTests
         await db.Database.EnsureCreatedAsync();
         var proxy = NewProxy("waste-recheck");
         var account = NewAccount(proxy);
+        // 使用格式有效的模拟凭据，让复查进入下方客户端模拟的 Telegram 响应分支。
+        account.ApiHash = "0123456789abcdef0123456789abcdef";
         account.SessionPath = Path.Combine(Path.GetTempPath(), $"telegram-panel-waste-{Guid.NewGuid():N}.session");
         db.Accounts.Add(account);
         await db.SaveChangesAsync();

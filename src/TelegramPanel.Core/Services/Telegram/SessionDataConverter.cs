@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using TelegramPanel.Core.Models;
+using TelegramPanel.Core.Services.Proxy;
 using TL;
 using WTelegram;
 
@@ -16,6 +17,8 @@ public static class SessionDataConverter
 {
     public readonly record struct SessionConvertResult(bool Ok, string? Reason)
     {
+        internal (long UserId, string Phone, string? Username)? Identity { get; init; }
+
         public static SessionConvertResult Success() => new(true, null);
         public static SessionConvertResult Fail(string? reason) => new(false, string.IsNullOrWhiteSpace(reason) ? "未知原因" : reason.Trim());
     }
@@ -26,14 +29,48 @@ public static class SessionDataConverter
         public static TelethonStringSessionResult Fail(string? reason) => new(false, null, string.IsNullOrWhiteSpace(reason) ? "未知原因" : reason.Trim());
     }
 
+    // 旧模块只向静态转换入口传手机号和路径，运行期间从宿主读取账号，避免另存一份设备缓存。
+    private static AccountProxyResolver? _hostAccounts;
+
+    internal static void RegisterHostAccounts(AccountProxyResolver accounts, CancellationToken stopped)
+    {
+        Interlocked.Exchange(ref _hostAccounts, accounts);
+        stopped.Register(() => Interlocked.CompareExchange(ref _hostAccounts, null, accounts));
+    }
+
+    public static async Task<SessionConvertResult> TryConvertSqliteSessionFromJsonAsync(
+        string phone, int apiId, string apiHash, string sqliteSessionPath, ILogger logger,
+        ProxyConnectionOptions? proxy = null, CancellationToken cancellationToken = default)
+    {
+        TelegramClientDeviceProfile? device = null;
+        if (Volatile.Read(ref _hostAccounts) is { } accounts)
+        {
+            try
+            {
+                var (route, login) = await accounts.ResolveLegacySessionAsync(phone, sqliteSessionPath, cancellationToken);
+                apiId = login.Api.ApiId;
+                apiHash = login.Api.ApiHash;
+                device = login.Device.Profile;
+                proxy = route.Proxy;
+            }
+            catch (Exception ex)
+            {
+                return SessionConvertResult.Fail(ex.Message);
+            }
+        }
+        return await TryConvertSqliteSessionFromJsonAsync(phone, apiId, apiHash, sqliteSessionPath, logger,
+            proxy, cancellationToken, device);
+    }
+
     public static async Task<SessionConvertResult> TryConvertSqliteSessionFromJsonAsync(
         string phone,
         int apiId,
         string apiHash,
         string sqliteSessionPath,
         ILogger logger,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default)
+        ProxyConnectionOptions? proxy,
+        CancellationToken cancellationToken,
+        TelegramClientDeviceProfile? deviceProfile)
     {
         try
         {
@@ -72,7 +109,8 @@ public static class SessionDataConverter
                             userId: userId,
                             logger: logger,
                             proxy: proxy,
-                            cancellationToken: cancellationToken);
+                            cancellationToken: cancellationToken,
+                            deviceProfile: deviceProfile);
 
                         if (converted.Ok)
                         {
@@ -95,7 +133,8 @@ public static class SessionDataConverter
                 userId: null,
                 logger: logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                deviceProfile: deviceProfile);
 
             if (sqliteConverted.Ok)
                 logger.LogInformation("Converted sqlite session for {Phone} using sqlite content", phone);
@@ -111,6 +150,12 @@ public static class SessionDataConverter
         }
     }
 
+    public static Task<SessionConvertResult> TryCreateWTelegramSessionFromSessionStringAsync(
+        string sessionString, int apiId, string apiHash, string targetSessionPath, string phone, long? userId,
+        ILogger logger, ProxyConnectionOptions? proxy = null, CancellationToken cancellationToken = default) =>
+        TryCreateWTelegramSessionFromSessionStringAsync(sessionString, apiId, apiHash, targetSessionPath,
+            phone, userId, logger, proxy, cancellationToken, deviceProfile: null);
+
     public static async Task<SessionConvertResult> TryCreateWTelegramSessionFromSessionStringAsync(
         string sessionString,
         int apiId,
@@ -119,8 +164,10 @@ public static class SessionDataConverter
         string phone,
         long? userId,
         ILogger logger,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default)
+        ProxyConnectionOptions? proxy,
+        CancellationToken cancellationToken,
+        TelegramClientDeviceProfile? deviceProfile,
+        bool verifyPhone = true)
     {
         try
         {
@@ -154,14 +201,16 @@ public static class SessionDataConverter
                 authKey: telethon.AuthKey,
                 logger: logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                deviceProfile: deviceProfile,
+                verifyPhone: verifyPhone
             );
             if (!written.Ok)
                 return written;
 
             replacement.Apply();
             replacement.Commit();
-            return SessionConvertResult.Success();
+            return written;
         }
         catch (Exception ex)
         {
@@ -187,6 +236,12 @@ public static class SessionDataConverter
         }
     }
 
+    public static Task<SessionConvertResult> TryCreateWTelegramSessionFromTelethonSqliteFileAsync(
+        string sqliteSessionPath, int apiId, string apiHash, string targetSessionPath, string phone, long? userId,
+        ILogger logger, ProxyConnectionOptions? proxy = null, CancellationToken cancellationToken = default) =>
+        TryCreateWTelegramSessionFromTelethonSqliteFileAsync(sqliteSessionPath, apiId, apiHash, targetSessionPath,
+            phone, userId, logger, proxy, cancellationToken, deviceProfile: null);
+
     public static async Task<SessionConvertResult> TryCreateWTelegramSessionFromTelethonSqliteFileAsync(
         string sqliteSessionPath,
         int apiId,
@@ -195,8 +250,9 @@ public static class SessionDataConverter
         string phone,
         long? userId,
         ILogger logger,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default)
+        ProxyConnectionOptions? proxy,
+        CancellationToken cancellationToken,
+        TelegramClientDeviceProfile? deviceProfile)
     {
         try
         {
@@ -229,7 +285,8 @@ public static class SessionDataConverter
                 authKey: telethon.AuthKey,
                 logger: logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                deviceProfile: deviceProfile
             );
 
             if (!written.Ok)
@@ -237,7 +294,7 @@ public static class SessionDataConverter
 
             replacement.Apply();
             replacement.Commit();
-            return SessionConvertResult.Success();
+            return written;
         }
         catch (Exception ex)
         {
@@ -457,7 +514,7 @@ public static class SessionDataConverter
             if (!File.Exists(absoluteSessionPath))
                 return TelethonStringSessionResult.Fail($"session 文件不存在：{absoluteSessionPath}");
 
-            var deviceProfile = TelegramClientDeviceProfile.ForStableKey(apiId, $"{apiId}:{phone}:{absoluteSessionPath}");
+            // 仅读取本地 Session 内容，客户端不建立网络连接。
             string Config(string what) => what switch
             {
                 "api_id" => apiId.ToString(),
@@ -468,7 +525,6 @@ public static class SessionDataConverter
                 "user_id" => userId.HasValue && userId.Value > 0 ? userId.Value.ToString() : null!,
                 "app_id" => apiId.ToString(),
                 "app_hash" => apiHash,
-                "app_version" or "device_model" or "system_version" or "system_lang_code" or "lang_code" => deviceProfile.GetConfigValue(what)!,
 
                 _ => null!
             };
@@ -634,10 +690,22 @@ public static class SessionDataConverter
         ushort port,
         byte[] authKey,
         ILogger logger,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default)
+        ProxyConnectionOptions? proxy,
+        CancellationToken cancellationToken,
+        TelegramClientDeviceProfile? deviceProfile,
+        bool verifyPhone = true)
     {
-        var deviceProfile = TelegramClientDeviceProfile.ForStableKey(apiId, $"{apiId}:{phoneDigits}:{sessionPath}");
+        // 旧签名缺少设备参数，完成本地格式校验后、创建客户端前统一解析一次。
+        if (deviceProfile == null)
+        {
+            if (Volatile.Read(ref _hostAccounts) is { } accounts)
+                deviceProfile = await accounts.ResolveConversionDeviceAsync(phoneDigits, userId, apiId, apiHash);
+            else if (TelegramApiPlatform.Known.TryGetValue(apiId, out var platform))
+                deviceProfile = TelegramClientDeviceProfile.ForPlatform(platform, $"{apiId}:{phoneDigits}");
+            else
+                return SessionConvertResult.Fail("独立转换自建 API 的会话时，请提供与申请平台匹配的设备参数");
+        }
+
         string Config(string what) => what switch
         {
             "api_id" => apiId.ToString(),
@@ -648,7 +716,7 @@ public static class SessionDataConverter
             "user_id" => userId?.ToString() ?? "-1",
             "app_id" => apiId.ToString(),
             "app_hash" => apiHash,
-            "app_version" or "device_model" or "system_version" or "system_lang_code" or "lang_code" => deviceProfile.GetConfigValue(what)!,
+            "app_version" or "device_model" or "system_version" or "system_lang_code" or "lang_code" => deviceProfile.Value.GetConfigValue(what)!,
             _ => null!
         };
 
@@ -723,6 +791,11 @@ public static class SessionDataConverter
             var self = users.OfType<User>().FirstOrDefault();
             if (self == null)
                 return SessionConvertResult.Fail("已连接但无法获取 Self（可能 session 未授权/已失效）");
+            if (userId > 0 && userId != self.id)
+                return SessionConvertResult.Fail("会话的实际用户与待转换账号不一致");
+            if (verifyPhone && !string.IsNullOrWhiteSpace(self.phone)
+                && NormalizePhone(self.phone) != phoneDigits)
+                return SessionConvertResult.Fail("会话的实际手机号与待转换账号不一致");
 
             // 写回 UserId（让后续服务端能用 LoginUserIfNeeded 快速恢复 User）
             var clientType = typeof(Client);
@@ -742,8 +815,8 @@ public static class SessionDataConverter
                 ?? throw new InvalidOperationException("无法访问 Session.Save()");
             lock (sessionObj) save.Invoke(sessionObj, null);
 
-            logger.LogInformation("WTelegram session validated for {Phone} (user_id={UserId}) on DC {DcId}", phoneDigits, self.id, dcId);
-            return SessionConvertResult.Success();
+            logger.LogInformation("已验证转换后的 Telegram 会话，数据中心 {DcId}", dcId);
+            return SessionConvertResult.Success() with { Identity = (self.id, NormalizePhone(self.phone), self.MainUsername) };
         }
         catch (RpcException ex)
         {

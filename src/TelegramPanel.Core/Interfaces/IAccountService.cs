@@ -1,5 +1,6 @@
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Telegram;
+using TelegramPanel.Data.Entities;
 
 namespace TelegramPanel.Core.Interfaces;
 
@@ -18,6 +19,12 @@ public interface IAccountService
         TelegramApiCredentials apiCredentials,
         string? deviceProfileKey = null);
 
+    Task<LoginResult> StartLoginAsync(int accountId, string phone, AccountProxyResolution proxyResolution,
+        TelegramLoginParameters login) => StartLoginAsync(accountId, phone, proxyResolution, login.Api, login.Device.Key);
+
+    /// <summary>手机号授权完成后提交候选会话，账号保存失败时恢复原文件。</summary>
+    Task<Account> SavePhoneLoginAsync(int loginId, Func<Task<Account>> saveAccount) => saveAccount();
+
     /// <summary>
     /// 使用登录前已明确选择的路由发起二维码登录。
     /// </summary>
@@ -26,6 +33,12 @@ public interface IAccountService
         AccountProxyResolution proxyResolution,
         TelegramApiCredentials apiCredentials,
         string? deviceProfileKey = null);
+
+    Task<QrLoginResult> StartQrLoginAsync(int loginId, AccountProxyResolution proxyResolution,
+        TelegramLoginParameters login) => StartQrLoginAsync(loginId, proxyResolution, login.Api, login.Device.Key);
+
+    /// <summary>核实扫码账号后才替换会话文件，保存失败时回滚。</summary>
+    Task<Account> SaveQrLoginAsync(int loginId, Func<Task<Account>> saveAccount) => saveAccount();
 
     /// <summary>
     /// 查询二维码登录状态。

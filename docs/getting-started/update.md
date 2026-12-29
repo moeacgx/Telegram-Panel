@@ -80,11 +80,15 @@ v1.31.79 修复账号列表提交加群、订阅或启用 Bot 时出现
 备份 ZIP 包含账号 Session 和后台凭据。下载、解压和临时目录都应只允许管理员访问；恢复完成后按需删除服务器上的 ZIP 和 `/tmp/telegram-panel-restore-*` 临时目录。
 ## 设备指纹与 Telegram API 验收
 
-包含设备指纹功能的版本会执行 `20260818090000_AddAccountDeviceProfileKey`，只向 `Accounts` 增加可空的 `DeviceProfileKey` 文本列，不改写现有 Session。升级前备份 `docker-data/telegram-panel.db` 和 `docker-data/appsettings.local.json`。
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。升级前备份同一时间点的数据库、`appsettings.local.json` 和 Session 目录。首次启动时沿用原配置和原会话目录，待设备参数保存完成后再调整路径或默认模板。
 
-启动后验收：容器状态为 running；`/api/panel/auth/me` 返回 200；侧栏保留“设备指纹”入口，Telegram API 回到“系统设置”页；系统设置里的 Telegram API 池第一项是可启停的内置官方 API；新登录/导入会在启用项中按权重轮询；设备指纹页只显示画像目录，默认设备指纹下拉首项为“随机设备指纹”且能保存默认画像；手动登录页在发送验证码/生成二维码前可选择“本次登录设备指纹”；`GET /api/panel/settings` 返回 `telegram.officialApiEnabled=true` 与 `telegram.effectiveApiSource=built_in_official`；账号详情能保存和清空单账号画像；导入页能提交所选画像。若迁移失败，保留容器日志和数据库备份，不要手工删列或删除 `__EFMigrationsHistory`；先停止容器并恢复升级前快照，再回滚到旧镜像。
+启动时会在 `Accounts` 新增可空的 `DeviceProfileSnapshot` 列。系统在常驻连接启动前，按旧版连接规则为已有账号保存具体设备参数。旧版只记录了模板或 `random`，首次固化以升级时能还原的正式连接为准。历史上已经混用不同平台的账号也保留当时的设备值。
 
-官方 API 作为 API 池顶层项参与轮询；自定义 API 池按权重排在其后，已有账号保存的 ApiId/ApiHash 会优先用于该账号后续操作。关闭内置官方 API 且没有启用自定义项时，新账号登录和不带 API 的导入会提示 Telegram API 不可用。
+首次固化后，打开「系统设置 → Telegram API 池」，为显示「待补选」的自建 API 选择申请时的平台并保存。旧单 API 会一并带入。未标注的项目及 Web、其他平台暂停分配新账号。若原来指定了固定模板，需在「设备指纹」改选「跟随 API 申请平台」才能让不同平台一起参与分配。
+
+打开「账号详情」记录机型、系统、应用版本、系统语言和应用语言。重启后再次查看，五项值应一致。新账号选择桌面 API 时应获得桌面设备，选择 iOS API 时应获得 iOS 设备。已有账号重新扫码前先选对应账号，手机号登录会自动匹配。
+
+若日志提示旧会话路径无效，修复对应账号的路径后重启。若账号缺少原 API 且无法与旧单 API 匹配，请先恢复原单 API 配置再重启。面板会重新处理待固化的账号。若迁移失败或已有快照损坏，保留启动日志，停止服务，恢复升级前配套的数据库、配置和 Session 备份，再启动原版本。保留迁移历史。
 
 ## 更新策略
 

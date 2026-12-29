@@ -730,6 +730,71 @@ public sealed class ImportProxyFirstConnectionTests
         Assert.Equal(0, fixture.Importer.ImportCount);
     }
 
+    [Theory]
+    [InlineData(true, "ios", "iOS 17.5")]
+    [InlineData(false, "desktop", "Windows 11")]
+    public async Task 普通导入从自建API申请平台选择设备并保存快照(bool fromString, string platform, string system)
+    {
+        await using var fixture = await ImportFixture.CreateAsync(OutboundProxyProtocols.Http, new Dictionary<string, string?>
+        {
+            ["Telegram:OfficialApiEnabled"] = "false",
+            ["Telegram:ApiProfiles:0:Enabled"] = "true",
+            ["Telegram:ApiProfiles:0:Platform"] = platform
+        });
+        var direct = new AccountProxyBindingInput("direct");
+        await using var stream = new MemoryStream(new byte[] { 1 });
+        var result = fromString
+            ? await fixture.Service.ImportFromStringSessionBalancedAsync("session", proxyBinding: direct)
+            : Assert.Single(await fixture.Service.ImportFromSessionFileStreamsBalancedAsync(
+                new[] { new AccountImportFile("upload.session", stream) }, proxyBinding: direct));
+        Assert.True(result.Success, result.Error);
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal(12345, fixture.Importer.SeenApiId);
+        Assert.Equal("auto", stored.DeviceProfileKey);
+        Assert.Equal(system, TelegramDeviceBinding.ReadSnapshot(stored.DeviceProfileSnapshot)?.SystemVersion);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 重新导入指定账号即使关闭API池也沿用原设备和凭据(bool fromString)
+    {
+        await using var fixture = await ImportFixture.CreateAsync(OutboundProxyProtocols.Http,
+            new Dictionary<string, string?> { ["Telegram:OfficialApiEnabled"] = "false" });
+        var account = new Account
+        {
+            Phone = "8613800000000", UserId = 10001, ApiId = 12345, ApiHash = "0123456789abcdef0123456789abcdef",
+            SessionPath = "sessions/8613800000000.session", IsActive = true, UseGlobalProxy = false
+        };
+        var device = TelegramDeviceBinding.Create(new ConfigurationBuilder().Build(),
+            new(account.ApiId, account.ApiHash) { Platform = "desktop" }, "macos-default");
+        device.Bind(account);
+        fixture.Db.Accounts.Add(account);
+        await fixture.Db.SaveChangesAsync();
+        var previous = await WasteAccountFixture.ConfirmBannedAsync(fixture.Db, account);
+        var direct = new AccountProxyBindingInput("direct");
+        await using var stream = new MemoryStream(new byte[] { 1 });
+        var result = fromString
+            ? await fixture.Service.ImportFromStringSessionBalancedAsync("session", null, direct,
+                CancellationToken.None, "random", account.Id)
+            : Assert.Single(await fixture.Service.ImportFromSessionFileStreamsBalancedAsync(
+                new[] { new AccountImportFile("upload.session", stream) { AccountId = account.Id } },
+                proxyBinding: direct, deviceProfileKey: "random"));
+        Assert.True(result.Success, result.Error);
+        Assert.Null(result.Login);
+        Assert.Equal(account.ApiId, fixture.Importer.SeenApiId);
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal(device.Profile, TelegramDeviceBinding.ReadSnapshot(stored.DeviceProfileSnapshot));
+        Assert.Equal(device.Key, stored.DeviceProfileKey);
+        Assert.Equal(account.ApiHash, stored.ApiHash);
+        Assert.Equal("待复查", stored.TelegramStatusSummary);
+        Assert.Null(stored.TelegramStatusOk);
+        Assert.False(DataSyncService.HasUnusableSession(stored));
+        Assert.False(await new AccountRepository(fixture.Db).TrySaveConfirmedWasteAsync(
+            account, previous.CheckedAtUtc, previous.Summary, previous.Details, CancellationToken.None));
+        Assert.Empty(await AccountRepository.FilterWaste(fixture.Db.Accounts).ToListAsync());
+    }
+
     [Fact]
     public async Task 批量导入重复手机号不会再次覆盖已保存账号()
     {
@@ -1017,6 +1082,10 @@ public sealed class ImportProxyFirstConnectionTests
             var configurationBuilder = new ConfigurationBuilder();
             var values = new Dictionary<string, string?>
             {
+                ["Telegram:ApiProfiles:0:ApiId"] = "12345",
+                ["Telegram:ApiProfiles:0:ApiHash"] = "0123456789abcdef0123456789abcdef",
+                ["Telegram:ApiProfiles:0:Platform"] = "android",
+                ["Telegram:ApiProfiles:0:Enabled"] = "false"
             };
             if (configurationValues != null)
             {
@@ -1084,6 +1153,7 @@ public sealed class ImportProxyFirstConnectionTests
         public ProxyConnectionOptions? SeenProxy { get; private set; }
         public List<ProxyConnectionOptions?> SeenProxies { get; } = new();
         public int ImportCount { get; private set; }
+        public int SeenApiId { get; private set; }
 
         public Task<ImportResult> ImportFromSessionFileAsync(
             string filePath,
@@ -1094,7 +1164,7 @@ public sealed class ImportProxyFirstConnectionTests
             string? sessionKey = null,
             ProxyConnectionOptions? proxy = null,
             CancellationToken cancellationToken = default) =>
-            ImportAsync(proxy);
+            ImportAsync(apiId, proxy);
 
         public async Task<List<ImportResult>> BatchImportSessionFilesAsync(
             string[] filePaths,
@@ -1102,7 +1172,7 @@ public sealed class ImportProxyFirstConnectionTests
             string apiHash,
             ProxyConnectionOptions? proxy = null,
             CancellationToken cancellationToken = default) =>
-            new() { await ImportAsync(proxy) };
+            new() { await ImportAsync(apiId, proxy) };
 
         public Task<ImportResult> ImportFromStringSessionAsync(
             string sessionString,
@@ -1110,12 +1180,13 @@ public sealed class ImportProxyFirstConnectionTests
             string apiHash,
             ProxyConnectionOptions? proxy = null,
             CancellationToken cancellationToken = default) =>
-            ImportAsync(proxy);
+            ImportAsync(apiId, proxy);
 
         public Task<bool> ValidateSessionAsync(string sessionPath) => Task.FromResult(true);
 
-        private async Task<ImportResult> ImportAsync(ProxyConnectionOptions? proxy)
+        private async Task<ImportResult> ImportAsync(int apiId, ProxyConnectionOptions? proxy)
         {
+            SeenApiId = apiId;
             ImportCount++;
             SeenProxy = proxy;
             SeenProxies.Add(proxy);

@@ -287,6 +287,7 @@ export const panelApi = {
     api.post<ImportAccountsResponse>('/accounts/import/session-files', form, { timeout: 900_000 }).then((r) => r.data),
   importAccountsStringSession: (payload: {
     sessionString: string
+    accountId?: number | null
     categoryId?: number | null
     proxyStrategy: AccountImportProxyStrategy
     acceptWarpTerms?: boolean
@@ -308,6 +309,7 @@ export const panelApi = {
     api.post<AccountLoginResponse>('/accounts/login/start', payload, { timeout: 900_000 }).then((r) => r.data),
   startAccountQrLogin: (payload: {
     loginId?: number
+    accountId?: number | null
     proxyStrategy: AccountProxyStrategy
     acceptWarpTerms?: boolean
     warpRequestId?: string | null

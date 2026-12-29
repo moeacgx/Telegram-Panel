@@ -90,26 +90,8 @@ public class AccountImportService
         {
             var file = files[index];
             await using var upload = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
-            results.Add(await ExecuteImportWithProxyAsync(
-                BuildImportItemKey(file.Name, index),
-                proxyBinding,
-                importedPhones,
-                    proxy => ImportFromSessionFileStreamAsync(
-                        file.Name,
-                        upload,
-                        apiId,
-                        apiHash,
-                        proxy,
-                        cancellationToken,
-                        deviceProfileKey),
-                cancellationToken,
-                result => PersistImportedSessionAsync(
-                    result,
-                    apiId,
-                    apiHash,
-                    categoryId,
-                    twoFactorPassword: null,
-                    deviceProfileKey)));
+            results.Add(await ImportFileAsync(new AccountImportFile(file.Name, upload), index, new TelegramApiCredentials(apiId, apiHash),
+                categoryId, proxyBinding, importedPhones, cancellationToken, deviceProfileKey));
             await Task.Delay(500, cancellationToken);
         }
 
@@ -122,62 +104,28 @@ public class AccountImportService
     /// <summary>
     /// 从通用 Stream 上传导入账号（Minimal API/Vue 入口）。
     /// </summary>
-    public async Task<List<ImportResult>> ImportFromSessionFileStreamsAsync(
+    public Task<List<ImportResult>> ImportFromSessionFileStreamsAsync(
         IReadOnlyList<AccountImportFile> files,
         int apiId,
         string apiHash,
         int? categoryId = null,
         AccountProxyBindingInput? proxyBinding = null,
         CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
-    {
-        var results = new List<ImportResult>();
-        if (IsWarpPerAccountStrategy(proxyBinding) && files.Count > MaxWarpPerAccountImportCount)
-        {
-            throw new ArgumentException(
-                $"创建一对一 WARP 单次最多导入 {MaxWarpPerAccountImportCount} 个账号，当前选择了 {files.Count} 个");
-        }
+        string? deviceProfileKey = null) =>
+        ImportSessionFilesAsync(files, new TelegramApiCredentials(apiId, apiHash), categoryId,
+            proxyBinding, cancellationToken, deviceProfileKey);
 
-        var importedPhones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        for (var index = 0; index < files.Count; index++)
-        {
-            var file = files[index];
-            results.Add(await ExecuteImportWithProxyAsync(
-                BuildImportItemKey(file.FileName, index),
-                proxyBinding,
-                importedPhones,
-                proxy => ImportFromSessionFileStreamAsync(
-                    file.FileName,
-                    file.Content,
-                    apiId,
-                    apiHash,
-                    proxy,
-                    cancellationToken,
-                    deviceProfileKey),
-                cancellationToken,
-                result => PersistImportedSessionAsync(
-                    result,
-                    apiId,
-                    apiHash,
-                    categoryId,
-                    twoFactorPassword: null,
-                    deviceProfileKey)));
-            await Task.Delay(500, cancellationToken);
-        }
-
-        var successCount = results.Count(r => r.Success);
-        _logger.LogInformation("Stream file import completed: {Success}/{Total} successful", successCount, results.Count);
-
-        return results;
-    }
-
-    public async Task<List<ImportResult>> ImportFromSessionFileStreamsBalancedAsync(
+    public Task<List<ImportResult>> ImportFromSessionFileStreamsBalancedAsync(
         IReadOnlyList<AccountImportFile> files,
         int? categoryId = null,
         AccountProxyBindingInput? proxyBinding = null,
         CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
+        string? deviceProfileKey = null) =>
+        ImportSessionFilesAsync(files, null, categoryId, proxyBinding, cancellationToken, deviceProfileKey);
+
+    private async Task<List<ImportResult>> ImportSessionFilesAsync(
+        IReadOnlyList<AccountImportFile> files, TelegramApiCredentials? api, int? categoryId,
+        AccountProxyBindingInput? proxyBinding, CancellationToken cancellationToken, string? deviceProfileKey)
     {
         var results = new List<ImportResult>();
         if (IsWarpPerAccountStrategy(proxyBinding) && files.Count > MaxWarpPerAccountImportCount)
@@ -187,50 +135,49 @@ public class AccountImportService
         }
 
         var importedPhones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
         for (var index = 0; index < files.Count; index++)
         {
             var file = files[index];
-            var api = await _apiProfilePool.SelectForNewAccountAsync(_accountManagement);
-            results.Add(await ExecuteImportWithProxyAsync(
-                BuildImportItemKey(file.FileName, index),
-                proxyBinding,
-                importedPhones,
-                proxy => ImportFromSessionFileStreamAsync(
-                    file.FileName,
-                    file.Content,
-                    api.ApiId,
-                    api.ApiHash,
-                    proxy,
-                    cancellationToken,
-                    deviceProfileKey),
-                cancellationToken,
-                result => PersistImportedSessionAsync(
-                    result,
-                    api.ApiId,
-                    api.ApiHash,
-                    categoryId,
-                    twoFactorPassword: null,
-                    deviceProfileKey)));
+            results.Add(await ImportFileAsync(file, index, api, categoryId, proxyBinding,
+                importedPhones, cancellationToken, deviceProfileKey));
             await Task.Delay(500, cancellationToken);
         }
-
-        var successCount = results.Count(r => r.Success);
-        _logger.LogInformation("Balanced stream file import completed: {Success}/{Total} successful", successCount, results.Count);
-
+        _logger.LogInformation("Session 批量导入成功 {Success}/{Total}", results.Count(r => r.Success), results.Count);
         return results;
+    }
+
+    private Task<ImportResult> ImportFileAsync(
+        AccountImportFile file, int index, TelegramApiCredentials? api, int? categoryId,
+        AccountProxyBindingInput? proxyBinding, HashSet<string> importedPhones, CancellationToken cancellationToken,
+        string? deviceProfileKey) =>
+        ExecuteImportWithProxyAsync(BuildImportItemKey(file.FileName, index), proxyBinding, importedPhones,
+            proxy => ImportFromSessionFileStreamAsync(file, api, proxy, cancellationToken, deviceProfileKey),
+            cancellationToken, result => PersistImportedSessionAsync(result, categoryId, null));
+
+    private TelegramLoginParameters PrepareImport(
+        Account? existing, TelegramApiCredentials? api, string? deviceProfileKey, string? identity = null)
+    {
+        if (existing != null)
+            return TelegramLoginParameters.ForExisting(existing, _configuration, existing.Phone);
+        return _apiProfilePool.PrepareNewAccount(deviceProfileKey, identity, api);
+    }
+
+    private async Task<Account?> ResolveImportAccountAsync(int? accountId, string? phone, CancellationToken cancellationToken)
+    {
+        if (accountId.HasValue)
+            return await _accountManagement.GetForOperationAsync(accountId.Value, cancellationToken)
+                ?? throw new ArgumentException("选择的账号已不存在，请重新选择");
+        return phone == null ? null : await _accountManagement.GetAccountByPhoneAsync(phone);
     }
 
     private async Task<ImportResult> ImportFromSessionFileStreamAsync(
-        string fileName,
-        Stream content,
-        int apiId,
-        string apiHash,
+        AccountImportFile file,
+        TelegramApiCredentials? api,
         ProxyConnectionOptions? proxy,
         CancellationToken cancellationToken,
         string? deviceProfileKey)
     {
-        var safeFileName = Path.GetFileName(fileName);
+        var safeFileName = Path.GetFileName(file.FileName);
         if (string.IsNullOrWhiteSpace(safeFileName))
             safeFileName = "upload.session";
 
@@ -242,21 +189,18 @@ public class AccountImportService
             Directory.CreateDirectory(tempDir);
             await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await content.CopyToAsync(fileStream, cancellationToken);
+                await file.Content.CopyToAsync(fileStream, cancellationToken);
             }
 
-            var result = await ImportFromSessionFileDeferredAsync(
-                tempPath,
-                apiId,
-                apiHash,
-                proxy: proxy,
-                deviceProfileKey: deviceProfileKey,
-                cancellationToken: cancellationToken);
-            return result;
+            var hint = Path.GetFileNameWithoutExtension(safeFileName).TrimStart('+');
+            var phone = hint.Length > 0 && hint.All(char.IsAsciiDigit) ? hint : null;
+            var existing = await ResolveImportAccountAsync(file.AccountId, phone, cancellationToken);
+            var login = PrepareImport(existing, api, deviceProfileKey, phone);
+            return await ImportFromSessionFileDeferredAsync(tempPath, login, null, proxy, cancellationToken);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to process file: {FileName}", fileName);
+            _logger.LogError(ex, "处理导入的 Session 文件失败");
             return new ImportResult(false, null, null, null, null, $"文件处理失败：{FormatException(ex)}");
         }
         finally
@@ -276,56 +220,46 @@ public class AccountImportService
     /// <summary>
     /// 从StringSession导入账号
     /// </summary>
-    public async Task<ImportResult> ImportFromStringSessionAsync(
+    public Task<ImportResult> ImportFromStringSessionAsync(
         string sessionString,
         int apiId,
         string apiHash,
         int? categoryId = null,
         AccountProxyBindingInput? proxyBinding = null,
         CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
-    {
-        return await ExecuteImportWithProxyAsync(
-            "string-session",
-            proxyBinding,
-            importedPhones: null,
-            async proxy =>
-            {
-                return await ImportFromStringSessionDeferredAsync(
-                    sessionString,
-                    apiId,
-                    apiHash,
-                    proxy,
-                    cancellationToken,
-                    deviceProfileKey);
-            },
-            cancellationToken,
-            result => PersistImportedSessionAsync(
-                result,
-                apiId,
-                apiHash,
-                categoryId,
-                twoFactorPassword: null,
-                deviceProfileKey));
-    }
+        string? deviceProfileKey = null) =>
+        ImportStringAsync(sessionString, new TelegramApiCredentials(apiId, apiHash), categoryId,
+            proxyBinding, cancellationToken, deviceProfileKey);
 
-    public async Task<ImportResult> ImportFromStringSessionBalancedAsync(
+    public Task<ImportResult> ImportFromStringSessionBalancedAsync(
         string sessionString,
         int? categoryId = null,
         AccountProxyBindingInput? proxyBinding = null,
         CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
-    {
-        var api = await _apiProfilePool.SelectForNewAccountAsync(_accountManagement);
-        return await ImportFromStringSessionAsync(
-            sessionString,
-            api.ApiId,
-            api.ApiHash,
-            categoryId,
-            proxyBinding,
-            cancellationToken,
-            deviceProfileKey);
-    }
+        string? deviceProfileKey = null) =>
+        ImportStringAsync(sessionString, null, categoryId, proxyBinding, cancellationToken, deviceProfileKey);
+
+    public Task<ImportResult> ImportFromStringSessionBalancedAsync(
+        string sessionString, int? categoryId, AccountProxyBindingInput? proxyBinding,
+        CancellationToken cancellationToken, string? deviceProfileKey, int? accountId) =>
+        ImportStringAsync(sessionString, null, categoryId, proxyBinding, cancellationToken, deviceProfileKey, accountId);
+
+    private Task<ImportResult> ImportStringAsync(string sessionString, TelegramApiCredentials? api,
+        int? categoryId, AccountProxyBindingInput? proxyBinding, CancellationToken cancellationToken,
+        string? deviceProfileKey, int? accountId = null) =>
+        ExecuteImportWithProxyAsync("string-session", proxyBinding, null,
+            async proxy =>
+            {
+                var existing = await ResolveImportAccountAsync(accountId, null, cancellationToken);
+                var login = PrepareImport(existing, api, deviceProfileKey);
+                if (_sessionImporter is IDeferredSessionImporter deferred)
+                    return await deferred.ImportFromStringSessionDeferredAsync(sessionString, login, proxy, cancellationToken);
+
+                var result = await _sessionImporter.ImportFromStringSessionAsync(
+                    sessionString, login.Api.ApiId, login.Api.ApiHash, proxy, cancellationToken);
+                return result with { Login = login };
+            },
+            cancellationToken, result => PersistImportedSessionAsync(result, categoryId, null));
 
     /// <summary>
     /// 从浏览器上传的 zip 压缩包导入账号（每个账号目录下包含一个 json + 一个 session）
@@ -418,20 +352,6 @@ public class AccountImportService
 
             if (perAccountProxyText != null && proxyBinding != null)
                 throw new AccountImportProxyBatchException("逐账号批量代理不能与其他代理策略同时使用");
-
-            // 纯 tdata 导入需要系统配置至少一个可用 Telegram API。每个账号会在导入时
-            // 按 API 配置池重新选择，避免整批固定在同一个 API 上。
-            if (jsonFiles.Count == 0 && !_apiProfilePool.HasUsableApi())
-            {
-                results.Add(new ImportResult(
-                    false,
-                    null,
-                    null,
-                    null,
-                    null,
-                    "检测到 tdata 数据包，但系统未配置全局 Telegram API（ApiId/ApiHash）；请先到【系统设置】配置后再导入"));
-                return results;
-            }
 
             IReadOnlyList<PreparedAccountImportProxy>? proxyAssignments = null;
             if (perAccountProxyText != null)
@@ -633,8 +553,10 @@ public class AccountImportService
             var sessionCandidate = Path.Combine(dir, $"{baseName}.session");
             if (!File.Exists(sessionCandidate))
             {
-                sessionCandidate = Directory.EnumerateFiles(dir, "*.session", SearchOption.TopDirectoryOnly).FirstOrDefault()
-                    ?? string.Empty;
+                var candidates = Directory.EnumerateFiles(dir, "*.session", SearchOption.TopDirectoryOnly).Take(2).ToArray();
+                if (candidates.Length > 1)
+                    throw new ArgumentException("同一目录存在多个 Session 文件，请让账号 JSON 与对应的 Session 文件同名");
+                sessionCandidate = candidates.FirstOrDefault() ?? string.Empty;
             }
 
             if (string.IsNullOrWhiteSpace(sessionCandidate) || !File.Exists(sessionCandidate))
@@ -649,15 +571,31 @@ public class AccountImportService
             var sessionsPath = _configuration["Telegram:SessionsPath"] ?? "sessions";
             Directory.CreateDirectory(sessionsPath);
             var targetSessionPath = Path.Combine(sessionsPath, $"{phone}.session");
+            if (!TelegramApiProfilePool.TryNormalizeCredentials(apiId, apiHash, out apiHash, out var apiError))
+                throw new ArgumentException($"导入包的 API 配置无效：{apiError}");
+            var isSqlite = SessionDataConverter.LooksLikeSqliteSession(sessionCandidate);
+            if (!isSqlite && _sessionImporter is IDeferredSessionImporter deferred)
+            {
+                var localUserId = await deferred.ReadLocalUserIdAsync(sessionCandidate, apiId, apiHash);
+                // 原生包直接使用本地会话，不允许只靠旁边的 JSON 把空会话当作已登录账号。
+                if (localUserId <= 0)
+                    throw new InvalidOperationException("导入包的 Session 缺少已登录用户编号，请检查原文件或单独导入 Session 验证");
+                if (userId > 0 && localUserId != userId)
+                    throw new InvalidOperationException("导入包内的 Session 与账号资料不匹配");
+                userId = localUserId;
+            }
+            var existing = await _accountManagement.FindLoginTargetAsync(phone, userId);
+            var device = TelegramDeviceBinding.ForPackage(_configuration, root, apiId, apiHash, deviceProfileKey, phone, existing);
 
             string? convertedSessionPath = null;
             try
             {
                 var validatedSessionPath = sessionCandidate;
+                using var connection = await _accountManagement.PauseForSessionReplacementAsync(existing?.Id, cancellationToken);
 
                 // 有些来源的 .session 实际上是 SQLite（Telethon/Pyrogram/Telegram Desktop 等），WTelegram 不能直接读取。
                 // 先转换到临时候选文件，数据库保存成功前不覆盖正式 Session。
-                if (LooksLikeSqliteSession(sessionCandidate))
+                if (isSqlite)
                 {
                     convertedSessionPath = Path.Combine(
                         sessionsPath,
@@ -675,7 +613,8 @@ public class AccountImportService
                             userId: userId,
                             logger: _logger,
                             proxy: proxy,
-                            cancellationToken: cancellationToken);
+                            cancellationToken: cancellationToken,
+                            deviceProfile: device.Profile);
                     }
                     else
                     {
@@ -688,7 +627,8 @@ public class AccountImportService
                             userId: userId,
                             logger: _logger,
                             proxy: proxy,
-                            cancellationToken: cancellationToken);
+                            cancellationToken: cancellationToken,
+                            deviceProfile: device.Profile);
                     }
 
                     if (!converted.Ok)
@@ -698,6 +638,11 @@ public class AccountImportService
                             $"该 .session 为 SQLite 格式，但转换/校验失败：{reason}（通常表示账号已掉线/被登出/会话失效，需要重新登录生成新 session）");
                     }
 
+                    if (converted.Identity is { } verified)
+                    {
+                        userId = verified.UserId;
+                        await _accountManagement.FindLoginTargetAsync(phone, userId);
+                    }
                     validatedSessionPath = convertedSessionPath;
                 }
 
@@ -707,20 +652,13 @@ public class AccountImportService
 
                 // 入库：存在则更新，不存在则创建。保存失败时 using 会自动恢复旧 Session。
                 databaseMutationStarted = true;
-                var existing = await _accountManagement.GetAccountByPhoneAsync(phone);
                 if (existing != null)
                 {
-                    existing.UserId = userId ?? existing.UserId;
+                    if (userId > 0)
+                        existing.UserId = userId.Value;
                     existing.Username = username ?? existing.Username;
                     existing.Nickname = nickname ?? existing.Nickname;
-                    existing.SessionPath = targetSessionPath;
-                    existing.ApiId = apiId;
-                    existing.ApiHash = apiHash.Trim();
-                    if (!string.IsNullOrWhiteSpace(deviceProfileKey))
-                        existing.DeviceProfileKey = deviceProfileKey.Trim();
-                    // 代理绑定完成前保持停用，避免后台任务在短暂窗口使用旧路由。
-                    existing.IsActive = false;
-                    existing.LastSyncAt = DateTime.UtcNow;
+                    ReplaceAccountSession(existing, targetSessionPath, device);
 
                     // 仅在提供了二级密码时更新，避免覆盖已有密码
                     if (!string.IsNullOrWhiteSpace(effectiveTwoFactorPassword))
@@ -738,13 +676,13 @@ public class AccountImportService
                         SessionPath = targetSessionPath,
                         ApiId = apiId,
                         ApiHash = apiHash.Trim(),
-                        DeviceProfileKey = string.IsNullOrWhiteSpace(deviceProfileKey) ? null : deviceProfileKey.Trim(),
                         IsActive = false,
                         CategoryId = categoryId,
                         TwoFactorPassword = string.IsNullOrWhiteSpace(effectiveTwoFactorPassword) ? null : effectiveTwoFactorPassword.Trim(),
                         CreatedAt = DateTime.UtcNow,
                         LastSyncAt = DateTime.UtcNow
                     };
+                    device.Bind(account);
                     await _accountManagement.CreateAccountAsync(account);
                 }
 
@@ -797,44 +735,23 @@ public class AccountImportService
     {
         var results = new List<ImportResult>();
 
-        if (!_apiProfilePool.HasUsableApi())
-        {
-            results.Add(new ImportResult(
-                false,
-                null,
-                null,
-                null,
-                null,
-                "检测到 tdata 数据包，但系统未配置全局 Telegram API（ApiId/ApiHash）或启用的 API 配置；请先到【系统设置】配置后再导入"));
-            return results;
-        }
-
         var importedPhones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < tdataDirectories.Count; index++)
         {
             var tdataDir = tdataDirectories[index];
             var assignment = proxyAssignments?[index];
             var effectiveBinding = BuildZipProxyBinding(proxyBinding, assignment);
-            var api = await _apiProfilePool.SelectForNewAccountAsync(_accountManagement);
             var result = await ExecuteImportWithProxyAsync(
                 BuildImportSourceKey(importRoot, tdataDir),
                 effectiveBinding,
                 importedPhones,
                 proxy => ImportFromTdataDirectoryAsync(
                     tdataDir,
-                    api.ApiId,
-                    api.ApiHash,
                     proxy,
                     cancellationToken,
                     deviceProfileKey),
                 cancellationToken,
-                result => PersistImportedSessionAsync(
-                    result,
-                    api.ApiId,
-                    api.ApiHash,
-                    categoryId,
-                    twoFactorPassword,
-                    deviceProfileKey));
+                result => PersistImportedSessionAsync(result, categoryId, twoFactorPassword));
             results.Add(AttachZipImportMetadata(
                 result,
                 BuildImportSourceKey(importRoot, tdataDir),
@@ -846,8 +763,6 @@ public class AccountImportService
 
     private async Task<ImportResult> ImportFromTdataDirectoryAsync(
         string tdataDir,
-        int apiId,
-        string apiHash,
         ProxyConnectionOptions? proxy,
         CancellationToken cancellationToken,
         string? deviceProfileKey)
@@ -866,45 +781,33 @@ public class AccountImportService
             if (string.IsNullOrWhiteSpace(phoneSeed))
                 phoneSeed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
 
+            var existing = converted.UserId > 0
+                ? await _accountManagement.GetAccountByUserIdAsync(converted.UserId.Value)
+                : null;
+            var login = PrepareImport(existing, null, deviceProfileKey, converted.UserId?.ToString());
+            using var connection = await _accountManagement.PauseForSessionReplacementAsync(existing?.Id, cancellationToken);
             tempSessionPath = Path.Combine(Path.GetTempPath(), $"telegram-panel-tdata-{Guid.NewGuid():N}.session");
             var writeResult = await SessionDataConverter.TryCreateWTelegramSessionFromSessionStringAsync(
                 sessionString: converted.SessionString,
-                apiId: apiId,
-                apiHash: apiHash,
+                apiId: login.Api.ApiId,
+                apiHash: login.Api.ApiHash,
                 targetSessionPath: tempSessionPath,
-                phone: phoneSeed,
+                phone: existing?.Phone ?? phoneSeed,
                 userId: converted.UserId,
                 logger: _logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken);
-            if (!writeResult.Ok)
+                cancellationToken: cancellationToken,
+                deviceProfile: login.Device.Profile,
+                verifyPhone: existing != null);
+            if (!writeResult.Ok || writeResult.Identity is not { } identity || string.IsNullOrEmpty(identity.Phone))
             {
                 return new ImportResult(false, null, converted.UserId, null, null,
                     $"tdata 会话转换失败：{writeResult.Reason ?? "未知原因"}");
             }
 
-            var imported = await ImportFromSessionFileDeferredAsync(
-                tempSessionPath,
-                apiId,
-                apiHash,
-                userId: converted.UserId,
-                phoneHint: phoneSeed,
-                sessionKey: apiHash,
-                proxy: proxy,
-                cancellationToken: cancellationToken,
-                deviceProfileKey: deviceProfileKey);
-            if (!imported.Success)
-            {
-                return new ImportResult(
-                    false,
-                    imported.Phone,
-                    imported.UserId ?? converted.UserId,
-                    imported.Username,
-                    imported.SessionPath,
-                    $"tdata 导入失败：{imported.Error ?? "未知原因"}");
-            }
-
-            return imported;
+            // 转换时已用同一设备和出口向 Telegram 验证过本人，直接暂存，避免第二次连接。
+            return SessionImporter.StageValidatedSession(tempSessionPath, _configuration["Telegram:SessionsPath"] ?? "sessions",
+                login, identity.Phone, identity.UserId, identity.Username, _logger, deferCommit: true);
         }
         catch (Exception ex)
         {
@@ -981,7 +884,7 @@ public class AccountImportService
             if (!result.Success)
             {
                 result.PendingSessionReplacement?.Dispose();
-                return result with { PendingSessionReplacement = null };
+                return result with { PendingSessionReplacement = null, Login = null };
             }
             if (persist == null && result.PendingSessionReplacement != null)
             {
@@ -1050,6 +953,7 @@ public class AccountImportService
                 return result with
                 {
                     Success = false,
+                    Login = null,
                     PendingSessionReplacement = null,
                     Error = "账号已导入，但代理设置失败：导入结果缺少有效手机号"
                 };
@@ -1167,6 +1071,7 @@ public class AccountImportService
                 return result with
                 {
                     Success = false,
+                    Login = null,
                     PendingSessionReplacement = null,
                     Error = rollbackError == null
                         ? $"账号导入未完成，Session 已回滚：{FormatException(ex)}"
@@ -1519,61 +1424,16 @@ public class AccountImportService
         return candidates;
     }
 
-    private Task<ImportResult> ImportFromSessionFileDeferredAsync(
-        string filePath,
-        int apiId,
-        string apiHash,
-        long? userId = null,
-        string? phoneHint = null,
-        string? sessionKey = null,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
+    private async Task<ImportResult> ImportFromSessionFileDeferredAsync(
+        string filePath, TelegramLoginParameters login, string? sessionKey,
+        ProxyConnectionOptions? proxy, CancellationToken cancellationToken)
     {
-        return _sessionImporter is IDeferredSessionImporter deferred
-            ? deferred.ImportFromSessionFileDeferredAsync(
-                filePath,
-                apiId,
-                apiHash,
-                userId,
-                phoneHint,
-                sessionKey,
-                proxy,
-                cancellationToken,
-                deviceProfileKey)
-            : _sessionImporter.ImportFromSessionFileAsync(
-                filePath,
-                apiId,
-                apiHash,
-                userId,
-                phoneHint,
-                sessionKey,
-                proxy,
-                cancellationToken);
-    }
+        if (_sessionImporter is IDeferredSessionImporter deferred)
+            return await deferred.ImportFromSessionFileDeferredAsync(filePath, login, sessionKey, proxy, cancellationToken);
 
-    private Task<ImportResult> ImportFromStringSessionDeferredAsync(
-        string sessionString,
-        int apiId,
-        string apiHash,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default,
-        string? deviceProfileKey = null)
-    {
-        return _sessionImporter is IDeferredSessionImporter deferred
-            ? deferred.ImportFromStringSessionDeferredAsync(
-                sessionString,
-                apiId,
-                apiHash,
-                proxy,
-                cancellationToken,
-                deviceProfileKey)
-            : _sessionImporter.ImportFromStringSessionAsync(
-                sessionString,
-                apiId,
-                apiHash,
-                proxy,
-                cancellationToken);
+        var result = await _sessionImporter.ImportFromSessionFileAsync(filePath, login.Api.ApiId, login.Api.ApiHash,
+            sessionKey: sessionKey, proxy: proxy, cancellationToken: cancellationToken);
+        return result with { Login = login };
     }
 
     private async Task ValidatePreparedImportRouteAsync(
@@ -1700,17 +1560,27 @@ public class AccountImportService
         }
     }
 
+    private static void ReplaceAccountSession(Account account, string sessionPath, TelegramDeviceBinding device)
+    {
+        device.Bind(account);
+        account.SessionPath = sessionPath;
+        account.IsActive = false; // 代理绑定成功后再启用。
+        account.LastSyncAt = DateTime.UtcNow;
+        // 新会话待复查，旧会话的失效或封禁结论不能继续阻止连接，也不能授权清理。
+        account.TelegramStatusOk = null;
+        account.TelegramStatusSummary = "待复查";
+        account.TelegramStatusDetails = null;
+        account.TelegramStatusCheckedAtUtc = account.LastSyncAt;
+    }
+
     private async Task<ImportResult> PersistImportedSessionAsync(
         ImportResult result,
-        int apiId,
-        string apiHash,
         int? categoryId,
-        string? twoFactorPassword,
-        string? deviceProfileKey)
+        string? twoFactorPassword)
     {
         if (!result.Success)
             return result;
-        if (!result.UserId.HasValue)
+        if (result.UserId is not > 0)
         {
             try
             {
@@ -1743,20 +1613,30 @@ public class AccountImportService
             if (string.IsNullOrWhiteSpace(phone))
                 throw new InvalidOperationException("导入结果缺少有效手机号");
 
-            var existing = await _accountManagement.GetAccountByPhoneAsync(phone);
+            var existing = await _accountManagement.FindLoginTargetAsync(phone, result.UserId);
+            var login = result.Login ?? throw new InvalidOperationException("导入结果缺少首次连接的设备参数");
+            if (existing != null && login.AccountId == null)
+            {
+                // 没有本地用户编号的旧 Session 到验证后才知道所属账号。冲突时回滚候选文件。
+                var stored = TelegramLoginParameters.ForExisting(existing, _configuration);
+                if (stored.Api.ApiId != login.Api.ApiId || !string.Equals(stored.Api.ApiHash, login.Api.ApiHash, StringComparison.OrdinalIgnoreCase)
+                    || stored.Device.Profile != login.Device.Profile)
+                    throw new InvalidOperationException("该账号已固定其他设备或 API，请使用带手机号的原账号导出包");
+                login = stored;
+            }
+            login.EnsureTarget(existing, phone);
+            // 核对账号和设备、关闭旧客户端后才能替换正式文件。
+            using var connection = await _accountManagement.PauseForSessionReplacementAsync(existing?.Id, CancellationToken.None);
+            // 保存失败时先恢复原文件，再允许后台客户端重连。
+            using var replacement = pendingSession;
+            if (pendingSession is { IsApplied: false })
+                pendingSession.Apply();
             if (existing != null)
             {
                 existing.UserId = result.UserId.Value;
                 existing.Username = result.Username;
-                existing.SessionPath = result.SessionPath!;
-                existing.ApiId = apiId;
-                existing.ApiHash = apiHash.Trim();
-                if (!string.IsNullOrWhiteSpace(deviceProfileKey))
-                    existing.DeviceProfileKey = deviceProfileKey.Trim();
-                // 路由绑定完成前禁止后台任务选择该账号。
-                existing.IsActive = false;
+                ReplaceAccountSession(existing, result.SessionPath!, login.Device);
                 existing.CategoryId = categoryId ?? existing.CategoryId;
-                existing.LastSyncAt = DateTime.UtcNow;
                 if (!string.IsNullOrWhiteSpace(twoFactorPassword))
                     existing.TwoFactorPassword = twoFactorPassword.Trim();
                 await _accountManagement.UpdateAccountAsync(existing);
@@ -1769,9 +1649,8 @@ public class AccountImportService
                     UserId = result.UserId.Value,
                     Username = result.Username,
                     SessionPath = result.SessionPath!,
-                    ApiId = apiId,
-                    ApiHash = apiHash.Trim(),
-                    DeviceProfileKey = string.IsNullOrWhiteSpace(deviceProfileKey) ? null : deviceProfileKey.Trim(),
+                    ApiId = login.Api.ApiId,
+                    ApiHash = login.Api.ApiHash.Trim(),
                     IsActive = false,
                     CategoryId = categoryId,
                     TwoFactorPassword = string.IsNullOrWhiteSpace(twoFactorPassword) ? null : twoFactorPassword.Trim(),
@@ -1779,6 +1658,7 @@ public class AccountImportService
                     LastSyncAt = DateTime.UtcNow
                 };
 
+                login.Device.Bind(account);
                 await _accountManagement.CreateAccountAsync(account);
             }
 
@@ -1790,11 +1670,11 @@ public class AccountImportService
                     "Imported Session committed but rollback backup cleanup is pending: {BackupPath}",
                     pendingSession.BackupPath);
             }
-            pendingSession?.Dispose();
-            _logger.LogInformation("Account saved to database: {Phone}", phone);
+            _logger.LogInformation("账号导入已保存固定设备参数");
             return result with
             {
                 Phone = phone,
+                Login = null,
                 PendingSessionReplacement = null
             };
         }
@@ -1839,20 +1719,6 @@ public class AccountImportService
         {
             _logger.LogWarning(ex, "Failed to clear tracked entities after account import failure");
         }
-    }
-
-    private bool TryGetGlobalTelegramApi(out int apiId, out string apiHash)
-    {
-        if (!TelegramApiProfilePool.TrySelectDefault(_configuration, out var credentials, out _))
-        {
-            apiId = 0;
-            apiHash = string.Empty;
-            return false;
-        }
-
-        apiId = credentials.ApiId;
-        apiHash = credentials.ApiHash;
-        return true;
     }
 
     private static bool IsPathInsideAnyDirectory(string filePath, IReadOnlyCollection<string> directories)
@@ -2016,25 +1882,6 @@ public class AccountImportService
         return !string.IsNullOrWhiteSpace(phone);
     }
 
-    private static bool LooksLikeSqliteSession(string filePath)
-    {
-        try
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> header = stackalloc byte[16];
-            var read = fs.Read(header);
-            if (read < 15) return false;
-            var text = System.Text.Encoding.ASCII.GetString(header[..15]);
-            return string.Equals(text, "SQLite format 3", StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    // session_string 转换逻辑已收敛到 SessionDataConverter
-
     private static bool TryGetString(System.Text.Json.JsonElement root, out string? value, params string[] names)
     {
         foreach (var name in names)
@@ -2110,4 +1957,7 @@ public class AccountImportService
     }
 }
 
-public sealed record AccountImportFile(string FileName, Stream Content);
+public sealed record AccountImportFile(string FileName, Stream Content)
+{
+    public int? AccountId { get; init; }
+}
