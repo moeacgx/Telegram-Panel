@@ -8,7 +8,12 @@ import { createPinia, defineStore } from 'pinia'
 async function script(path, names, dependencies = {}) {
   const source = await readFile(new URL('../src/' + path, import.meta.url), 'utf8')
   const code = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? source
-  const body = code.replace(/^import type [{][^}]*[}] from .*$/gm, '').replace(/^import .*$/gm, '').replace(/^export /gm, '')
+  // 测试直接注入依赖，按完整语句移除导入，兼容跨行的图标和类型列表。
+  const file = ts.createSourceFile(path, code, ts.ScriptTarget.ES2020, false, ts.ScriptKind.TS)
+  const body = file.statements
+    .filter(statement => !ts.isImportDeclaration(statement))
+    .map(statement => statement.getText(file).replace(/^export /, ''))
+    .join('\n')
   const js = ts.transpileModule(body, {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText
