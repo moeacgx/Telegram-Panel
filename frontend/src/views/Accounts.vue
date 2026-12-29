@@ -210,6 +210,8 @@
                 · 应用语言 {{ details.account.deviceProfile.langCode }}
               </div>
             </div>
+            <el-alert v-else-if="details.account.deviceProfileError" type="error" show-icon :closable="false"
+              :title="details.account.deviceProfileError" />
             <span v-else class="muted">尚未保存设备参数</span>
           </el-form-item>
         </el-form>

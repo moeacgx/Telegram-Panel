@@ -169,7 +169,7 @@
                   </el-col>
                   <el-col :xs="24" :sm="5">
                     <el-form-item label="ApiId">
-                    <el-input v-model="profile.apiId" @change="profile.platform = knownApiPlatform(profile.apiId) || 'unknown'" />
+                      <el-input v-model="profile.apiId" @change="profile.platform = knownApiPlatform(profile.apiId) || 'unknown'" />
                     </el-form-item>
                   </el-col>
                   <el-col :xs="24" :sm="6">

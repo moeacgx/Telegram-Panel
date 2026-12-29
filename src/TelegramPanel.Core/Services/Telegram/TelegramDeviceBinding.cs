@@ -124,6 +124,23 @@ public sealed record TelegramDeviceBinding(string Key, TelegramClientDeviceProfi
         var accounts = await db.Accounts.Where(a => a.DeviceProfileSnapshot == null).ToListAsync();
         foreach (var account in accounts)
         {
+            // 早期账号可能继承旧版单 API。只有原记录与配置相符时才补全，避免把两套凭据拼在一起。
+            var apiId = account.ApiId;
+            var hash = account.ApiHash;
+            if (apiId <= 0 || string.IsNullOrWhiteSpace(hash))
+            {
+                if (!int.TryParse(configuration["Telegram:ApiId"], out var legacyId)
+                    || !TelegramApiProfilePool.TryNormalizeCredentials(legacyId, configuration["Telegram:ApiHash"], out var legacyHash, out _)
+                    || apiId > 0 && apiId != legacyId
+                    || !string.IsNullOrWhiteSpace(hash) && !string.Equals(hash.Trim(), legacyHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogWarning("账号 {AccountId} 的旧 API 凭据缺失或不一致，请恢复原单 API 配置后重启", account.Id);
+                    continue;
+                }
+                apiId = legacyId;
+                hash = legacyHash;
+            }
+
             TelegramDeviceBinding binding;
             try
             {
@@ -135,12 +152,8 @@ public sealed record TelegramDeviceBinding(string Key, TelegramClientDeviceProfi
                 continue;
             }
 
-            // 早期账号允许缺失的 API 字段继承旧版单 API，不能用当前轮询池补齐。
-            if (account.ApiId <= 0 && int.TryParse(configuration["Telegram:ApiId"], out var apiId) && apiId > 0)
-                account.ApiId = apiId;
-            if (string.IsNullOrWhiteSpace(account.ApiHash)
-                && TelegramApiConfigValidator.TryNormalizeApiHash(configuration["Telegram:ApiHash"], out var hash, out _))
-                account.ApiHash = hash;
+            account.ApiId = apiId;
+            account.ApiHash = hash;
             binding.Bind(account);
         }
         if (accounts.Count == 0)

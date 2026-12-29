@@ -538,6 +538,20 @@ public sealed class AccountLoginProxyCoordinator
         return existing?.Id;
     }
 
+    internal async Task<Account> SaveAuthorizedAccountAsync(
+        AccountLoginProxyStateLease lease, AccountInfo info, string? twoFactorPassword, CancellationToken cancellationToken)
+    {
+        var loginId = lease.State.LoginId;
+        var existingId = await ClaimLoginTargetAsync(loginId, info.Phone, info.TelegramUserId);
+        var login = lease.State.Login ?? throw new InvalidOperationException("登录参数已失效，请重新登录");
+        // 两种登录都在核对身份后替换正式文件。连接锁覆盖账号保存和文件回滚。
+        using var connection = await _accountManagement.PauseForSessionReplacementAsync(existingId, cancellationToken);
+        Task<Account> SaveAccount() => _accountManagement.SaveLoggedInAccountAsync(info, login, twoFactorPassword);
+        return login.Phone == null
+            ? await _accountService.SaveQrLoginAsync(loginId, SaveAccount)
+            : await _accountService.SavePhoneLoginAsync(loginId, SaveAccount);
+    }
+
     /// <summary>手机号登录需要等待验证码，先停用原账号并严格释放旧客户端。</summary>
     public async Task<int?> QuiesceExistingAccountAsync(
         int loginId, string? phone, CancellationToken cancellationToken = default)

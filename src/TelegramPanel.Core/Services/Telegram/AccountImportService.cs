@@ -159,9 +159,7 @@ public class AccountImportService
     {
         if (existing != null)
             return TelegramLoginParameters.ForExisting(existing, _configuration, existing.Phone);
-        api ??= _apiProfilePool.SelectForDevice(deviceProfileKey);
-        var device = TelegramDeviceBinding.Create(_configuration, api, deviceProfileKey, identity);
-        return new TelegramLoginParameters(api, device, null, null);
+        return _apiProfilePool.PrepareNewAccount(deviceProfileKey, identity, api);
     }
 
     private async Task<Account?> ResolveImportAccountAsync(int? accountId, string? phone, CancellationToken cancellationToken)
@@ -575,14 +573,16 @@ public class AccountImportService
             var targetSessionPath = Path.Combine(sessionsPath, $"{phone}.session");
             if (!TelegramApiProfilePool.TryNormalizeCredentials(apiId, apiHash, out apiHash, out var apiError))
                 throw new ArgumentException($"导入包的 API 配置无效：{apiError}");
-            var isSqlite = LooksLikeSqliteSession(sessionCandidate);
+            var isSqlite = SessionDataConverter.LooksLikeSqliteSession(sessionCandidate);
             if (!isSqlite && _sessionImporter is IDeferredSessionImporter deferred)
             {
                 var localUserId = await deferred.ReadLocalUserIdAsync(sessionCandidate, apiId, apiHash);
-                if (localUserId > 0 && userId > 0 && localUserId != userId)
+                // 原生包直接使用本地会话，不允许只靠旁边的 JSON 把空会话当作已登录账号。
+                if (localUserId <= 0)
+                    throw new InvalidOperationException("导入包的 Session 缺少已登录用户编号，请检查原文件或单独导入 Session 验证");
+                if (userId > 0 && localUserId != userId)
                     throw new InvalidOperationException("导入包内的 Session 与账号资料不匹配");
-                if (localUserId > 0)
-                    userId = localUserId;
+                userId = localUserId;
             }
             var existing = await _accountManagement.FindLoginTargetAsync(phone, userId);
             var device = TelegramDeviceBinding.ForPackage(_configuration, root, apiId, apiHash, deviceProfileKey, phone, existing);
@@ -1618,6 +1618,8 @@ public class AccountImportService
             login.EnsureTarget(existing, phone);
             // 核对账号和设备、关闭旧客户端后才能替换正式文件。
             using var connection = await _accountManagement.PauseForSessionReplacementAsync(existing?.Id, CancellationToken.None);
+            // 保存失败时先恢复原文件，再允许后台客户端重连。
+            using var replacement = pendingSession;
             if (pendingSession is { IsApplied: false })
                 pendingSession.Apply();
             if (existing != null)
@@ -1663,7 +1665,6 @@ public class AccountImportService
                     "Imported Session committed but rollback backup cleanup is pending: {BackupPath}",
                     pendingSession.BackupPath);
             }
-            pendingSession?.Dispose();
             _logger.LogInformation("账号导入已保存固定设备参数");
             return result with
             {
@@ -1875,25 +1876,6 @@ public class AccountImportService
         phone = string.IsNullOrWhiteSpace(phone) ? null : phone.Trim();
         return !string.IsNullOrWhiteSpace(phone);
     }
-
-    private static bool LooksLikeSqliteSession(string filePath)
-    {
-        try
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> header = stackalloc byte[16];
-            var read = fs.Read(header);
-            if (read < 15) return false;
-            var text = System.Text.Encoding.ASCII.GetString(header[..15]);
-            return string.Equals(text, "SQLite format 3", StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    // session_string 转换逻辑已收敛到 SessionDataConverter
 
     private static bool TryGetString(System.Text.Json.JsonElement root, out string? value, params string[] names)
     {

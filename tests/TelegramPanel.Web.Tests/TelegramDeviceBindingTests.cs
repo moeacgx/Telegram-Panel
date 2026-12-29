@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Proxy;
 using TelegramPanel.Core.Services.Telegram;
@@ -94,6 +95,35 @@ public sealed class TelegramDeviceBindingTests
         Assert.Equal(expected, TelegramDeviceBinding.ForAccount(reloaded[0], config).Profile);
         Assert.Equal(2040, reloaded[1].ApiId);
         Assert.Equal("macOS 14.6", TelegramDeviceBinding.ForAccount(reloaded[1], config).Profile.SystemVersion);
+    }
+
+    [Fact]
+    public async Task 升级不混用不同API凭据且补回原配置后可以重试()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        var account = NewAccount("12025550113");
+        account.ApiId = 8001;
+        account.ApiHash = "";
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var paths = new SessionPathResolver(config);
+        config["Telegram:ApiId"] = "8002";
+        config["Telegram:ApiHash"] = ApiHash;
+        await TelegramDeviceBinding.PinExistingAccountsAsync(db, config, paths, NullLogger.Instance);
+        Assert.Empty(account.ApiHash);
+        Assert.Null(account.DeviceProfileSnapshot);
+        Assert.Throws<InvalidOperationException>(() => TelegramLoginParameters.ForExisting(account, config));
+
+        config["Telegram:ApiId"] = "8001";
+        await TelegramDeviceBinding.PinExistingAccountsAsync(db, config, paths, NullLogger.Instance);
+        Assert.Equal(ApiHash, account.ApiHash);
+        Assert.NotNull(account.DeviceProfileSnapshot);
     }
 
     [Fact]
@@ -251,6 +281,35 @@ public sealed class TelegramDeviceBindingTests
             Assert.Equal(ApiHash, read("session_key"));
             foreach (var key in new[] { "app_version", "device_model", "system_version", "system_lang_code", "lang_code" })
                 Assert.Equal(expected.GetConfigValue(key), read(key));
+        }
+    }
+
+    [Fact]
+    public async Task 原生会话可在不联网时读取已保存的用户编号()
+    {
+        var root = Directory.CreateTempSubdirectory("panel-device-local-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "account.session");
+            // 使用 SDK 自己的存档格式写入模拟用户编号，不包含真实账号和授权。
+            await using (var client = new Client(what => what switch
+            {
+                "api_id" => "6",
+                "api_hash" or "session_key" => ApiHash,
+                "session_pathname" => path,
+                _ => null!
+            }))
+            {
+                var session = typeof(Client).GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(client)!;
+                session.GetType().GetField("UserId")!.SetValue(session, 120L);
+                session.GetType().GetMethod("Save", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(session, null);
+            }
+            IDeferredSessionImporter importer = new SessionImporter(new ConfigurationBuilder().Build(), NullLogger<SessionImporter>.Instance);
+            Assert.Equal(120, await importer.ReadLocalUserIdAsync(path, 6, ApiHash));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 

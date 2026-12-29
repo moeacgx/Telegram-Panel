@@ -58,6 +58,27 @@ public sealed class BatchProxyAccountImportTests
     }
 
     [Fact]
+    public async Task 压缩包只有账号资料和空会话时不覆盖已有账号()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync(useLocalSessionReader: true);
+        const string phone = "12025550120";
+        var path = Path.Combine(fixture.SessionsPath, phone + ".session");
+        Directory.CreateDirectory(fixture.SessionsPath);
+        await File.WriteAllTextAsync(path, "previous");
+        var account = new Account { Phone = phone, UserId = 120, ApiId = 12345, ApiHash = ApiHash, SessionPath = path };
+        fixture.Db.Accounts.Add(account);
+        await fixture.Db.SaveChangesAsync();
+        await using var zip = CreateAccountZip(ValidAccount("test/account.json", phone, 120) with { SessionContent = "" });
+        var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+            "account.zip", zip, proxyBinding: new AccountProxyBindingInput("direct")));
+        Assert.False(result.Success);
+        Assert.Contains("缺少已登录用户编号", result.Error);
+        Assert.Equal("previous", await File.ReadAllTextAsync(path));
+        Assert.True((await fixture.Db.Accounts.AsNoTracking().SingleAsync()).IsActive);
+        Assert.Equal(0, fixture.ClientPool.GetOrCreateCount);
+    }
+
+    [Fact]
     public async Task 压缩包设备与申请平台冲突或凭据未匹配时在首次连接前停止()
     {
         await using var fixture = await BatchImportFixture.CreateAsync();
@@ -672,7 +693,7 @@ public sealed class BatchProxyAccountImportTests
                 if (account.IncludeSession)
                 {
                     var sessionPath = Path.ChangeExtension(account.JsonPath, ".session");
-                    WriteEntry(archive, sessionPath, $"session-for-{account.JsonPath}");
+                    WriteEntry(archive, sessionPath, account.SessionContent ?? $"session-for-{account.JsonPath}");
                 }
             }
         }
@@ -724,7 +745,8 @@ public sealed class BatchProxyAccountImportTests
     private sealed record ZipAccount(
         string JsonPath,
         string Json,
-        bool IncludeSession = true);
+        bool IncludeSession = true,
+        string? SessionContent = null);
 
     private sealed class BatchImportFixture : IAsyncDisposable
     {
@@ -754,6 +776,7 @@ public sealed class BatchProxyAccountImportTests
         }
 
         public AppDbContext Db { get; }
+        public string SessionsPath => _sessionsPath;
         public RecordingProbeService Probe { get; }
         public RecordingSessionImporter Importer { get; }
         public RecordingClientPool ClientPool { get; }
@@ -763,7 +786,7 @@ public sealed class BatchProxyAccountImportTests
 
         public FakeManagedWarpProvisioner? ManagedWarp { get; private set; }
 
-        public static async Task<BatchImportFixture> CreateAsync(bool enableManagedWarp = false)
+        public static async Task<BatchImportFixture> CreateAsync(bool enableManagedWarp = false, bool useLocalSessionReader = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -812,7 +835,7 @@ public sealed class BatchProxyAccountImportTests
                 new SessionPathResolver(configuration));
             var importer = new RecordingSessionImporter(events);
             var importService = new AccountImportService(
-                importer,
+                useLocalSessionReader ? new SessionImporter(configuration, NullLogger<SessionImporter>.Instance, accountManagement) : importer,
                 db,
                 accountManagement,
                 NullLogger<AccountImportService>.Instance,

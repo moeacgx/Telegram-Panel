@@ -1,4 +1,4 @@
-using System.Threading;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Configuration;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Utils;
@@ -17,14 +17,15 @@ public sealed record TelegramLoginParameters(
     TelegramApiCredentials Api, TelegramDeviceBinding Device, int? AccountId, string? Phone)
 {
     internal long? UserId { get; init; }
+    internal string? OriginalSessionPath { get; init; }
 
     public static TelegramLoginParameters ForExisting(Account account, IConfiguration configuration, string? phone = null)
     {
-        if (!TelegramApiProfilePool.TryGetAccountCredentials(account, out var stored))
-            throw new InvalidOperationException("账号原有的 Telegram API 配置无效，请先恢复原配置");
+        var stored = TelegramApiProfilePool.RequireAccountCredentials(account);
         return new(stored, TelegramDeviceBinding.ForAccount(account, configuration), account.Id, phone)
         {
-            UserId = account.UserId > 0 ? account.UserId : null
+            UserId = account.UserId > 0 ? account.UserId : null,
+            OriginalSessionPath = account.SessionPath
         };
     }
 
@@ -65,7 +66,7 @@ public sealed class TelegramApiProfilePool
     private const int MaxWeight = 1000;
     private const string NoUsableApi = "请先在【系统设置】中启用内置官方 API，或为启用的自建 API 补选支持的申请平台";
     private readonly IConfiguration _configuration;
-    private int _roundRobinCursor = -1;
+    private readonly ConcurrentDictionary<string, uint> _roundRobinCursors = new(StringComparer.Ordinal);
 
     public TelegramApiProfilePool(IConfiguration configuration)
     {
@@ -84,9 +85,7 @@ public sealed class TelegramApiProfilePool
     {
         if (existingAccount == null)
             return Task.FromResult(SelectForNewAccount(Array.Empty<Account>()));
-        if (!TryGetAccountCredentials(existingAccount, out var existingCredentials))
-            throw new InvalidOperationException("账号原有的 Telegram API 配置无效，请先恢复原配置");
-        return Task.FromResult(existingCredentials);
+        return Task.FromResult(RequireAccountCredentials(existingAccount));
     }
 
     public Task<TelegramApiCredentials> SelectForNewAccountAsync(AccountManagementService accountManagement)
@@ -99,8 +98,15 @@ public sealed class TelegramApiProfilePool
         if (account != null)
             return TelegramLoginParameters.ForExisting(account, _configuration, phone);
 
-        var api = SelectForDevice(profileKey);
-        return new(api, TelegramDeviceBinding.Create(_configuration, api, profileKey, phone), null, phone);
+        return PrepareNewAccount(profileKey, phone) with { Phone = phone };
+    }
+
+    internal TelegramLoginParameters PrepareNewAccount(string? profileKey, string? identity, TelegramApiCredentials? api = null)
+    {
+        // 只读取一次默认键，避免配置重载时按一个模板选 API、又按另一个模板创建设备。
+        var key = TelegramDeviceProfileCatalog.ResolveKey(_configuration, profileKey);
+        api ??= SelectForDevice(key);
+        return new(api, TelegramDeviceBinding.Create(_configuration, api, key, identity), null, null);
     }
 
     public TelegramApiCredentials SelectForNewAccount(IReadOnlyList<Account> existingAccounts) => SelectWeighted(null);
@@ -125,7 +131,10 @@ public sealed class TelegramApiProfilePool
         if (eligible.Count == 0)
             throw new InvalidOperationException("没有与所选设备匹配的 API，请核对申请平台或选择「跟随 API 申请平台」");
 
-        var index = GetNextRoundRobinIndex(eligible.Sum(p => p.Weight));
+        // 只有可选平台集合相同的请求才共享进度，手选设备不会消耗其他平台的轮次。
+        var poolKey = string.Join(',', eligible.Select(p => p.Platform).Distinct().Order(StringComparer.Ordinal));
+        var cursor = _roundRobinCursors.AddOrUpdate(poolKey, 0u, static (_, previous) => unchecked(previous + 1));
+        var index = (int)(cursor % (uint)eligible.Sum(p => p.Weight));
         foreach (var profile in eligible)
         {
             if (index < profile.Weight)
@@ -218,6 +227,11 @@ public sealed class TelegramApiProfilePool
         return !bool.TryParse(text, out var enabled) || enabled;
     }
 
+
+    internal static TelegramApiCredentials RequireAccountCredentials(Account account) =>
+        TryGetAccountCredentials(account, out var credentials)
+            ? credentials
+            : throw new InvalidOperationException("账号原有的 Telegram API 配置无效，请先恢复原配置");
 
     public static bool TryGetAccountCredentials(Account? account, out TelegramApiCredentials credentials)
     {
@@ -337,12 +351,6 @@ public sealed class TelegramApiProfilePool
             Notes = string.IsNullOrWhiteSpace(profile.Notes) ? null : profile.Notes.Trim()
         };
         return true;
-    }
-
-    private int GetNextRoundRobinIndex(int count)
-    {
-        var next = Interlocked.Increment(ref _roundRobinCursor);
-        return (int)((uint)next % (uint)count);
     }
 
     private static bool SameCredentials(TelegramApiProfile profile, TelegramApiCredentials credentials) =>

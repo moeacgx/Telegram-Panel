@@ -22,6 +22,9 @@ public interface IAccountService
     Task<LoginResult> StartLoginAsync(int accountId, string phone, AccountProxyResolution proxyResolution,
         TelegramLoginParameters login) => StartLoginAsync(accountId, phone, proxyResolution, login.Api, login.Device.Key);
 
+    /// <summary>手机号授权完成后提交候选会话，账号保存失败时恢复原文件。</summary>
+    Task<Account> SavePhoneLoginAsync(int loginId, Func<Task<Account>> saveAccount) => saveAccount();
+
     /// <summary>
     /// 使用登录前已明确选择的路由发起二维码登录。
     /// </summary>

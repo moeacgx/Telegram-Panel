@@ -1067,9 +1067,7 @@ public class GroupService : IGroupService
         var account = await _accountManagement.GetForOperationAsync(accountId)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
 
-        var apiId = ResolveApiId(account);
-        var apiHash = ResolveApiHash(account);
-        var sessionKey = ResolveSessionKey(account, apiHash);
+        var api = TelegramApiProfilePool.RequireAccountCredentials(account);
 
         if (string.IsNullOrWhiteSpace(account.SessionPath))
             throw new InvalidOperationException("账号缺少 SessionPath，无法创建 Telegram 客户端");
@@ -1088,8 +1086,8 @@ public class GroupService : IGroupService
 
             var converted = await SessionDataConverter.TryConvertSqliteSessionFromJsonAsync(
                 phone: account.Phone,
-                apiId: apiId,
-                apiHash: apiHash,
+                apiId: api.ApiId,
+                apiHash: api.ApiHash,
                 sqliteSessionPath: absoluteSessionPath,
                 logger: _logger,
                 proxy: proxy,
@@ -1106,7 +1104,8 @@ public class GroupService : IGroupService
             }
         }
 
-        var client = await _clientPool.GetOrCreateClientAsync(accountId, apiId, apiHash, absoluteSessionPath, sessionKey, account.Phone, account.UserId, account.DeviceProfileKey);
+        var client = await _clientPool.GetOrCreateClientAsync(accountId, api.ApiId, api.ApiHash, absoluteSessionPath,
+            api.ApiHash, account.Phone, account.UserId, account.DeviceProfileKey);
 
         try
         {
@@ -1208,30 +1207,6 @@ public class GroupService : IGroupService
 
             throw new TimeoutException($"Telegram 请求超时：{operation} 超过 {timeout.TotalSeconds:0} 秒，可能是 Session 失效、账号受限、网络异常或代理异常");
         }
-    }
-
-    private int ResolveApiId(TelegramPanel.Data.Entities.Account account)
-    {
-        if (account.ApiId > 0)
-            return account.ApiId;
-        if (int.TryParse(_configuration["Telegram:ApiId"], out var globalApiId) && globalApiId > 0)
-            return globalApiId;
-        throw new InvalidOperationException("账号缺少 ApiId，且未配置全局 ApiId");
-    }
-
-    private string ResolveApiHash(TelegramPanel.Data.Entities.Account account)
-    {
-        if (!string.IsNullOrWhiteSpace(account.ApiHash))
-            return account.ApiHash.Trim();
-        var global = _configuration["Telegram:ApiHash"];
-        if (!string.IsNullOrWhiteSpace(global))
-            return global.Trim();
-        throw new InvalidOperationException("账号缺少 ApiHash，且未配置全局 ApiHash");
-    }
-
-    private static string ResolveSessionKey(TelegramPanel.Data.Entities.Account account, string apiHash)
-    {
-        return !string.IsNullOrWhiteSpace(account.ApiHash) ? account.ApiHash.Trim() : apiHash.Trim();
     }
 
     private static bool LooksLikeSessionApiMismatchOrCorrupted(Exception ex)

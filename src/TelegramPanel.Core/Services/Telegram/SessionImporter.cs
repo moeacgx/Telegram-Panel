@@ -60,6 +60,8 @@ public class SessionImporter : ISessionImporter, IDeferredSessionImporter
 
     async Task<long> IDeferredSessionImporter.ReadLocalUserIdAsync(string sessionPath, int apiId, string apiHash)
     {
+        if (new FileInfo(sessionPath).Length == 0)
+            return 0;
         await using var local = new Client(what => what switch
         {
             "api_id" => apiId.ToString(),
@@ -81,7 +83,7 @@ public class SessionImporter : ISessionImporter, IDeferredSessionImporter
     {
         if (!File.Exists(filePath))
             return new ImportResult(false, null, null, null, null, "未找到 Session 文件");
-        if (LooksLikeSqliteSession(filePath))
+        if (SessionDataConverter.LooksLikeSqliteSession(filePath))
             return new ImportResult(false, null, null, null, null,
                 "该 .session 为 SQLite 格式，请使用包含 .json + .session 的压缩包导入，或重新登录生成新的 Session。");
 
@@ -275,23 +277,6 @@ public class SessionImporter : ISessionImporter, IDeferredSessionImporter
         catch
         {
             return Task.FromResult(false);
-        }
-    }
-
-    private static bool LooksLikeSqliteSession(string filePath)
-    {
-        try
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> header = stackalloc byte[16];
-            var read = fs.Read(header);
-            if (read < 15) return false;
-            var text = System.Text.Encoding.ASCII.GetString(header[..15]);
-            return string.Equals(text, "SQLite format 3", StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
         }
     }
 }

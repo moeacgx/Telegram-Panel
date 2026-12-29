@@ -504,7 +504,7 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 - `GET /api/panel/settings` 中的 `telegram.knownApiPlatforms` 按 API ID 返回只读平台映射。`telegram.profiles[].platform` 和旧单项 `telegram.apiPlatform` 使用 `desktop`、`android`、`ios`、`macos`、`unknown`、`web` 或 `other`。后三种状态跳过新账号轮询。`hasUsableApi` 表示存在可分配项。
 - `POST /api/panel/settings/telegram-api` 接受上述 `profiles[].platform` 和旧单项 `apiPlatform`。已知 API 以固定平台为准。旧请求省略平台时按相同 ID、Hash 保留原值，传 `unknown` 可明确标为待补选。非法平台及同一自建 API 的冲突声明返回 `400`。省略 `defaultDeviceProfileKey` 时保留现有默认选择。
 - `PUT /api/panel/settings/device-profiles` 接受 `{"defaultDeviceProfileKey":"auto"}`、`random` 或已启用的画像键。缺失、未知或停用的值返回 `400`。成功返回 `200` 和 `success=true`，默认选择只影响新绑定。
-- `GET /api/panel/accounts/{id}` 返回来源 `deviceProfileKey` 和只读 `deviceProfile`，后者含 `deviceModel`、`systemVersion`、`appVersion`、`systemLangCode`、`langCode`。更新账号时省略设备字段。`PUT` 兼容相同键和 `null`，尝试更换或清空已绑定的键返回 `400`。
+- `GET /api/panel/accounts/{id}` 返回来源 `deviceProfileKey` 和只读 `deviceProfile`，后者含 `deviceModel`、`systemVersion`、`appVersion`、`systemLangCode`、`langCode`。快照损坏时 `deviceProfile` 为空，`deviceProfileError` 提供原因。更新账号时省略设备字段。`PUT` 兼容相同键和 `null`，尝试更换或清空已绑定的键返回 `400`。
 - `POST /api/panel/accounts/login/start` 按手机号匹配原账号。`POST /api/panel/accounts/login/qr/start` 在重登时传 `accountId`，取自 `GET /api/panel/accounts/login/options` 的 `id`。新账号省略该值。重生成时保留原 `loginId`、账号和出口。授权与目标不一致时返回业务失败，保留原账号会话。
 - 登录、新账号导入可传 `deviceProfileKey`，留空使用当时的默认画像。`auto` 按 API 申请平台匹配设备，`random` 在该平台内随机选择一次。显式指定模板时仅选择兼容 API。`POST /api/panel/accounts/import/zip`、`POST /api/panel/accounts/import/session-files` 使用 multipart 字段，`POST /api/panel/accounts/import/string-session` 使用 JSON。后两者可用 `accountId` 指定已有账号。指定时仅支持一个 Session 文件。已有账号优先沿用保存的参数。新账号导入自带 API 的包前须有已知平台或本地同凭据的平台声明，包内设备冲突会返回导入失败。
 

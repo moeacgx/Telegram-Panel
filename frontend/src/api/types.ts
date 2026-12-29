@@ -272,6 +272,7 @@ export interface AccountDetail {
   categoryId?: number | null
   deviceProfileKey?: string | null
   deviceProfile?: Pick<TelegramDeviceProfile, 'deviceModel' | 'systemVersion' | 'appVersion' | 'systemLangCode' | 'langCode'> | null
+  deviceProfileError?: string | null
   isActive: boolean
   createdAt: string
   estimatedRegistrationAt?: string | null

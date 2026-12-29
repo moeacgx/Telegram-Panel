@@ -6404,8 +6404,21 @@ public static class PanelAdminApiEndpoints
     private static VersionApplyResultDto ToDto(AppSelfUpdateApplyResult result) =>
         new(result.Success, result.Message, result.RestartScheduled, result.LatestTag, result.LatestVersion);
 
-    private static AccountDetailDto ToDetailDto(Account account) =>
-        new(
+    private static AccountDetailDto ToDetailDto(Account account)
+    {
+        TelegramClientDeviceProfile? device = null;
+        string? deviceError = null;
+        try
+        {
+            device = TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // 损坏的快照仍会阻止连接，但不能让已经成功的资料更新返回 500。
+            deviceError = ex.Message;
+        }
+
+        return new(
             account.Id,
             account.DisplayNumber,
             account.DisplayPhone,
@@ -6423,7 +6436,9 @@ public static class PanelAdminApiEndpoints
             account.EstimatedRegistrationAt,
             account.LastSyncAt,
             account.LastLoginAt,
-            TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot));
+            device,
+            deviceError);
+    }
 
     private static AccountListItemDto ToDto(Account account, AccountProxyStatusDto? globalProxyStatus = null) =>
         new(
@@ -7358,8 +7373,8 @@ public static class PanelAdminApiEndpoints
             Account? account = null;
             try
             {
-                account = await accountManagement.SaveLoggedInAccountAsync(
-                    result.Account, lease.State.Login, twoFactorPasswordToSave);
+                account = await loginProxy.SaveAuthorizedAccountAsync(
+                    lease, result.Account, twoFactorPasswordToSave, cancellationToken);
                 await loginProxy.CompleteAsync(lease, account.Id, cancellationToken);
             }
             catch (Exception ex)
@@ -7481,14 +7496,8 @@ public static class PanelAdminApiEndpoints
             Account? account = null;
             try
             {
-                var existingId = await loginProxy.ClaimLoginTargetAsync(
-                    result.LoginId, result.Account.Phone, result.Account.TelegramUserId);
-                // 扫码已有独立的候选文件，持有连接锁直到入库，失败时旧会话仍可恢复。
-                using (await accountManagement.PauseForSessionReplacementAsync(existingId, cancellationToken))
-                {
-                    account = await accountService.SaveQrLoginAsync(result.LoginId, () =>
-                        accountManagement.SaveLoggedInAccountAsync(result.Account, lease.State.Login, twoFactorPasswordToSave));
-                }
+                account = await loginProxy.SaveAuthorizedAccountAsync(
+                    lease, result.Account, twoFactorPasswordToSave, cancellationToken);
                 await loginProxy.CompleteAsync(lease, account.Id, cancellationToken);
             }
             catch (Exception ex)
@@ -8380,7 +8389,8 @@ public sealed record AccountDetailDto(
     DateTime? EstimatedRegistrationAt,
     DateTime LastSyncAt,
     DateTime? LastLoginAt,
-    TelegramClientDeviceProfile? DeviceProfile = null);
+    TelegramClientDeviceProfile? DeviceProfile = null,
+    string? DeviceProfileError = null);
 
 public sealed record TelegramSystemMessageDto(int Id, DateTime? DateUtc, string Text);
 

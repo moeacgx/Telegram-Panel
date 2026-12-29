@@ -62,6 +62,7 @@ internal sealed record PanelAction(RouteEndpoint Endpoint, string Key, string Ti
         || name.Equals("useGlobalProxy", StringComparison.OrdinalIgnoreCase)
         || name.Equals("deviceProfileKey", StringComparison.OrdinalIgnoreCase)
         || name.Equals("deviceProfile", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("deviceProfileError", StringComparison.OrdinalIgnoreCase)
         || name.Equals("deviceProfileSnapshot", StringComparison.OrdinalIgnoreCase)
         || name.Equals("acceptWarpTerms", StringComparison.OrdinalIgnoreCase)
         || name.Equals("warpRequestId", StringComparison.OrdinalIgnoreCase);

@@ -345,10 +345,11 @@ WTelegram 的 `FloodRetryThreshold` 设为 `0`，池内所有账号客户端收�
 
 适用于包含迁移 `20261230000000_AddAccountDeviceProfileSnapshot` 的版本。`Accounts.DeviceProfileKey` 记录来源，`DeviceProfileSnapshot` 是实际设备参数的 JSON，包含 `DeviceModel`、`SystemVersion`、`AppVersion`、`SystemLangCode` 和 `LangCode`。API 凭据沿用账号上的 `ApiId` 和 `ApiHash`。
 
-- 启动时先执行 EF 迁移，再由 `TelegramDeviceBinding.PinExistingAccountsAsync` 处理快照为 NULL 的旧账号。旧版默认模板、显式模板和随机路径种子仅在首次固化时参与计算。已存快照优先于模板，缺字段或格式损坏要报告错误并阻止连接。
+- 启动时先执行 EF 迁移，再由 `TelegramDeviceBinding.PinExistingAccountsAsync` 处理快照为 NULL 的旧账号。旧版默认模板、显式模板和随机路径种子仅在首次固化时参与计算。账号缺少 API 字段时，仅允许从与已有字段一致的旧单 API 配置补齐。无法匹配时记录账号编号，恢复原配置并重启后再固化。已存快照缺字段或格式损坏时，详情显示具体错误，连接和重登都应停止。
 - 首次连接前确定 `TelegramLoginParameters`。`TelegramApiProfilePool` 按权重选择启用且已标注可用平台的 API。`auto` 根据申请平台选择对应模板，`random` 在该平台内一次选定设备，显式模板按 `Family` 筛选 API。选中的 `TelegramApiCredentials.Platform` 随首次登录参数传递，配置重载只影响后续新分配。已有账号从数据库读取原凭据和设备，允许模板或池项已经停用。
 - `TelegramApiPlatform.Known` 统一维护已知平台。自建 API 通过 `Telegram:ApiProfiles` 的 `Platform` 声明，旧单项读取 `Telegram:ApiPlatform`。显式传入凭据和导入包按 ID、Hash 匹配本地声明，停用项可用于核对。新账号恢复包内快照时校验实际系统，未知平台、系统无法识别或平台冲突时在首次联网前返回错误。
-- 手机号登录先查账号，重登时先停用原客户端。扫码重登应在生成二维码前传入原账号的内部 `accountId`。重发验证码和刷新二维码复用登录状态里的 API、设备和路由。扫码授权后核对手机号、Telegram 用户编号与所选账号，再持有连接锁原子替换会话。保存失败时恢复原文件。账号入库后由同一个登录租约交接代理绑定，成功后启用。
+- 自动分配和手选设备按可选平台集合分别轮询。可选集合一致的模板共享权重进度。一次分配只读取一次默认模板键。
+- 手机号登录先查账号，重登时先停用原客户端，在候选文件上恢复原会话或重新授权。扫码重登应在生成二维码前传入原账号的内部 `accountId`。重发验证码和刷新二维码复用登录状态里的 API、设备和路由。授权后核对手机号、Telegram 用户编号与所选账号，再持有连接锁原子替换会话。取消或保存失败时保留原文件。账号入库后由同一个登录租约交接代理绑定，成功后启用。
 - Session 文件、StringSession、TData、SQLite 转换和独立导出传递具体参数。导入时先按所选账号、手机号或可读取的本地用户编号匹配。验证原会话前先断开常驻客户端，身份与参数检查通过后才替换正式文件。TData 复用首次验证结果。面板导出包携带 `device_profile`。已有账号优先使用本地绑定，包内 API 冲突时拒绝覆盖。
 - 正式连接由 `AccountProxyResolver.ResolveClientAsync` 一次读取路由及账号绑定。保留旧模块的客户端池和 SQLite 转换签名。原地转换按手机号与 Session 路径读取原账号。旧版 StringSession 和 SQLite 转换入口在宿主内优先读取已绑定设备，新账号按自带 API 核对申请平台。独立工具转换自建 API 时需传入匹配的设备参数。
 - `GET /api/panel/settings` 保留 API 池和有效状态。`PUT /api/panel/settings/device-profiles` 只修改新账号默认画像。修改模板和 API 池后保留现有连接。账号详情只读展示设备，修改备注、分类或二级密码时省略设备字段。

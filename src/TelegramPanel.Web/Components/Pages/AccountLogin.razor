@@ -647,7 +647,7 @@
 
             using var lease = LoginProxy.ClaimAuthorizedLogin(loginId)
                 ?? throw new InvalidOperationException("登录会话正在处理或已失效");
-            stagedAccount = await AccountManagement.SaveLoggedInAccountAsync(accountInfo, lease.State.Login);
+            stagedAccount = await LoginProxy.SaveAuthorizedAccountAsync(lease, accountInfo, null, _pageCts.Token);
             await LoginProxy.CompleteAsync(lease, stagedAccount.Id, _pageCts.Token);
 
             // 设置显示信息

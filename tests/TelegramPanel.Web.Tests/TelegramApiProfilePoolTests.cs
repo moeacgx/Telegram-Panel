@@ -220,6 +220,28 @@ public sealed class TelegramApiProfilePoolTests
     }
 
     [Fact]
+    public void 自动与手选交替时各自按权重轮询且桌面模板共享进度()
+    {
+        var config = CustomApi("desktop");
+        config["Telegram:ApiProfiles:1:ApiId"] = "8002";
+        config["Telegram:ApiProfiles:1:ApiHash"] = HashB;
+        config["Telegram:ApiProfiles:1:Platform"] = "ios";
+        var pool = new TelegramApiProfilePool(config);
+
+        Assert.Equal(8001, pool.PrepareLogin(null, "auto").Api.ApiId);
+        Assert.Equal(8001, pool.PrepareLogin(null, "windows-default").Api.ApiId);
+        Assert.Equal(8002, pool.PrepareNewAccount("random", null).Api.ApiId);
+
+        config["Telegram:ApiProfiles:2:ApiId"] = "8003";
+        config["Telegram:ApiProfiles:2:ApiHash"] = HashC;
+        config["Telegram:ApiProfiles:2:Platform"] = "desktop";
+        pool = new TelegramApiProfilePool(config);
+        Assert.Equal(8001, pool.PrepareLogin(null, "windows-default").Api.ApiId);
+        Assert.Equal(8002, pool.PrepareLogin(null, "ios-default").Api.ApiId);
+        Assert.Equal(8003, pool.PrepareLogin(null, "linux-default").Api.ApiId);
+    }
+
+    [Fact]
     public void 已分配API在平台变更后仍沿用首次设备且新账号按新平台匹配()
     {
         var config = CustomApi("desktop");
