@@ -1,9 +1,9 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import type { PagedResult } from '@/api/types'
-import { useLatestRequest } from './useLatestRequest'
+import { useLatestRequest, type RequestMode } from './useLatestRequest'
 
 export function usePagedList<T>(
-  read: (pagination: { page: number; pageSize: number }, signal: AbortSignal) => Promise<PagedResult<T>>,
+  read: (pagination: { page: number; pageSize: number }, signal: AbortSignal, mode: RequestMode) => Promise<PagedResult<T>>,
   applyItems: (items: T[], keepSelection: boolean) => void,
 ) {
   const { loading, run } = useLatestRequest()
@@ -12,12 +12,14 @@ export function usePagedList<T>(
   const total = ref(0)
   let searchTimer: number | undefined
 
-  function load(keepSelection = false) {
+  function load(keepSelection = false, mode: RequestMode = 'manual') {
+    if (mode === 'poll' && searchTimer !== undefined) return Promise.resolve()
     window.clearTimeout(searchTimer)
-    return run(signal => read({ page: page.value, pageSize: pageSize.value }, signal), result => {
+    searchTimer = undefined
+    return run(signal => read({ page: page.value, pageSize: pageSize.value }, signal, mode), result => {
       total.value = result.total
       applyItems(result.items, keepSelection)
-    })
+    }, mode)
   }
 
   // 修改每页条数可能同时修改页码，只按最终分页条件加载一次。

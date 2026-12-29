@@ -146,6 +146,53 @@ public sealed class PanelListQueryTests
     }
 
     [Fact]
+    public async Task 账号列表区分直接绑定和全局代理检测结果且不把失败代理算成废号()
+    {
+        await using var db = await OpenDatabaseAsync();
+        var checkedAt = new DateTime(2026, 12, 29, 17, 23, 30, DateTimeKind.Utc);
+        var bound = Account(1);
+        bound.Proxy = new OutboundProxy
+        {
+            Id = 12, Name = "专属出口", Host = "127.0.0.1", Port = 21008,
+            TestStatus = "fail", LastTestedAtUtc = checkedAt
+        };
+        bound.TelegramStatusSummary = "连接失败";
+        bound.TelegramStatusOk = false;
+        var inherited = Account(2);
+        var shared = Account(3);
+        inherited.UseGlobalProxy = shared.UseGlobalProxy = true;
+        var direct = Account(4);
+        direct.UseGlobalProxy = false;
+        db.OutboundProxies.Add(new OutboundProxy
+        {
+            Id = 16, Name = "全局出口", Host = "127.0.0.1", Port = 21012,
+            TestStatus = "fail", LastTestedAtUtc = checkedAt
+        });
+        db.Accounts.AddRange(bound, inherited, shared, direct);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Telegram:Proxy:SourceMode"] = "existing", ["Telegram:Proxy:ProxyId"] = "16"
+        }).Build();
+        var service = new AccountManagementService(new AccountRepository(db), null!, null!, null!, config,
+            NullLogger<AccountManagementService>.Instance, null!, null!);
+        _commands.Clear();
+        var result = await PanelAdminApiEndpoints.GetAccountsAsync(null, null, false, 1, 20, service, db, config, default);
+        var page = Assert.IsType<PagedResultDto<AccountListItemDto>>(((IValueHttpResult)result).Value);
+        var rows = page.Items.ToDictionary(item => item.Id);
+        Assert.Equal(5, _commands.Count);
+        Assert.Equal("fail", rows[1].Proxy?.TestStatus);
+        Assert.Equal(checkedAt, rows[1].Proxy?.LastTestedAtUtc);
+        Assert.Null(rows[1].GlobalProxyStatus);
+        Assert.Null(rows[2].Proxy);
+        Assert.Equal(new AccountProxyStatusDto(16, "socks5", true, "fail", checkedAt), rows[2].GlobalProxyStatus);
+        Assert.Equal(rows[2].GlobalProxyStatus, rows[3].GlobalProxyStatus);
+        Assert.Null(rows[4].GlobalProxyStatus);
+        Assert.Empty(await AccountRepository.FilterWaste(db.Accounts).ToListAsync());
+    }
+
+    [Fact]
     public async Task 账号统计去重且成员筛选只返回当前账号角色()
     {
         await using var db = await OpenDatabaseAsync();

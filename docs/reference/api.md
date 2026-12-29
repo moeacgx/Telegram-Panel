@@ -540,6 +540,12 @@ Telegram 的限流、权限和 Session 等业务错误不会重试，避免扩�
 
 ### 账号状态恢复与安全清理（v1.31.46 及以上）
 
+基于 v1.31.91 的开发版中，`GET /api/panel/accounts` 的直接绑定摘要 `proxy` 增加可空的
+`lastTestedAtUtc`。继承已启用的全局已有代理时，`proxy` 仍为空，`globalProxyStatus` 提供
+`id`、`protocol`、`isEnabled`、`testStatus` 和 `lastTestedAtUtc`。直连和手填全局代理没有该快照。
+列表读取只返回已保存的检测结果。排查「代理失效」时按当前代理编号核对 `testStatus` 与检测时间，
+Telegram 检测结果和废号筛选仍使用账号自身字段。旧客户端可忽略新增字段。
+
 状态刷新端点遇到动态代理连接关闭、IO 错误、请求超时或非调用方触发的取消时，会清理账号缓存
 客户端、重新解析当前代理并重试一次。调用方主动取消以及 Telegram RPC、权限、限流和 Session
 错误不会重试。单账号端点仍返回 `TelegramStatusDto`，批量端点仍逐项返回结果，响应结构不变。

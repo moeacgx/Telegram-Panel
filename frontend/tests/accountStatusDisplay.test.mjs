@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import ts from 'typescript'
 
 const statusSource = await readFile(new URL('../src/utils/telegramStatus.ts', import.meta.url), 'utf8')
 const accountsSource = await readFile(new URL('../src/views/Accounts.vue', import.meta.url), 'utf8')
@@ -8,6 +9,50 @@ const accountImportSource = await readFile(new URL('../src/views/AccountImport.v
 const accountLoginSource = await readFile(new URL('../src/views/AccountLogin.vue', import.meta.url), 'utf8')
 const settingsSource = await readFile(new URL('../src/views/Settings.vue', import.meta.url), 'utf8')
 
+const statusMethods = accountsSource.slice(accountsSource.indexOf('function buildStatusTitle('), accountsSource.indexOf('function proxyKindLabel('))
+const statusCode = ts.transpileModule(statusSource + statusMethods, {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+}).outputText
+const { telegramStatusText, telegramStatusTagType, buildStatusTitle } = new Function(
+  'exports', 'isStatusRefreshing', 'formatTime',
+  statusCode + '\nreturn { telegramStatusText, telegramStatusTagType, buildStatusTitle }',
+)({}, id => id === 99, value => value)
+
+test('代理失败优先于过时的正常、未检测或连接异常，提示给出当前代理编号与检测时间', () => {
+  const proxy = { id: 12, isEnabled: true, protocol: 'socks5', testStatus: 'fail', lastTestedAtUtc: '17:23:30' }
+  for (const summary of ['正常', null, '连接失败', '无法连接 Telegram', '请求超时']) {
+    const row = { isActive: true, proxy, telegramStatusOk: summary === '正常', telegramStatusSummary: summary }
+    assert.equal(telegramStatusText(row), '代理失效')
+    assert.equal(telegramStatusTagType(row), 'danger')
+    assert.match(buildStatusTitle(row), /代理 #12.*检测失败.*17:23:30/)
+  }
+  const global = { isActive: true, useGlobalProxy: true, globalProxyStatus: proxy }
+  assert.equal(telegramStatusText(global), '代理失效')
+  assert.match(buildStatusTitle(global), /全局代理 #12/)
+  assert.equal(telegramStatusText({ ...global, useGlobalProxy: false }), '未检测')
+})
+
+test('换绑和恢复后移除旧故障，保留停用、刷新、会话失效与限流状态', () => {
+  const proxy = { id: 9, isEnabled: true, protocol: 'socks5', testStatus: 'fail' }
+  const row = { isActive: true, proxy, telegramStatusOk: false, telegramStatusSummary: '连接失败' }
+  assert.equal(telegramStatusText({ ...row, id: 99 }), '刷新中…')
+  assert.equal(telegramStatusText({ ...row, isActive: false }), '停用')
+  assert.equal(telegramStatusText({ ...row, telegramStatusSummary: 'Session 失效' }), '失效')
+  assert.equal(telegramStatusText({ ...row, telegramStatusSummary: '触发限流（FLOOD_WAIT）' }), '检测异常')
+  assert.equal(telegramStatusText({ ...row, proxy: null }), '连接异常')
+  assert.equal(telegramStatusText({ ...row, proxy: { ...proxy, protocol: 'mtproto' } }), '连接异常')
+  assert.equal(telegramStatusText({ ...row, proxy: { ...proxy, testStatus: 'unknown' } }), '连接异常')
+  row.proxy = { ...proxy, id: 16, testStatus: 'ok' }
+  assert.equal(telegramStatusText(row), '连接异常')
+  row.telegramStatusSummary = '正常'
+  row.telegramStatusOk = true
+  assert.equal(telegramStatusText(row), '正常')
+  row.proxy.isEnabled = false
+  assert.equal(telegramStatusText(row), '代理失效')
+  assert.match(buildStatusTitle(row), /代理 #16 已停用/)
+  row.proxy.isEnabled = true
+  assert.equal(telegramStatusTagType(row), 'success')
+})
 
 test('临时 Telegram 网络错误与账号失效分开展示', () => {
   assert.match(statusSource, /'连接失败'/)

@@ -60,8 +60,8 @@ api.interceptors.response.use(
 
     const message = extractApiErrorMessage(err?.response?.data) || err?.message
     const code = err?.response?.data?.code
-    // 需要用户确认的风控响应由业务页面弹窗处理，不重复显示全局错误提示。
-    if (message && code !== 'ACCOUNT_RISK_CONFIRMATION_REQUIRED') ElMessage.error(message)
+    // 后台轮询和由业务页面处理的风控响应不弹全局提示。
+    if (message && !err?.config?.silent && code !== 'ACCOUNT_RISK_CONFIRMATION_REQUIRED') ElMessage.error(message)
     return Promise.reject(err)
   },
 )
