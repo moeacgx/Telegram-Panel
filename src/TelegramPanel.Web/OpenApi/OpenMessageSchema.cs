@@ -53,6 +53,16 @@ internal static class OpenMessageSchema
         {
             fields["timed_out"] = new { type = "boolean" };
             fields["has_more"] = new { type = "boolean" };
+            fields["history_gap"] = new
+            {
+                type = new[] { "object", "null" },
+                properties = new
+                {
+                    reason = new { type = "string" },
+                    anchor_message_id = new { type = "integer" },
+                    first_returned_message_id = new { type = new[] { "integer", "null" } }
+                }
+            };
         }
         return new { type = "object", required = fields.Keys.ToArray(), properties = fields };
     }

@@ -40,6 +40,7 @@ internal static partial class OpenMessageReads
         }
 
         var timedOut = false;
+        var missingAnchor = page.MissingAnchor;
         while (page.Messages.Count == 0 && timeout > 0)
         {
             // 更新中心只负责唤醒。等待期间可能断线、变更授权或发生账号换绑。
@@ -55,6 +56,7 @@ internal static partial class OpenMessageReads
             peer = current;
             observedAt = DateTimeOffset.UtcNow;
             page = await ReadHistoryAsync(page.Boundary);
+            missingAnchor ??= page.MissingAnchor;
             if (update == null)
             {
                 timedOut = page.Messages.Count == 0;
@@ -67,7 +69,12 @@ internal static partial class OpenMessageReads
         {
             messages = page.Messages.OrderBy(m => m.Date).ThenBy(m => m.Id).Select(m => Message(peer, m)).ToArray(),
             next_cursor = next == saved ? call.Text("cursor") : cursor.Write(next),
-            partial = false, errors = Array.Empty<object>(), timed_out = timedOut, has_more = page.HasMore
+            partial = false, errors = Array.Empty<object>(), timed_out = timedOut, has_more = page.HasMore,
+            history_gap = missingAnchor is int anchor ? new
+            {
+                reason = "anchor_unavailable", anchor_message_id = anchor,
+                first_returned_message_id = page.Messages.FirstOrDefault()?.Id
+            } : null
         };
     }
 

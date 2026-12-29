@@ -37,7 +37,7 @@ internal static partial class OpenMessageReads
         public static OpenApiException Invalid() => new(400, "invalid_cursor", "游标无效或与当前授权、会话或查询条件不匹配");
     }
 
-    private sealed record Page(IReadOnlyList<AgentMessage> Messages, int Boundary, bool HasMore);
+    private sealed record Page(IReadOnlyList<AgentMessage> Messages, int Boundary, bool HasMore, int? MissingAnchor = null);
 
     private static async Task<Page> ReadPageAsync(OpenCall call, AgentPeer peer, AgentMessageQuery query,
         bool incomingOnly = false)
@@ -49,11 +49,20 @@ internal static partial class OpenMessageReads
         var lookAhead = incomingOnly && query.Mode == AgentReadMode.History;
         if (lookAhead) query = query with { Limit = Math.Min(limit + 1, 100) };
         var boundary = query.OldestFirst ? query.AfterId : query.BeforeId;
+        // 私聊和普通群之间可交错分配 ID。仅检查上次确实见过的消息是否仍可见，不从编号空洞推断丢失。
+        var checkAnchor = lookAhead && query.OldestFirst && boundary > 0;
+        if (checkAnchor) query = query with { AfterId = boundary - 1 };
+        int? missingAnchor = null;
         while (true)
         {
             call.CancellationToken.ThrowIfCancellationRequested();
             var previous = boundary;
             var page = await source.ReadAsync(peer, query, call.CancellationToken);
+            if (checkAnchor)
+            {
+                if (!page.Messages.Any(m => m.Id == boundary)) missingAnchor = boundary;
+                checkAnchor = false;
+            }
             var ordered = query.OldestFirst ? page.Messages.OrderBy(m => m.Id) : page.Messages.OrderByDescending(m => m.Id);
             foreach (var message in ordered)
             {
@@ -62,16 +71,18 @@ internal static partial class OpenMessageReads
                     continue;
                 if (!incomingOnly || (!message.Outgoing && message.SenderUserId != peer.OwnerId))
                 {
-                    if (messages.Count == limit) return new(messages, boundary, true);
+                    if (messages.Count == limit) return new(messages, boundary, true, missingAnchor);
                     messages.Add(message);
                 }
                 boundary = message.Id;
             }
 
-            if (!page.HasMore || (!lookAhead && messages.Count == limit)) return new(messages, boundary, page.HasMore);
+            if (!page.HasMore || (!lookAhead && messages.Count == limit))
+                return new(messages, boundary, page.HasMore, missingAnchor);
             if (boundary == previous)
                 throw new OpenApiException(502, "message_page_stalled", "消息源未返回可继续翻页的消息 ID");
             query = query.OldestFirst ? query with { AfterId = boundary } : query with { BeforeId = boundary };
+            if (lookAhead) query = query with { Limit = Math.Min(100, limit - messages.Count + 1) };
         }
     }
 }

@@ -9,7 +9,7 @@ internal static partial class OpenMessageReads
     {
         var group = call.OptionalNumber("group");
         if (group is <= 0) throw OpenCall.Invalid("group 必须是正整数");
-        int[] groups = group.HasValue ? [group.Value] : OpenMessageAccess.GroupIds(call).Distinct().Order().ToArray();
+        int[] groups = group.HasValue ? [group.Value] : OpenMessageAccess.GroupIds(call).Order().ToArray();
         if (groups.Length == 0) throw new OpenApiException(403, "target_denied", "当前账号没有授权群组");
         return ReadMentionsAsync(call, groups, id => OpenMessageAccess.ResolveAsync(call, id, null));
     }
@@ -93,8 +93,7 @@ internal static partial class OpenMessageReads
         if (exception is OpenApiException api)
         {
             var body = api.Body;
-            bool? retryable = body.Retryable;
-            return Error(flood ? "flood_wait" : api.Code, api.Message, flood || (retryable ?? api.Status >= 500), body.RetryAfter);
+            return Error(flood ? "flood_wait" : api.Code, api.Message, flood || body.Retryable, body.RetryAfter);
         }
         return exception switch
         {

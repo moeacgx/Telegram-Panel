@@ -62,6 +62,25 @@ public sealed class OpenMessageReadsTests
     }
 
     [Fact]
+    public async Task ReportsAnUnavailableAnchorButAllowsSparseMessageIds()
+    {
+        var rows = new List<AgentMessage> { Row(8) };
+        using var services = Services(_ => rows);
+        var start = await Wait(services, new { account = 7, group = 10, subscription = "恢复", timeout = 0 });
+        var input = new { account = 7, group = 10, subscription = "恢复", timeout = 0, cursor = start.GetProperty("next_cursor").GetString() };
+        rows.Add(Row(30));
+        var continuous = await Wait(services, input);
+        Assert.Equal(JsonValueKind.Null, continuous.GetProperty("history_gap").ValueKind);
+        Assert.Equal(new[] { 30 }, Ids(continuous));
+        rows.RemoveAt(0);
+        var partial = await Wait(services, input);
+        Assert.Equal(new[] { 30 }, Ids(partial));
+        var gap = partial.GetProperty("history_gap");
+        Assert.Equal(8, gap.GetProperty("anchor_message_id").GetInt32());
+        Assert.Equal(30, gap.GetProperty("first_returned_message_id").GetInt32());
+    }
+
+    [Fact]
     public async Task WakeChecksAuthorizationBeforeReadingAgain()
     {
         using var services = Services(_ => [Row(1)]);
@@ -176,6 +195,7 @@ public sealed class OpenMessageReadsTests
         }
 
         public Task<AgentMessage?> GetAsync(AgentPeer peer, int messageId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<AgentPeer> InspectSendTargetAsync(AgentPeer peer, CancellationToken ct) => throw new NotSupportedException();
         public Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct) => throw new NotSupportedException();
     }
 }

@@ -161,6 +161,7 @@ telegrampanel direct-messages-wait-new --account 128 --user-id 12345 --subscript
 ```
 
 每页处理成功后再保存 `next_cursor`。若 `has_more=true`，继续取下一页。若 `timed_out=true`，沿用返回的进度再次等待。
+若 `history_gap` 有值，上页的定位消息已不可见，先核对从 `anchor_message_id` 到 `first_returned_message_id` 的记录。
 `TGPANEL_TIMEOUT` 应大于 `--timeout` 并留出查询 Telegram 的时间。遇到 `invalid_cursor` 时核对令牌、账号、目标和订阅。
 
 指定发送和受限回复用各自的令牌。以下命令仅预览，检查 `allowed`、`rule`、`target`、`original` 和 `text`。
