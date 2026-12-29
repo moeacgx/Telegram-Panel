@@ -52,9 +52,33 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer.disconnect())
 
+function cycleSelection(rows: { id: number }[], mode: 'select' | 'invert' | 'clear') {
+  const instance = table.value
+  if (!instance) return mode
+  if (mode === 'clear') {
+    instance.clearSelection()
+    return 'select'
+  }
+  const selected = new Set(instance.getSelectionRows().map(row => row.id))
+  if (mode === 'select') {
+    // 整页选择只派发一次变更事件。已手动选满时避免反向取消。
+    if (selected.size !== rows.length) instance.toggleAllSelection()
+    return 'invert'
+  }
+  if (!selected.size) instance.toggleAllSelection()
+  else if (selected.size === rows.length) instance.clearSelection()
+  else {
+    instance.clearSelection()
+    for (const row of rows) {
+      if (!selected.has(row.id)) instance.toggleRowSelection(row, true)
+    }
+  }
+  return 'clear'
+}
+
 defineExpose({
   clearSelection: () => table.value?.clearSelection(),
-  toggleRowSelection: (row: object, selected: boolean) => table.value?.toggleRowSelection(row, selected),
+  cycleSelection,
 })
 </script>
 

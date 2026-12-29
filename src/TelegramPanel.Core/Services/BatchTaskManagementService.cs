@@ -39,6 +39,15 @@ public class BatchTaskManagementService
         return await _batchTaskRepository.GetByStatusAsync(status);
     }
 
+    public Task<bool> IsRunningAsync(int id, CancellationToken cancellationToken) =>
+        _batchTaskRepository.IsRunningAsync(id, cancellationToken);
+
+    public Task<BatchTask?> FindActiveTaskAsync(string taskType, CancellationToken cancellationToken) =>
+        _batchTaskRepository.FindActiveTaskAsync(taskType, cancellationToken);
+
+    public Task<IReadOnlyList<BatchTask>> GetEligibleBatchTasksAsync(DateTime eligibleAtUtc, CancellationToken cancellationToken) =>
+        _batchTaskRepository.GetEligibleBatchTasksAsync(eligibleAtUtc, cancellationToken);
+
     public Task<IReadOnlyList<BatchTask>> GetEligiblePersistentTasksAsync(
         DateTime eligibleAtUtc,
         CancellationToken cancellationToken = default) =>
@@ -52,6 +61,14 @@ public class BatchTaskManagementService
     public async Task<IReadOnlyList<BatchTask>> GetActiveTasksAsync(CancellationToken cancellationToken = default)
     {
         return await _batchTaskRepository.GetActiveTasksAsync(cancellationToken);
+    }
+
+    public async Task<(IReadOnlyList<BatchTask> Items, int Total)> GetActiveTaskPreviewAsync(
+        int limit, CancellationToken cancellationToken)
+    {
+        var items = await _batchTaskRepository.GetActiveTaskPreviewAsync(limit, cancellationToken);
+        var total = items.Count < limit ? items.Count : await _batchTaskRepository.CountActiveTasksAsync(cancellationToken);
+        return (items, total);
     }
 
     public async Task<IEnumerable<BatchTask>> GetRecentTasksAsync(int count = 20)
@@ -272,6 +289,9 @@ public class BatchTaskManagementService
             NormalizeRuntimeValue(message, 1000),
             completedAtUtc,
             cancellationToken);
+
+    public Task<bool> TryRequeueAsync(int id, CancellationToken cancellationToken) =>
+        _batchTaskRepository.TryRequeueAsync(id, cancellationToken);
 
     public async Task<int> RequeueRunningTasksAsync(
         Func<BatchTask, bool>? predicate = null,

@@ -183,6 +183,9 @@ HTTP 202 表示已受理。凭 `task_id` 到面板任务中心查看执行结果
 业务接口继续要求认证及完成首次改密。验收、失败排查及回滚见
 [后台认证安全](../developer/admin-auth-security.md)。
 
+当前开发版按 `Accept-Encoding` 为 `/ui/assets/` 下的 JS 和 CSS 协商 Brotli 或 gzip。
+资源命中时可核对 `Content-Encoding`、`Vary: Accept-Encoding` 和文件指纹。HTML 入口和管理接口各自遵循原有的缓存与认证规则。
+
 ## 后台认证加固（v1.31.87 起）
 
 `GET /api/panel/auth/csrf` 返回 `{ "token": "..." }` 并设置防伪 Cookie，响应禁止缓存。
@@ -246,7 +249,8 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 再传名单中的 Telegram 用户 ID。名单的服务端有效期为 15 分钟，重新查询名单后按新版本读取管理员头像。
 `v` 仅用于前端更新图片地址。频道、群组和 Bot 频道的首个可用来源取不到图片时，服务端会继续尝试其他有效绑定。
 
-成功返回 `200 image/jpeg`，响应使用 `Cache-Control: private, no-cache`。无头像、缺少可用来源或
+成功返回 `200 image/jpeg`，包含 `Cache-Control: private, no-cache` 和按图片内容生成的 `ETag`。
+当前开发版接受 `If-None-Match`，身份、来源和图片版本核对通过后可返回无正文的 `304`。无头像、缺少可用来源或
 暂时无法下载且没有旧图时返回 `204`，调用方显示名称首字。非正数 ID 返回 `404`。
 排查时先核对资源类型、主键和访问权限。回滚时配套恢复旧前端和服务端。
 
@@ -254,6 +258,10 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 `GET /api/panel/accounts/{id}/groups` 的每个群组增加 `telegramId`，供任务模块将群组映射到本地 `id`。
 
 ## 登录与账号
+
+当前开发版的 `GET /api/panel/accounts/login/options` 用于扫码登录的两步验证下拉框。按本地 ID 降序
+返回全部已存账号的 `id`、`displayNumber`、`displayPhone`、`nickname` 和 `username`，包含已停用和
+排除出业务操作的账号。用户选中后使用账号详情接口读取对应凭据。列表仅限面板登录态访问。
 
 - `POST /api/panel/auth/login`：后台登录
 - `GET /api/panel/auth/me`：当前后台登录状态
@@ -403,9 +411,14 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 
 ### Telegram API 与设备画像
 
-系统设置页管理 Telegram API 池；侧栏 `/device-profiles` 只管理内置/自定义设备画像和默认画像，不展示 Telegram API 状态。两者最终都通过 `POST /api/panel/settings/telegram-api` 保存，设备画像请求沿用现有 `deviceProfiles` 与 `defaultDeviceProfileKey` 字段。
+系统设置页通过 `POST /api/panel/settings/telegram-api` 管理 Telegram API 池和设备画像配置。
+当前开发版的设备指纹页单独使用 `PUT /api/panel/settings/device-profiles`，请求体为
+`{"defaultDeviceProfileKey":"random"}` 或已启用的画像 key。缺失、未知或停用的值返回 `400`。
+成功返回 `200` 和 `success=true`，只有默认值改变时才保存对应配置并清理客户端池。
 
-`GET /api/panel/settings` 返回有效 Telegram API、API 池、启用画像和默认画像 key；`GET /api/panel/settings/device-profiles` 返回同一画像目录的 `{ items, defaultKey }`。`defaultDeviceProfileKey`/`defaultKey` 可以是保留值 `random`，表示按账号或会话稳定随机选取适合当前 API 的内置画像；`random` 不属于 `items` 画像目录，前端必须作为下拉首项单独展示。
+`GET /api/panel/settings/device-profiles` 返回 `items`、`defaultKey`、`localConfigPath`、`effectiveApiId`
+和 `hasUsableApi`。手动登录和导入页用最后两项判断 Telegram API 可用性。保留值 `random`
+表示按账号或会话稳定随机选取画像，界面将它作为下拉首项单独显示。完整 API 池仍通过 `GET /api/panel/settings` 获取。
 
 `PUT /api/panel/accounts/{id}` 的请求可携带 `deviceProfileKey`：传画像 key 表示绑定该账号，传 `random` 表示该账号后续按稳定随机画像连接，传空字符串表示清除绑定并跟随系统默认。`GET /api/panel/accounts/{id}` 返回 `deviceProfileKey`。`POST /api/panel/accounts/import/zip`、`POST /api/panel/accounts/import/session-files` 的 multipart 字段名为 `deviceProfileKey`；StringSession JSON 请求同名字段。`POST /api/panel/accounts/login/start` 与 `POST /api/panel/accounts/login/qr/start` 也接受 `deviceProfileKey`，在发送验证码或生成二维码前应用该画像，并在登录成功后保存到账号。未知或停用 key 返回 `400` 或业务失败响应，不会修改账号。
 
@@ -588,7 +601,15 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 包括公开链接丢失及本次查询无法确认的项目。查询失败时保留原状态、检测时间和直链，
 可根据 `failures[].error` 排查限流、网络或权限问题后重试。详见[检测规则与回退](../developer/documentation.md#bot-channel-check)。
 
-批量邀请、管理员变更、退出和解散等端点可在对应 Vue API 调用或 Endpoint 文件中查看。
+当前开发版的 `GET /api/panel/chat-assignment-options?kind=channel&accountId=1` 返回可绑定资源数组。
+`kind` 可选 `channel` 或 `group`，无效类型返回 `400`。正整数 `accountId` 限定关联账号，省略或传 `0` 表示全部。
+每项包含 `id`、`title`、`username`、`syncedAt`、`creatorAccountId`、`creatorDisplayPhone`、`categoryId` 和 `categoryName`。
+绑定接口的 `scopeIds` 和 `selectedIds` 都使用本地记录 ID。
+
+批量复制和导出邀请链接使用 `GET /downloads/channels/invites.txt` 或 `GET /downloads/groups/invites.txt`。
+查询参数 `ids` 是逗号分隔的 **Telegram ID**，按首次出现顺序去重，留空表示导出全部。`accountId` 可指定执行账号。
+响应为 UTF-8 文本，正文依次列出 Telegram ID、标题和链接或失败原因。`X-Invite-Succeeded` 和 `X-Invite-Skipped`
+分别表示成功和跳过的数量。限流项记录为失败，后续项目标为未执行。需要登录面板并具备相应 Telegram 权限。
 
 当前开发版中，频道和 Bot 频道批量邀请的任务详情在 `config.FailureLines` 显示邀请对象和失败阶段。
 `Failures[].ExecutorAccountId` 是系统内发起邀请的账号 ID，`Username` 是向 Telegram 查询的目标用户名。
@@ -613,8 +634,8 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 | `avatar` | `dictionaryId`、`itemId` 为启用的图片字典和条目 ID，服务器按两者读取文件 |
 
 成功返回 `200` 和 `success=true`。原值与库中记录不符返回 `409`，远端链接变化或不可用返回 `400`。
-对上述接口和单条频道编辑，客户端上报 `FLOOD_WAIT` 时返回 `429`、`success=false` 和中文 `message`，
-能获取等待秒数时附 `Retry-After` 响应头。等待后由用户核对、重新提交未成功项。
+对上述接口和单条频道、群组编辑，Telegram 返回 `FLOOD_WAIT` 时，服务端返回 `429`、`success=false` 和中文 `message`，
+能获取等待秒数时附 `Retry-After` 响应头。等待后核对并重新提交未成功项。
 
 自当前开发版起，群组详情的管理员表可对非创建者执行
 `POST /api/panel/groups/{id}/admins/{userId}/kick`。端点不接受用户名、访问哈希或永久封禁
@@ -632,6 +653,17 @@ Telegram 限流和 Session/代理状态。该功能不引入数据库迁移，�
 已同步的关联状态。
 
 `POST /api/panel/accounts/batch/profile` 的 `mode=bio` 支持与昵称/用户名相同的文本模板：`{time}` 和已启用文本字典变量会在每个账号执行前解析。模板和字典文本中的字面 `\\n` 或 `/n` 会转为真实换行；留空仍表示清空 Bio。成功判据是 Bio 在 Telegram 资料中按换行展示，模板变量解析失败时单项返回失败原因；回滚到旧版前应把 Bio 改回固定文本或提前写入真实换行。
+
+## 数据字典和任务表单的按需读取
+
+以下接口适用于当前开发版，要求管理员登录，仅供后台页面使用。原有 `GET /api/panel/data-dictionaries` 仍提供完整字典列表。
+
+- `GET /api/panel/data-dictionaries/summaries` 返回元数据、`enabledItemCount` 和 `nextIndex`。`availableOnly=true` 时只返回已启用且有启用词条的字典。
+- `GET /api/panel/data-dictionaries/{id}` 返回包含 `items` 的单个字典。字典不存在时返回 `404`。预览读取保留队列位置，实际任务按字典配置取值。
+- `GET /api/panel/tasks/form-defaults` 返回 `aiDefaultModel`、`aiPresetModels` 和 `cloudMailDomain`。任务表单按所选类型读取所需的账号、分类和字典选项。
+
+保存字典时，元数据和条目在同一次数据库保存中生效。失败后重新打开编辑框核对原内容。若上述新路径返回 `404`，
+请先核对面板前后端版本及字典 ID。回滚时成套恢复上一版应用，数据库沿用原结构。
 
 ## 任务和模块
 
@@ -701,6 +733,10 @@ Telegram 限流和 Session/代理状态。该功能不引入数据库迁移，�
 
 自 v1.31.59 起，任务中心的“编辑计划任务”弹窗在窄屏设备上使用 `min(760px, calc(100vw - 24px))` 宽度，并将表单标签切换为顶部布局；Cron、状态、专用任务配置和保存按钮不会依赖横向滚动。成功判据是在手机宽度打开计划任务编辑时，弹窗不超出视口、字段按单列排列且“保存计划任务”可见；回滚到旧版只会恢复固定 760px 弹窗，不涉及接口或数据库迁移。
 自 v1.31.70 起，计划任务保存、恢复、后台补算和每次自动触发后会对 `NextRunAtUtc` 加入 `ScheduledTasks:RandomDelaySeconds` 范围内的随机延迟，默认 300 秒，且不会越过下一次 Cron 窗口。`GET /api/panel/scheduled-tasks` 和 `GET /api/panel/scheduled-tasks/{id}` 返回的是已经持久化的错峰后时间；`POST /api/panel/scheduled-tasks/{id}/run-now` 只立即创建本次执行记录，后续计划仍按 Cron 加随机延迟重算。
+当前开发版中，任务列表和计划列表只返回摘要，单个任务详情提供完整配置。批量邀请遇到 `FLOOD_WAIT` 后
+结束本次执行，保留已处理数、失败数和已记录的失败原因。账号同步按账号提交频道和群组资料，
+读取中断或写入失败时保留该账号上次成功同步的两类资料。
+
 自当前开发版起，后台 `account_auto_sync` 任务在 `config.failures` 返回最多 50 条同步失败项，字段为 `accountId`、`phone` 和 `error`。任务详情前端也兼容早期 `AccountId`、`Phone`、`Error` 命名，调用方读取历史任务时应同样兼容两种形式。前置条件是某个账号实际同步失败；成功判据是 `GET /api/panel/tasks/{id}` 的原始 `config` 和任务中心都能显示同一账号编号、手机号及原因。若内容回退为占位值，检查持久化 JSON 的命名策略及前端字段读取；本变更无需迁移，回滚仅会让旧前端失去 PascalCase 历史项的显示兼容。
 自 v1.31.44 起，`channel_group_private_create` 任务会在 `config.recent_failures`
 返回最近 20 条失败明细。字段包括 `time_utc`、`account_id`、`target_type`、

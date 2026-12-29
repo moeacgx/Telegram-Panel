@@ -2,6 +2,9 @@ namespace TelegramPanel.Core.Services.Telegram;
 
 internal static class TelegramRpcErrorTranslator
 {
+    public static bool IsFloodWait(Exception error) =>
+        error.GetBaseException() is TL.RpcException rpc && rpc.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal);
+
     public static int FloodWaitSeconds(TL.RpcException error)
     {
         if (error.X > 0) return error.X;

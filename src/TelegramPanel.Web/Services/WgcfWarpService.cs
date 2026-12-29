@@ -152,12 +152,14 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
         var claim = _claims.ClaimManagedProfile(profile);
         try
         {
-            proxy = await scope.ServiceProvider.GetRequiredService<AppDbContext>().OutboundProxies.AsNoTracking().Include(x => x.Accounts)
-                .SingleAsync(x => x.Id == proxyId, cancellationToken);
+            var current = await scope.ServiceProvider.GetRequiredService<AppDbContext>().OutboundProxies.AsNoTracking()
+                .Where(x => x.Id == proxyId).Select(x => new { Proxy = x, AccountCount = x.Accounts.Count })
+                .SingleAsync(cancellationToken);
+            proxy = current.Proxy;
             var entry = GetEntry(profile);
             if (entry.Temporary) throw new InvalidOperationException("临时出口只能通过原创建流程恢复");
             // 取得租约后按展示相同的资格复核，仅排除本次持有的 claim。
-            if (!ToDto(entry, proxy, claim.Token).PoolEligible)
+            if (!ToDto(entry, proxy, claim.Token, current.AccountCount).PoolEligible)
                 throw new InvalidOperationException("轻量出口已被占用或尚未就绪");
             return new ManagedWarpProxyLease(proxy, claim.Token, claim);
         }
@@ -188,7 +190,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
         var claim = _claims.ClaimManagedProfile(profile);
         try
         {
-            proxy = await db.OutboundProxies.AsNoTracking().Include(x => x.Accounts).SingleAsync(x => x.Id == proxyId, cancellationToken);
+            proxy = await db.OutboundProxies.AsNoTracking().SingleAsync(x => x.Id == proxyId, cancellationToken);
             if (!ToDto(GetEntry(profile), proxy, claim.Token).ShareEligible)
                 throw new InvalidOperationException("出口尚未就绪或首次连接尚未完成，请稍后重试");
             return new ManagedWarpProxyLease(proxy, claim.Token, claim);
@@ -256,18 +258,46 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
 
     public async Task<WgcfEnvironmentDto> ListAsync(CancellationToken ct)
     {
-        var profiles = new List<WgcfProfileDto>();
+        // 恢复流程先保存检测结果、再发布就绪状态。先取阶段快照，避免新阶段配上旧检测结果。
+        var profiles = await ReadProfilesAsync(_entries.Values.OrderBy(x => x.Name).ToArray(), ct);
+        var reason = UnavailableReason;
+        return new(reason == null, reason, profiles);
+    }
+
+    private async Task<WgcfProfileDto> ReadProfileAsync(string profile, CancellationToken ct) =>
+        (await ReadProfilesAsync([GetEntry(profile)], ct)).Single();
+
+    private async Task<IReadOnlyList<WgcfProfileDto>> ReadProfilesAsync(Entry[] entries, CancellationToken ct)
+    {
+        if (entries.Length == 0) return [];
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var proxies = await db.OutboundProxies.AsNoTracking().Include(x => x.Accounts)
-            .Where(x => x.ManagedWgcfProfile != null).ToListAsync(ct);
-        var globalCount = await db.Accounts.CountAsync(x => x.ProxyId == null && x.UseGlobalProxy, ct);
-        foreach (var entry in _entries.Values.OrderBy(x => x.Name))
+        var query = db.OutboundProxies.AsNoTracking().Where(x => x.ManagedWgcfProfile != null);
+        if (entries.Length == 1)
         {
-            var dto = ToDto(entry, proxies.FirstOrDefault(x => x.ManagedWgcfProfile == entry.Profile));
+            var profile = entries[0].Profile;
+            query = query.Where(x => x.ManagedWgcfProfile == profile);
+        }
+        var proxies = await query.Select(x => new
+        {
+            x.ManagedWgcfProfile,
+            Proxy = new OutboundProxy
+            {
+                Id = x.Id, Name = x.Name, IsEnabled = x.IsEnabled, TestStatus = x.TestStatus, EgressIp = x.EgressIp
+            },
+            AccountCount = x.Accounts.Count
+        }).ToDictionaryAsync(x => x.ManagedWgcfProfile!, ct);
+        var globalId = GlobalTelegramProxyConfiguration.GetSelectedProxyId(_configuration);
+        var globalCount = proxies.Values.Any(x => x.Proxy.Id == globalId)
+            ? await db.Accounts.CountAsync(x => x.ProxyId == null && x.UseGlobalProxy, ct) : 0;
+        var profiles = new List<WgcfProfileDto>(entries.Length);
+        foreach (var entry in entries)
+        {
+            var item = proxies.GetValueOrDefault(entry.Profile);
+            var dto = ToDto(entry, item?.Proxy, accountCount: item?.AccountCount);
             profiles.Add(dto with { UsageCount = dto.AccountCount + (dto.IsGlobal ? globalCount : 0) });
         }
-        return new(UnavailableReason == null, UnavailableReason, profiles);
+        return profiles;
     }
 
     public async Task<WgcfProfileDto> CreateAsync(string requestId, string name, bool acceptTerms, CancellationToken ct)
@@ -283,7 +313,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
             {
                 if (existing.Temporary) throw new InvalidOperationException("该档案属于账号首次连接流程");
                 if (existing.Name != name) throw new InvalidOperationException("该请求标识已对应其它名称，请刷新后核对");
-                return (await ListAsync(ct)).Profiles.Single(x => x.Profile == profile);
+                return await ReadProfileAsync(profile, ct);
             }
             if (_entries.Count >= 100) throw new InvalidOperationException("轻量出口档案已达到 100 份上限，请先核对现有档案");
             var entry = new Entry(profile, name, "creating");
@@ -325,7 +355,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
             }
         }
         finally { _stateLock.Release(); }
-        return (await ListAsync(ct)).Profiles.Single(x => x.Profile == profile);
+        return await ReadProfileAsync(profile, ct);
     }
 
     public async Task<WgcfProfileDto> SetEnabledAsync(string profile, bool enabled, CancellationToken ct)
@@ -367,7 +397,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
             finally { _toolLock.Release(); }
         }
         finally { _stateLock.Release(); }
-        return (await ListAsync(ct)).Profiles.Single(x => x.Profile == profile);
+        return await ReadProfileAsync(profile, ct);
     }
 
     public async Task<WgcfProfileDto> TestAsync(string profile, CancellationToken ct)
@@ -392,7 +422,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
             await scope.ServiceProvider.GetRequiredService<ProxyManagementService>().TestAsync(proxy.Id, ct);
         }
         finally { _toolLock.Release(); }
-        return (await ListAsync(ct)).Profiles.Single(x => x.Profile == profile);
+        return await ReadProfileAsync(profile, ct);
     }
 
     public async Task DeleteAsync(string profile, CancellationToken ct)
@@ -700,8 +730,9 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
         }
     }
 
-    private WgcfProfileDto ToDto(Entry entry, TelegramPanel.Data.Entities.OutboundProxy? proxy, string? claimToken = null)
+    private WgcfProfileDto ToDto(Entry entry, OutboundProxy? proxy, string? claimToken = null, int? accountCount = null)
     {
+        var boundAccounts = accountCount ?? proxy?.Accounts.Count ?? 0;
         var registered = false;
         var generated = false;
         var desired = false;
@@ -720,23 +751,23 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
         var claimed = _claims.IsManagedProfileClaimed(entry.Profile) && !_claims.OwnsManagedProfile(entry.Profile, claimToken);
         // 落库后以代理名称为准，档案名称仅用于首次创建，避免恢复覆盖用户重命名。
         return new(entry.Profile, proxy?.Name ?? entry.Name, entry.Phase, registered, generated, desired, runtime,
-            proxy?.Id, proxy?.Accounts.Count ?? 0, proxy?.TestStatus ?? "unknown", proxy?.EgressIp, entry.Error)
+            proxy?.Id, boundAccounts, proxy?.TestStatus ?? "unknown", proxy?.EgressIp, entry.Error)
         {
             IsGlobal = isGlobal,
-            UsageCount = proxy?.Accounts.Count ?? 0,
+            UsageCount = boundAccounts,
             ShareEligible = !entry.Deleting && !entry.StopRequested && !claimed && entry.Phase == "ready" && desired && runtime == "listening"
                 && proxy is { IsEnabled: true, TestStatus: "ok" } && !string.IsNullOrWhiteSpace(proxy.EgressIp),
             PoolEligible = !entry.Deleting && IsPoolEligible(entry.Temporary, entry.StopRequested, claimed,
-                entry.Phase, desired, runtime, proxy, isGlobal)
+                entry.Phase, desired, runtime, proxy, isGlobal, boundAccounts)
         };
     }
 
     // 这是展示时的可领取快照；首次连接仍须通过 AcquireAsync 原子取得租约。
     internal static bool IsPoolEligible(bool temporary, bool stopRequested, bool claimed,
-        string phase, bool desired, string runtime, OutboundProxy? proxy, bool globallySelected = false) =>
+        string phase, bool desired, string runtime, OutboundProxy? proxy, bool globallySelected = false, int? accountCount = null) =>
         !globallySelected && !temporary && !stopRequested && !claimed && phase == "ready" && desired && runtime == "listening"
         && proxy is { IsEnabled: true, TestStatus: "ok" }
-        && !string.IsNullOrWhiteSpace(proxy.EgressIp) && proxy.Accounts.Count == 0;
+        && !string.IsNullOrWhiteSpace(proxy.EgressIp) && (accountCount ?? proxy.Accounts.Count) == 0;
 
     private Entry GetEntry(string profile) => _entries.TryGetValue(profile, out var entry)
         ? entry : throw new KeyNotFoundException("轻量出口档案不存在");

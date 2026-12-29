@@ -7,6 +7,9 @@ public interface IBotChannelRepository : IRepository<BotChannel>
     Task<BotChannel?> GetByTelegramIdAsync(int botId, long telegramId);
     Task<IEnumerable<BotChannel>> GetForBotAsync(int botId, int? categoryId = null);
     Task<BotChannel?> GetGlobalByTelegramIdAsync(long telegramId);
+    Task<int> SetCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BotChannel>> GetByIdsAsync(
+        int botId, IReadOnlyCollection<int> ids, CancellationToken cancellationToken);
 
     Task<(IReadOnlyList<BotChannel> Items, int TotalCount)> QueryPagedAsync(
         int botId,

@@ -65,7 +65,18 @@ public sealed partial class ProxyManagementService
     public async Task<IReadOnlyList<OutboundProxy>> ListAsync(
         string? usage,
         int? categoryId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await BuildListQuery(usage, categoryId).Include(x => x.Accounts).ToListAsync(cancellationToken);
+
+    public sealed record ProxyListItem(OutboundProxy Proxy, int AccountCount);
+
+    public async Task<IReadOnlyList<ProxyListItem>> ListWithCountsAsync(
+        string? usage, int? categoryId, CancellationToken cancellationToken) =>
+        await BuildListQuery(usage, categoryId)
+            .Select(proxy => new ProxyListItem(proxy, proxy.Accounts.Count))
+            .ToListAsync(cancellationToken);
+
+    private IQueryable<OutboundProxy> BuildListQuery(string? usage, int? categoryId)
     {
         var normalizedUsage = (usage ?? "all").Trim().ToLowerInvariant();
         if (normalizedUsage is not ("all" or "used" or "unused"))
@@ -74,7 +85,6 @@ public sealed partial class ProxyManagementService
         var globalProxyId = GetEnabledGlobalProxyId();
         var query = _db.OutboundProxies
             .AsNoTracking()
-            .Include(x => x.Accounts)
             .Include(x => x.Category)
             .Include(x => x.WarpProfile)
             .AsQueryable();
@@ -85,9 +95,7 @@ public sealed partial class ProxyManagementService
         else if (normalizedUsage == "unused")
             query = query.Where(x => !x.Accounts.Any() && x.Id != globalProxyId);
 
-        return await query
-            .OrderByDescending(x => x.Id)
-            .ToListAsync(cancellationToken);
+        return query.OrderByDescending(x => x.Id);
     }
 
     public async Task<OutboundProxy?> GetAsync(

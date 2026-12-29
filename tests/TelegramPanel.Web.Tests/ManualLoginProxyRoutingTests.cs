@@ -442,6 +442,7 @@ public sealed class ManualLoginProxyRoutingTests
                 new AccountProxyResolution(proxy, false));
 
             Assert.NotNull(client.TcpHandler);
+            Assert.Equal(0, client.FloodRetryThreshold);
             Assert.Equal(0, resolver.CallCount);
         }
         finally

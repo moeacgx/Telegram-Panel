@@ -59,56 +59,38 @@ public class Repository<T> : IRepository<T> where T : class
             : await _dbSet.CountAsync(predicate);
     }
 
-    protected async Task SaveChangesWithSqliteLockRetryAsync(CancellationToken cancellationToken = default)
+    protected Task SaveChangesWithSqliteLockRetryAsync(CancellationToken cancellationToken = default) =>
+        ExecuteUpdateWithSqliteLockRetryAsync(_context.SaveChangesAsync, cancellationToken);
+
+    // 批量更新与普通保存共用 SQLite 写锁重试，取消请求时及时退出等待。
+    protected static async Task<int> ExecuteUpdateWithSqliteLockRetryAsync(
+        Func<CancellationToken, Task<int>> update, CancellationToken cancellationToken)
     {
-        // SQLite 在云端（容器/卷/后台任务）场景更容易遇到瞬时写锁；这里做有限重试来提升稳定性
         const int maxAttempts = 5;
         var delayMs = 200;
-
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await _context.SaveChangesAsync(cancellationToken);
-                return;
+                return await update(cancellationToken);
             }
-            catch (DbUpdateException ex) when (IsSqliteLock(ex))
+            catch (Exception ex) when (attempt < maxAttempts && IsSqliteLock(ex))
             {
-                if (attempt == maxAttempts)
-                    throw;
-
-                await Task.Delay(delayMs);
-                delayMs = Math.Min(delayMs * 2, 2000);
-            }
-            catch (SqliteException ex) when (IsSqliteLock(ex))
-            {
-                if (attempt == maxAttempts)
-                    throw;
-
-                await Task.Delay(delayMs);
+                await Task.Delay(delayMs, cancellationToken);
                 delayMs = Math.Min(delayMs * 2, 2000);
             }
         }
     }
 
-    private static bool IsSqliteLock(Exception ex)
+    private static bool IsSqliteLock(Exception exception)
     {
-        for (var cur = ex; cur != null; cur = cur.InnerException)
+        for (var current = exception; current != null; current = current.InnerException)
         {
-            if (cur is SqliteException sqliteEx && (sqliteEx.SqliteErrorCode == 5 || sqliteEx.SqliteErrorCode == 6))
+            if (current is SqliteException { SqliteErrorCode: 5 or 6 }
+                || current.Message.Contains("database is locked", StringComparison.OrdinalIgnoreCase)
+                || current.Message.Contains("database is busy", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-
-        var msg = GetInnermostMessage(ex);
-        return msg.Contains("database is locked", StringComparison.OrdinalIgnoreCase)
-               || msg.Contains("database is busy", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string GetInnermostMessage(Exception ex)
-    {
-        var cur = ex;
-        while (cur.InnerException != null)
-            cur = cur.InnerException;
-        return string.IsNullOrWhiteSpace(cur.Message) ? ex.Message : cur.Message;
+        return false;
     }
 }

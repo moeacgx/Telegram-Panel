@@ -50,308 +50,91 @@ public class ChannelService : IChannelService
         _channels = channels;
     }
 
-    public async Task<List<ChannelInfo>> GetOwnedChannelsAsync(int accountId)
+    public Task<List<ChannelInfo>> GetOwnedChannelsAsync(int accountId) =>
+        GetChannelsAsync(accountId, ChannelFilter.Created, CancellationToken.None);
+
+    public Task<List<ChannelInfo>> GetAdminedChannelsAsync(int accountId) =>
+        GetChannelsAsync(accountId, ChannelFilter.Managed, CancellationToken.None);
+
+    public Task<List<ChannelInfo>> GetVisibleChannelsAsync(int accountId, CancellationToken cancellationToken = default) =>
+        GetChannelsAsync(accountId, ChannelFilter.All, cancellationToken);
+
+    private enum ChannelFilter { All, Created, Managed }
+
+    private async Task<List<ChannelInfo>> GetChannelsAsync(int accountId, ChannelFilter filter, CancellationToken cancellationToken)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-
-        var channels = new List<ChannelInfo>();
-        var dialogs = await client.Messages_GetAllDialogs();
-
-        foreach (var (_, chat) in dialogs.chats)
-        {
-            if (chat is not Channel channel || !channel.IsActive || !channel.IsChannel)
-                continue;
-
-            try
-            {
-                var isCreator =
-                    ReadBool(channel, "creator", "Creator", "is_creator", "IsCreator")
-                    || ReadFlagsHas(channel, flagName: "creator", memberNames: new[] { "flags", "Flags" });
-                if (!isCreator)
-                    continue;
-
-                var memberCount = ReadInt(channel, 0, "participants_count", "ParticipantsCount", "participantsCount", "memberCount", "MemberCount");
-                string? about = null;
-                try
-                {
-                    var fullChannel = await client.Channels_GetFullChannel(channel);
-                    memberCount = fullChannel.full_chat.ParticipantsCount;
-                    about = (fullChannel.full_chat as ChannelFull)?.about;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Failed to get full channel info for {ChannelId}", channel.id);
-                }
-
-                channels.Add(new ChannelInfo
-                {
-                    TelegramId = channel.id,
-                    AccessHash = channel.access_hash,
-                    Title = channel.title,
-                    Username = channel.MainUsername,
-                    IsBroadcast = channel.IsChannel,
-                    MemberCount = memberCount,
-                    About = about,
-                    CreatorAccountId = accountId,
-                    IsCreator = true,
-                    IsAdmin = true,
-                    CreatedAt = channel.date,
-                    SyncedAt = DateTime.UtcNow
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to get owned channel info for {ChannelId}", channel.id);
-            }
-        }
-
-        _logger.LogInformation("Found {Count} owned channels for account {AccountId}", channels.Count, accountId);
-        return channels;
+        var (client, chats) = await LoadDialogsAsync(accountId, cancellationToken);
+        return await ReadChannelsAsync(accountId, client, chats, filter, cancellationToken);
     }
 
-    public async Task<List<ChannelInfo>> GetAdminedChannelsAsync(int accountId)
+    internal async Task<(List<ChannelInfo> Channels, List<GroupInfo> Groups)> GetVisibleChatsAsync(
+        int accountId, GroupService groups, CancellationToken cancellationToken)
     {
-        var client = await GetOrCreateConnectedClientAsync(accountId);
-
-        var channels = new List<ChannelInfo>();
-        var dialogs = await client.Messages_GetAllDialogs();
-
-        foreach (var (_, chat) in dialogs.chats)
-        {
-            if (chat is not Channel channel || !channel.IsActive || !channel.IsChannel)
-                continue;
-
-            try
-            {
-                // 先用 dialogs 里自带的权限信息过滤，避免对“非管理员频道”调用管理员接口导致 400 CHAT_ADMIN_REQUIRED
-                // （也能大幅提升同步速度）
-                var isCreator =
-                    ReadBool(channel, "creator", "Creator", "is_creator", "IsCreator")
-                    || ReadFlagsHas(channel, flagName: "creator", memberNames: new[] { "flags", "Flags" });
-                var adminRights = ReadObject(channel, "admin_rights", "AdminRights", "adminRights");
-                var isAdmin = isCreator || adminRights != null;
-                if (!isAdmin)
-                    continue;
-
-                var memberCount = ReadInt(channel, 0, "participants_count", "ParticipantsCount", "participantsCount", "memberCount", "MemberCount");
-                string? about = null;
-                try
-                {
-                    var fullChannel = await client.Channels_GetFullChannel(channel);
-                    memberCount = fullChannel.full_chat.ParticipantsCount;
-                    about = (fullChannel.full_chat as ChannelFull)?.about;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Failed to get full channel info for {ChannelId}", channel.id);
-                }
-
-                channels.Add(new ChannelInfo
-                {
-                    TelegramId = channel.id,
-                    AccessHash = channel.access_hash,
-                    Title = channel.title,
-                    Username = channel.MainUsername,
-                    IsBroadcast = channel.IsChannel,
-                    MemberCount = memberCount,
-                    About = about,
-                    CreatorAccountId = isCreator ? accountId : null,
-                    IsCreator = isCreator,
-                    IsAdmin = true,
-                    CreatedAt = channel.date,
-                    SyncedAt = DateTime.UtcNow
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to get channel info for {ChannelId}", channel.id);
-            }
-        }
-
-        _logger.LogInformation("Found {Count} admined channels for account {AccountId}", channels.Count, accountId);
-        return channels;
+        // 同一次账号同步只拉一份新对话列表，不能用头像缓存中的旧列表清理成员关系。
+        var (client, chats) = await LoadDialogsAsync(accountId, cancellationToken);
+        var channels = await ReadChannelsAsync(accountId, client, chats, ChannelFilter.All, cancellationToken);
+        var visibleGroups = await groups.ReadGroupsAsync(accountId, client, chats, cancellationToken);
+        return (channels, visibleGroups);
     }
 
-    public async Task<List<ChannelInfo>> GetVisibleChannelsAsync(int accountId, CancellationToken cancellationToken = default)
+    private async Task<(Client Client, IReadOnlyCollection<ChatBase> Chats)> LoadDialogsAsync(int accountId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
-
-        var channels = new List<ChannelInfo>();
         var startedAt = DateTime.UtcNow;
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            cancellationToken,
-            resetClientOnTimeout: true);
+        var dialogs = await ExecuteTelegramRequestAsync(accountId, "拉取频道/群组对话列表",
+            () => client.Messages_GetAllDialogs(), cancellationToken, resetClientOnTimeout: true);
         _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt);
+        return (client, dialogs.chats.Values);
+    }
 
-        foreach (var (_, chat) in dialogs.chats)
+    private async Task<List<ChannelInfo>> ReadChannelsAsync(int accountId, Client client,
+        IEnumerable<ChatBase> chats, ChannelFilter filter, CancellationToken cancellationToken)
+    {
+        var channels = new List<ChannelInfo>();
+        foreach (var chat in chats)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            if (chat is not Channel channel || !channel.IsActive || !channel.IsChannel)
+            if (chat is not Channel { IsActive: true, IsChannel: true } channel)
                 continue;
 
+            var isCreator = channel.flags.HasFlag(Channel.Flags.creator);
+            var isAdmin = isCreator || channel.admin_rights != null;
+            if ((filter == ChannelFilter.Created && !isCreator) || (filter == ChannelFilter.Managed && !isAdmin))
+                continue;
+
+            ChannelFull? details = null;
             try
             {
-                var isCreator =
-                    ReadBool(channel, "creator", "Creator", "is_creator", "IsCreator")
-                    || ReadFlagsHas(channel, flagName: "creator", memberNames: new[] { "flags", "Flags" });
-                var adminRights = ReadObject(channel, "admin_rights", "AdminRights", "adminRights");
-                var isAdmin = isCreator || adminRights != null;
-
-                var memberCount = ReadInt(channel, 0, "participants_count", "ParticipantsCount", "participantsCount", "memberCount", "MemberCount");
-                string? about = null;
-                try
-                {
-                    var fullChannel = await ExecuteTelegramRequestAsync(
-                        accountId,
-                        $"拉取频道详情({channel.id})",
-                        () => client.Channels_GetFullChannel(channel),
-                        cancellationToken,
-                        resetClientOnTimeout: false);
-                    memberCount = fullChannel.full_chat.ParticipantsCount;
-                    about = (fullChannel.full_chat as ChannelFull)?.about;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Failed to get full visible channel info for {ChannelId}", channel.id);
-                }
-
-                channels.Add(new ChannelInfo
-                {
-                    TelegramId = channel.id,
-                    AccessHash = channel.access_hash,
-                    Title = channel.title,
-                    Username = channel.MainUsername,
-                    IsBroadcast = channel.IsChannel,
-                    MemberCount = memberCount,
-                    About = about,
-                    CreatorAccountId = isCreator ? accountId : null,
-                    IsCreator = isCreator,
-                    IsAdmin = isAdmin,
-                    CreatedAt = channel.date,
-                    SyncedAt = DateTime.UtcNow
-                });
+                var full = await ExecuteTelegramRequestAsync(accountId, $"拉取频道详情({channel.id})",
+                    () => client.Channels_GetFullChannel(channel), cancellationToken, resetClientOnTimeout: false);
+                details = full.full_chat as ChannelFull;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException && !TelegramRpcErrorTranslator.IsFloodWait(ex))
             {
-                _logger.LogWarning(ex, "Failed to get visible channel info for {ChannelId}", channel.id);
+                _logger.LogDebug(ex, "读取频道 {ChannelId} 详情失败，使用对话列表中的信息", channel.id);
             }
+
+            channels.Add(new ChannelInfo
+            {
+                TelegramId = channel.id,
+                AccessHash = channel.access_hash,
+                Title = channel.title,
+                Username = channel.MainUsername,
+                IsBroadcast = true,
+                MemberCount = details?.ParticipantsCount ?? channel.participants_count,
+                About = details?.about,
+                DetailsAvailable = details != null,
+                CreatorAccountId = isCreator ? accountId : null,
+                IsCreator = isCreator,
+                IsAdmin = isAdmin,
+                CreatedAt = channel.date,
+                SyncedAt = DateTime.UtcNow
+            });
         }
 
-        _logger.LogInformation("Found {Count} visible channels for account {AccountId}", channels.Count, accountId);
+        _logger.LogInformation("账号 {AccountId} 读取到 {Count} 个频道", accountId, channels.Count);
         return channels;
-    }
-
-    private static bool ReadBool(object obj, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value) && value is bool b)
-                return b;
-        }
-        return false;
-    }
-
-    private static bool ReadFlagsHas(object obj, string flagName, string[] memberNames)
-    {
-        foreach (var memberName in memberNames)
-        {
-            if (!TryReadMember(obj, memberName, out var value) || value == null)
-                continue;
-
-            // 1) flags 直接就是枚举（最常见）
-            if (value is Enum enumValue)
-            {
-                var flagEnum = TryGetEnumFlag(enumValue.GetType(), flagName);
-                if (flagEnum != null)
-                    return enumValue.HasFlag(flagEnum);
-                continue;
-            }
-
-            // 2) flags 是 int/long 等基础类型（少见），尝试用嵌套 Flags 枚举来解码
-            if (value is int intFlags)
-                return ReadNumericFlagsHas(obj, flagName, intFlags);
-            if (value is long longFlags)
-                return ReadNumericFlagsHas(obj, flagName, longFlags);
-        }
-
-        return false;
-    }
-
-    private static bool ReadNumericFlagsHas(object obj, string flagName, long flagsValue)
-    {
-        var flagsType = obj.GetType().GetNestedType("Flags");
-        if (flagsType == null || !flagsType.IsEnum)
-            return false;
-
-        var flagEnum = TryGetEnumFlag(flagsType, flagName);
-        if (flagEnum == null)
-            return false;
-
-        var flagValue = Convert.ToInt64(flagEnum);
-        return (flagsValue & flagValue) == flagValue;
-    }
-
-    private static Enum? TryGetEnumFlag(Type enumType, string flagName)
-    {
-        var names = Enum.GetNames(enumType);
-        var match = names.FirstOrDefault(n => string.Equals(n, flagName, StringComparison.OrdinalIgnoreCase));
-        if (match == null)
-            return null;
-
-        return (Enum)Enum.Parse(enumType, match);
-    }
-
-    private static int ReadInt(object obj, int fallback, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value))
-            {
-                if (value is int i) return i;
-                if (value is long l) return unchecked((int)l);
-                if (value is short s) return s;
-                if (value is byte by) return by;
-            }
-        }
-        return fallback;
-    }
-
-    private static object? ReadObject(object obj, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value) && value != null)
-                return value;
-        }
-        return null;
-    }
-
-    private static bool TryReadMember(object obj, string name, out object? value)
-    {
-        var type = obj.GetType();
-
-        var prop = type.GetProperty(name);
-        if (prop != null && prop.CanRead)
-        {
-            value = prop.GetValue(obj);
-            return true;
-        }
-
-        var field = type.GetField(name);
-        if (field != null)
-        {
-            value = field.GetValue(obj);
-            return true;
-        }
-
-        value = null;
-        return false;
     }
 
     public async Task<ChannelInfo> CreateChannelAsync(int accountId, string title, string about, bool isPublic = false)
@@ -401,33 +184,7 @@ public class ChannelService : IChannelService
     public async Task<bool> SetChannelVisibilityAsync(int accountId, long channelId, bool isPublic, string? username, string? expectedUsername)
     {
         var (client, channel) = await FindChannelAsync(accountId, channelId, forEdit: true);
-        if (channel == null) return false;
-
-        var target = isPublic ? (username ?? string.Empty).Trim().TrimStart('@') : string.Empty;
-        if (isPublic && target.Length == 0)
-            throw new ArgumentException("公开频道需要设置用户名", nameof(username));
-        if (!isPublic && channel.usernames?.Any(x => x.flags.HasFlag(Username.Flags.active) && !x.flags.HasFlag(Username.Flags.editable)) == true)
-            throw new ChannelAccessException("频道有其他已启用的公开别名，请先在 Telegram 中停用别名再转私密");
-        var current = channel.MainUsername ?? string.Empty;
-        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (expectedUsername != null && !string.Equals(current, expectedUsername, StringComparison.OrdinalIgnoreCase))
-            throw new ChannelAccessException("频道公开链接已变化，请先同步频道并重新预览");
-
-        // 写入本身会检查占用，额外预查不能保证提交时用户名仍可用。
-        try
-        {
-            return await client.Channels_UpdateUsername(channel, target);
-        }
-        catch (RpcException ex) when (ex.Message == "USERNAME_NOT_MODIFIED")
-        {
-            return true;
-        }
-        catch (RpcException ex) when (ex.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal))
-        {
-            var operation = isPublic ? "设置公开用户名" : "清除公开用户名";
-            throw new ChannelAccessException(TelegramRpcErrorTranslator.FloodWaitMessage(operation, ex), ex);
-        }
+        return channel != null && await TelegramChatOperations.SetVisibilityAsync(client, channel, isPublic, username, expectedUsername);
     }
 
     public Task<InviteResult> InviteUserAsync(int accountId, long channelId, string username) =>
@@ -471,6 +228,8 @@ public class ChannelService : IChannelService
         catch (RpcException ex)
         {
             _logger.LogWarning("Failed to invite @{Username}: {Error}", username, ex.Message);
+            if (TelegramRpcErrorTranslator.IsFloodWait(ex))
+                return new InviteResult(username, false, TelegramRpcErrorTranslator.FloodWaitMessage("邀请成员", ex));
 
             // 目标是 Bot：频道里通常不能以“邀请成员”的方式添加 bot（需要通过“设置管理员”添加）
             if (ex.Message.Contains("USER_BOT", StringComparison.OrdinalIgnoreCase))
@@ -501,9 +260,10 @@ public class ChannelService : IChannelService
         {
             var result = await InviteUserAsync(accountId, channelId, username);
             results.Add(result);
+            if (result.Error?.Contains("FLOOD_WAIT", StringComparison.OrdinalIgnoreCase) == true) break;
 
             // 防风控延迟
-            if (usernames.IndexOf(username) < usernames.Count - 1)
+            if (results.Count < usernames.Count)
             {
                 await Task.Delay(delayMs + Random.Shared.Next(500, 1500)); // 添加随机延迟
             }
@@ -736,10 +496,11 @@ public class ChannelService : IChannelService
             catch (Exception ex)
             {
                 results.Add(new SetAdminResult(request.Username, false, ex.Message));
+                if (TelegramRpcErrorTranslator.IsFloodWait(ex)) break;
             }
 
             // 延迟
-            if (requests.IndexOf(request) < requests.Count - 1)
+            if (results.Count < requests.Count)
             {
                 await Task.Delay(1000 + Random.Shared.Next(500, 1000));
             }
@@ -753,7 +514,7 @@ public class ChannelService : IChannelService
         var (client, channel) = await GetRequiredChannelAsync(accountId, channelId);
 
         // messages.toggleNoForwards: true 表示“保护内容”（禁止转发/保存）
-        await ApplyChannelChangeAsync(() => client.Messages_ToggleNoForwards(channel, !allowed));
+        await TelegramChatOperations.ApplyChangeAsync(() => client.Messages_ToggleNoForwards(channel, !allowed));
         return true;
     }
 
@@ -888,26 +649,14 @@ public class ChannelService : IChannelService
                 throw new ArgumentException("频道标题不能为空", nameof(title));
 
             if (!string.Equals(channel.title, title, StringComparison.Ordinal))
-                await ApplyChannelChangeAsync(() => client.Channels_EditTitle(channel, title));
+                await TelegramChatOperations.ApplyChangeAsync(() => client.Channels_EditTitle(channel, title));
         }
 
         // null 表示保留原简介，空字符串表示用户主动清空。
         if (about != null)
-            await ApplyChannelChangeAsync(() => client.Messages_EditChatAbout(channel, about.Trim()));
+            await TelegramChatOperations.ApplyChangeAsync(() => client.Messages_EditChatAbout(channel, about.Trim()));
 
         return true;
-    }
-
-    private static async Task ApplyChannelChangeAsync(Func<Task> change)
-    {
-        try
-        {
-            await change();
-        }
-        catch (RpcException ex) when (ex.Message is "CHAT_NOT_MODIFIED" or "CHAT_ABOUT_NOT_MODIFIED")
-        {
-            // 仅跳过已生效的这一步，让同一次保存中的其他修改继续执行。
-        }
     }
 
     public async Task<bool> SetChannelPhotoAsync(
@@ -933,7 +682,7 @@ public class ChannelService : IChannelService
             if (uploaded == null)
                 throw new InvalidOperationException("频道头像上传失败：上传结果为空");
 
-            await ApplyChannelChangeAsync(() => client.Channels_EditPhoto(channel, new InputChatUploadedPhoto
+            await TelegramChatOperations.ApplyChangeAsync(() => client.Channels_EditPhoto(channel, new InputChatUploadedPhoto
             {
                 flags = InputChatUploadedPhoto.Flags.has_file,
                 file = uploaded
@@ -1087,15 +836,14 @@ public class ChannelService : IChannelService
     private async Task<(Client Client, Channel? Channel)> FindChannelAsync(
         int accountId, long channelId, CancellationToken cancellationToken = default, bool forEdit = false)
     {
+        var id = channelId <= -1_000_000_000_000L ? -1_000_000_000_000L - channelId : channelId;
+        var key = TelegramAvatarCache.ChatKey(id, group: false);
         long? accessHash = null;
-        if (forEdit)
-        {
-            // 只复用当前账号的访问凭据，用户名等可变资料仍从 Telegram 读取。
-            var key = TelegramAvatarCache.ChatKey(channelId, group: false);
-            accessHash = _avatars.TryReadDialogs(accountId, key, out var peer) && peer is Channel { access_hash: not 0 } cached
-                ? cached.access_hash
-                : await _channels.GetAccessHashAsync(channelId);
-        }
+        if (_avatars.TryReadDialogs(accountId, key, out var peer) && peer is Channel { access_hash: not 0 } cached && cached.id == id)
+            accessHash = cached.access_hash;
+        else if (forEdit)
+            accessHash = await _channels.GetAccessHashAsync(id);
+
         // 只重试读取频道，确保后续写操作使用重连后的客户端且只执行一次。
         return await TelegramTransientConnectionRetry.ExecuteAsync(
             async () =>
@@ -1103,7 +851,7 @@ public class ChannelService : IChannelService
                 var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
                 try
                 {
-                    var channel = await GetChannelByIdAsync(client, accountId, channelId, accessHash);
+                    var channel = await GetChannelByIdAsync(client, accountId, channelId, id, accessHash, cancellationToken);
                     return (client, channel);
                 }
                 catch (RpcException ex) when (ex.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal))
@@ -1116,32 +864,24 @@ public class ChannelService : IChannelService
             ex => _logger.LogWarning(ex, "账号 {AccountId} 读取频道 {ChannelId} 时连接中断，重建连接后重试一次", accountId, channelId));
     }
 
-    private async Task<Channel?> GetChannelByIdAsync(Client client, int accountId, long channelId, long? accessHash)
+    private async Task<Channel?> GetChannelByIdAsync(Client client, int accountId, long channelId, long id,
+        long? accessHash, CancellationToken cancellationToken)
     {
         if (accessHash is long hash && hash != 0)
         {
-            var id = channelId <= -1000000000000L ? -1000000000000L - channelId : channelId;
-            try
-            {
-                var result = await client.Channels_GetChannels([new InputChannel(id, hash)]);
-                if (result.chats.TryGetValue(id, out var chat) && chat is Channel channel)
-                    return channel;
-            }
-            catch (RpcException ex) when (ex.Message is "CHANNEL_INVALID" or "CHANNEL_PRIVATE")
-            {
-                // 旧记录或其他账号同步的访问哈希可能不适用于当前会话，回到原有查找路径。
-            }
+            var chat = await ExecuteTelegramRequestAsync(accountId, $"读取频道({id})",
+                () => TelegramChatOperations.RefreshAsync(client, id, hash), cancellationToken, resetClientOnTimeout: true);
+            if (chat is Channel { IsChannel: true } channel)
+                return channel;
         }
 
-        var candidates = GetCandidateChannelIds(channelId);
-        var candidateSet = candidates.Count == 1 ? null : candidates.ToHashSet();
-
+        cancellationToken.ThrowIfCancellationRequested();
         var startedAt = DateTime.UtcNow;
-        var dialogs = await client.Messages_GetAllDialogs();
+        var dialogs = await ExecuteTelegramRequestAsync(accountId, "拉取频道/群组对话列表",
+            () => client.Messages_GetAllDialogs(), cancellationToken, resetClientOnTimeout: true);
         _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt, syncAvatars: false);
-        return dialogs.chats.Values
-            .OfType<Channel>()
-            .FirstOrDefault(c => candidateSet?.Contains(c.id) ?? c.id == channelId);
+        var candidates = GetCandidateChannelIds(channelId);
+        return dialogs.chats.Values.OfType<Channel>().FirstOrDefault(c => c.IsActive && candidates.Contains(c.id));
     }
 
     private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
@@ -1150,7 +890,7 @@ public class ChannelService : IChannelService
 
     private async Task<Client> ConnectAccountAsync(int accountId, CancellationToken cancellationToken)
     {
-        var account = await _accountManagement.GetAccountAsync(accountId)
+        var account = await _accountManagement.GetForOperationAsync(accountId)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
 
         var apiId = ResolveApiId(account);

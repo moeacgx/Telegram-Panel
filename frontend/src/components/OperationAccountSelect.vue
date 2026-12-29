@@ -1,5 +1,5 @@
 <template>
-  <el-select v-model="value">
+  <el-select-v2 v-model="value" :options="options">
     <template #label="{ label }">
       <span v-if="value" class="tg-identity compact">
         <TelegramAvatar kind="account" :id="value" :name="selectedName || String(label)" :size="24" />
@@ -7,36 +7,57 @@
       </span>
       <template v-else>{{ label }}</template>
     </template>
-    <slot />
-    <el-option
-      v-for="account in accounts"
-      :key="account.id"
-      :label="accountLabel(account)"
-      :value="account.id"
-      :disabled="requireUsername && !account.username"
-    >
-      <span class="tg-identity compact">
-        <TelegramAvatar kind="account" :id="account.id" :name="avatarName(account)" :size="24" />
-        <span class="label-text">{{ accountLabel(account) }}</span>
+    <template #default="{ item }">
+      <span v-if="item.value" class="tg-identity compact">
+        <TelegramAvatar kind="account" :id="item.value" :name="item.name" :size="24" />
+        <span class="label-text">{{ item.label }}</span>
       </span>
-    </el-option>
-  </el-select>
+      <span v-else>{{ item.label }}</span>
+    </template>
+  </el-select-v2>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { OperationAccount } from '@/api/types'
+import { ElSelectV2 } from 'element-plus'
+import 'element-plus/es/components/select-v2/style/css'
+import type { AccountIdentity } from '@/api/types'
 import TelegramAvatar from './TelegramAvatar.vue'
 
 const value = defineModel<number | null>()
-const props = defineProps<{ accounts: OperationAccount[]; requireUsername?: boolean }>()
+const props = defineProps<{
+  accounts: AccountIdentity[]
+  showPhone?: boolean
+  requireUsername?: boolean
+  defaultLabel?: string
+  defaultDisabled?: boolean
+  fixedLabel?: string
+}>()
 const selectedName = computed(() => avatarName(props.accounts.find(account => account.id === value.value)))
+const options = computed(() => {
+  if (props.fixedLabel && value.value) return [{ value: value.value, label: props.fixedLabel, name: props.fixedLabel }]
+  const entries = props.accounts.map(account => ({
+    value: account.id,
+    name: avatarName(account),
+    label: accountLabel(account),
+    disabled: props.requireUsername && !account.username,
+  }))
+  if (props.defaultLabel) {
+    entries.unshift({ value: 0, name: '', label: props.defaultLabel, disabled: props.defaultDisabled })
+  }
+  return entries
+})
 
-function avatarName(account?: OperationAccount) {
+function avatarName(account?: AccountIdentity) {
   return account?.nickname || account?.username || account?.displayPhone
 }
 
-function accountLabel(account: OperationAccount) {
+function accountLabel(account: AccountIdentity) {
+  if (props.showPhone) {
+    const nickname = account.nickname ? ' / ' + account.nickname : ''
+    const username = account.username ? ' / @' + account.username : ''
+    return '#' + account.displayNumber + ' ' + account.displayPhone + nickname + username
+  }
   const name = account.nickname || account.displayPhone
   const username = account.username ? ' (@' + account.username + ')' : ''
   return '#' + account.displayNumber + ' ' + name + username

@@ -120,6 +120,28 @@ public class AccountRepository : Repository<Account>, IAccountRepository
             .FirstOrDefaultAsync(a => a.Id == id);
     }
 
+    public Task<Account?> GetForOperationAsync(int id, CancellationToken cancellationToken = default) =>
+        _dbSet.Include(a => a.Category).Include(a => a.Proxy)
+            .FirstOrDefaultAsync(a => a.Id == id, cancellationToken);
+
+    public Task<int> SetCategoriesAsync(
+        IReadOnlyCollection<int> ids, int? categoryId, bool replaceAssignments, CancellationToken cancellationToken)
+    {
+        // 绑定页会移出原分类里未勾选的账号，列表批量操作只处理勾选项。
+        var selected = ids.ToArray();
+        if (!replaceAssignments || categoryId == null)
+        {
+            return ExecuteUpdateWithSqliteLockRetryAsync(token => _dbSet
+                .Where(a => selected.Contains(a.Id) && a.CategoryId != categoryId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(a => a.CategoryId, categoryId), token), cancellationToken);
+        }
+
+        var changed = _dbSet.Where(a => (selected.Contains(a.Id) && a.CategoryId != categoryId)
+            || (a.CategoryId == categoryId && !selected.Contains(a.Id)));
+        return ExecuteUpdateWithSqliteLockRetryAsync(token => changed.ExecuteUpdateAsync(setters => setters
+            .SetProperty(a => a.CategoryId, a => selected.Contains(a.Id) ? categoryId : null), token), cancellationToken);
+    }
+
     public override async Task<IEnumerable<Account>> GetAllAsync()
     {
         return await _dbSet
@@ -359,47 +381,42 @@ public class AccountRepository : Repository<Account>, IAccountRepository
         if (accountIds.Length == 0)
             return;
 
-        var linkedChannelPairs = await _context.Set<AccountChannel>()
+        var linkedChannelPairs = _context.Set<AccountChannel>()
             .AsNoTracking()
             .Join(
                 _context.Set<Channel>().AsNoTracking().Where(x => x.IsBroadcast),
                 link => link.ChannelId,
                 channel => channel.Id,
                 (link, channel) => new { link.AccountId, link.ChannelId })
-            .Where(x => accountIds.Contains(x.AccountId))
-            .ToListAsync(cancellationToken);
+            .Where(x => accountIds.Contains(x.AccountId));
 
-        var createdChannelPairs = await _context.Set<Channel>()
+        var createdChannelPairs = _context.Set<Channel>()
             .AsNoTracking()
             .Where(x => x.IsBroadcast && x.CreatorAccountId.HasValue && accountIds.Contains(x.CreatorAccountId.Value))
-            .Select(x => new { AccountId = x.CreatorAccountId!.Value, ChannelId = x.Id })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { AccountId = x.CreatorAccountId!.Value, ChannelId = x.Id });
 
-        var channelCountMap = linkedChannelPairs
-            .Concat(createdChannelPairs)
+        // 同一账号可能既是创建者又有成员记录，先在数据库按账号和资源去重再计数。
+        var channelCountMap = await linkedChannelPairs
+            .Union(createdChannelPairs)
             .GroupBy(x => x.AccountId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(x => x.ChannelId).Distinct().Count());
+            .Select(g => new { AccountId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Count, cancellationToken);
 
-        var linkedGroupPairs = await _context.Set<AccountGroup>()
+        var linkedGroupPairs = _context.Set<AccountGroup>()
             .AsNoTracking()
             .Where(x => accountIds.Contains(x.AccountId))
-            .Select(x => new { x.AccountId, x.GroupId })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { x.AccountId, x.GroupId });
 
-        var createdGroupPairs = await _context.Set<Group>()
+        var createdGroupPairs = _context.Set<Group>()
             .AsNoTracking()
             .Where(x => x.CreatorAccountId.HasValue && accountIds.Contains(x.CreatorAccountId.Value))
-            .Select(x => new { AccountId = x.CreatorAccountId!.Value, GroupId = x.Id })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { AccountId = x.CreatorAccountId!.Value, GroupId = x.Id });
 
-        var groupCountMap = linkedGroupPairs
-            .Concat(createdGroupPairs)
+        var groupCountMap = await linkedGroupPairs
+            .Union(createdGroupPairs)
             .GroupBy(x => x.AccountId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(x => x.GroupId).Distinct().Count());
+            .Select(g => new { AccountId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Count, cancellationToken);
 
         foreach (var account in items)
         {

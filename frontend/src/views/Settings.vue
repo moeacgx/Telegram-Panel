@@ -301,7 +301,8 @@
           </el-form>
 
           <template v-else-if="item.key === 'bucketBackup'">
-            <el-alert v-if="!backup" type="error" :closable="false" title="备份设置加载失败">
+            <el-skeleton v-if="loadingBackup" :rows="3" animated />
+            <el-alert v-else-if="!backup" type="error" :closable="false" title="备份设置加载失败">
               <el-button :loading="loadingBackup" @click="loadBackup">重新加载</el-button>
             </el-alert>
             <template v-else>
@@ -559,8 +560,8 @@ const items = computed<SettingItem[]>(() => {
     {
       key: 'bucketBackup', group: '系统维护', icon: 'cloud_upload', title: '存储桶备份',
       description: '将数据库、凭据和会话上传到存储桶', keywords: '在线备份 立即备份 上传 URL HTTP 超时 授权 Authorization Header S3 R2 OSS',
-      enabled: backup.value?.enabled, value: backup.value ? '已启用' : '加载失败',
-      warning: !backup.value, save: backup.value ? saveBucketBackup : undefined,
+      enabled: backup.value?.enabled, value: loadingBackup.value ? '加载中' : backup.value ? '已启用' : '加载失败',
+      warning: !loadingBackup.value && !backup.value, save: backup.value ? saveBucketBackup : undefined,
     },
     {
       key: 'info', group: '系统维护', icon: 'info_outline', title: '系统信息',
@@ -662,8 +663,8 @@ async function loadBackup() {
 async function load() {
   loading.value = true
   try {
-    const [data] = await Promise.all([panelApi.settings(), loadBackup()])
-    settings.value = data
+    void loadBackup()
+    settings.value = await panelApi.settings()
     if (fromApi) openEditor('telegram')
   } finally {
     loading.value = false

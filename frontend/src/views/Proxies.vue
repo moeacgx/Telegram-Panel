@@ -61,7 +61,7 @@
       <div v-if="wgcfError || wgcfStatus?.reason" class="runtime-error" role="status">{{ wgcfError || wgcfStatus?.reason }}</div>
     </el-card>
 
-    <WgcfWarpPanel ref="wgcfWarpPanel" @changed="loadProxies(false)" @state="updateWgcfState" />
+    <WgcfWarpPanel ref="wgcfWarpPanel" @changed="loadProxies('quiet')" @state="updateWgcfState" />
     <ProxyBoundAccountsDialog ref="boundAccountsDialog" @changed="refreshBindings" />
     <el-dialog v-model="renameDialog.visible" title="重命名代理" width="min(440px, calc(100vw - 24px))"
       :close-on-click-modal="!renameDialog.saving" :close-on-press-escape="!renameDialog.saving" :show-close="!renameDialog.saving">
@@ -410,7 +410,7 @@
         </el-table-column>
         <el-table-column label="操作" width="104" align="center" fixed="right" class-name="proxy-actions-column">
           <template #default="{ row }">
-            <el-dropdown trigger="click" placement="bottom-end" :teleported="true">
+            <el-dropdown trigger="click" placement="bottom-end" :teleported="true" :persistent="false">
               <el-button class="proxy-menu-button" :aria-label="`操作：${row.name}`" :loading="row.wgcfProfile ? wgcfBusy(row.wgcfProfile) || deletingProfiles.has(row.managedWgcfProfile) : testingIds.has(row.id) || deletingIds.has(row.id)">操作<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown><el-dropdown-menu>
                 <el-dropdown-item :icon="Edit" :disabled="row.id <= 0 || renameDialog.saving || deletingIds.has(row.id) || deletingProfiles.has(row.managedWgcfProfile)" aria-label="重命名" @click="openRename(row)">重命名</el-dropdown-item>
@@ -732,7 +732,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
@@ -752,6 +752,7 @@ import {
   VideoPlay,
 } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
+import { useLatestRequest, type RequestMode } from '@/utils/useLatestRequest'
 import { extractApiErrorMessage } from '@/api/client'
 import WgcfWarpPanel from '@/components/WgcfWarpPanel.vue'
 import ProxyBoundAccountsDialog from '@/components/ProxyBoundAccountsDialog.vue'
@@ -773,9 +774,9 @@ import type { ProxyTableRow } from '@/utils/proxyRows'
 import { formatTime } from '@/utils/format'
 import { ipVersionLabel, isWarpConnected, warpStatusLabel } from '@/utils/networkEgress'
 
-const loading = ref(false)
+const { loading, run: loadProxyList } = useLatestRequest()
 const egressLoading = ref(false)
-const proxies = ref<OutboundProxy[]>([])
+const proxies = shallowRef<OutboundProxy[]>([])
 const proxyCategories = ref<ProxyCategory[]>([])
 const usageFilter = ref<'all' | 'used' | 'unused'>('all')
 const categoryFilter = ref<number | 'all' | 'uncategorized'>('all')
@@ -786,7 +787,7 @@ const panelEgressError = ref('')
 const globalProxy = ref<GlobalProxySettings | null>(null)
 const globalProxyLoading = ref(false)
 const globalProxyError = ref('')
-const wgcfStatus = ref<WgcfRuntimeStatus | null>(null)
+const wgcfStatus = shallowRef<WgcfRuntimeStatus | null>(null)
 const wgcfError = ref('')
 const proxyCategoryLoading = ref(false)
 const testingIds = reactive(new Set<number>())
@@ -797,7 +798,6 @@ const deleteFailures = ref<string[]>([])
 const batchDeleting = ref(false)
 const AUTO_STATUS_REFRESH_MS = 30_000
 let autoStatusRefreshTimer: ReturnType<typeof setInterval> | null = null
-let proxyListOperationToken = 0
 let panelEgressOperationToken = 0
 let globalProxyOperationToken = 0
 let proxySaveOperationToken = 0
@@ -889,7 +889,7 @@ const importDialog = reactive({
 const wgcfWarpPanel = ref<InstanceType<typeof WgcfWarpPanel> | null>(null)
 const boundAccountsDialog = ref<InstanceType<typeof ProxyBoundAccountsDialog> | null>(null)
 async function refreshBindings() {
-  const results = await Promise.allSettled([loadProxies(false), wgcfWarpPanel.value?.loadStatus()])
+  const results = await Promise.allSettled([loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
   if (results.some((result) => result.status === 'rejected')) ElMessage.warning('账号绑定已处理，代理列表刷新失败，请手动刷新')
 }
 const lightweightWarpAvailable = computed(() => !!wgcfStatus.value?.available && !wgcfError.value)
@@ -1075,15 +1075,8 @@ function beforeImportDialogClose(done: DialogCloseDone) {
 }
 
 
-async function loadProxies(showLoading = true) {
-  const operationToken = ++proxyListOperationToken
-  if (showLoading) loading.value = true
-  try {
-    const result = await panelApi.proxies()
-    if (operationToken === proxyListOperationToken) proxies.value = result
-  } finally {
-    if (operationToken === proxyListOperationToken) loading.value = false
-  }
+async function loadProxies(mode: RequestMode = 'manual') {
+  await loadProxyList(panelApi.proxies, result => { proxies.value = result }, mode)
 }
 
 async function loadPanelEgress() {
@@ -1374,7 +1367,7 @@ async function saveGlobalProxy() {
     ElMessage.success(result.message || (payload.enabled ? '全局代理已保存' : '全局代理已停用'))
     globalProxyDialog.visible = false
     resetGlobalProxyDialog()
-    await Promise.allSettled([loadGlobalProxy(), loadProxies(false), wgcfWarpPanel.value?.loadStatus()])
+    await Promise.allSettled([loadGlobalProxy(), loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
   } finally {
     globalProxyDialog.saving = false
   }
@@ -1442,7 +1435,7 @@ async function saveRename() {
     if (!result.success) throw new Error(result.message || '重命名失败')
     renameDialog.visible = false
     ElMessage.success('代理名称已更新')
-    await Promise.allSettled([loadProxies(false), loadGlobalProxy(false), wgcfWarpPanel.value?.loadStatus()])
+    await Promise.allSettled([loadProxies('quiet'), loadGlobalProxy(false), wgcfWarpPanel.value?.loadStatus()])
   } catch (error) {
     const data = (error as { response?: { data?: unknown } })?.response?.data
     renameDialog.error = extractApiErrorMessage(data) || (error instanceof Error ? error.message : '重命名失败，请重试')
@@ -1681,7 +1674,7 @@ onMounted(() => {
   autoStatusRefreshTimer = setInterval(() => {
     if (document.visibilityState !== 'visible'
       || deletingIds.size > 0) return
-    void loadProxies(false)
+    void loadProxies('poll').catch(() => undefined)
   }, AUTO_STATUS_REFRESH_MS)
 })
 

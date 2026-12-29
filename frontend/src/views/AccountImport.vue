@@ -780,22 +780,11 @@ async function loadWarpStatus() {
 
 async function loadTelegramApiStatus() {
   try {
-    const settings = await panelApi.settings()
-    deviceProfiles.value = settings.telegram.deviceProfiles || []
-    deviceProfileKey.value = settings.telegram.defaultDeviceProfileKey || deviceProfiles.value[0]?.key || ''
-    const apiId = (settings.telegram.apiId || '').trim()
-    const apiHash = (settings.telegram.apiHash || '').trim()
-    const enabledProfile = (settings.telegram.profiles || []).find((profile) => {
-      const profileApiId = (profile.apiId || '').trim()
-      const profileApiHash = (profile.apiHash || '').trim()
-      return profile.enabled && !!profileApiId && !!profileApiHash
-    })
-    const profileApiId = (enabledProfile?.apiId || '').trim()
-    const effectiveApiIdFromSettings = (settings.telegram.effectiveApiId || settings.system.effectiveApiId || '').trim()
-    effectiveApiId.value = ((effectiveApiIdFromSettings !== '0' ? effectiveApiIdFromSettings : '') || (apiId !== '0' ? apiId : '') || profileApiId || '').trim()
-    telegramApiConfigured.value = typeof settings.telegram.hasUsableApi === 'boolean'
-      ? settings.telegram.hasUsableApi
-      : ((!!apiId && apiId !== '0' && !!apiHash) || !!enabledProfile)
+    const data = await panelApi.deviceProfiles()
+    deviceProfiles.value = data.items
+    deviceProfileKey.value = data.defaultKey || data.items[0]?.key || ''
+    effectiveApiId.value = data.effectiveApiId === '0' ? '' : data.effectiveApiId
+    telegramApiConfigured.value = data.hasUsableApi
   } catch {
     telegramApiConfigured.value = true
   } finally {

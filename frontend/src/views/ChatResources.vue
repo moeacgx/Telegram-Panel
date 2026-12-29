@@ -10,9 +10,7 @@
     <el-card shadow="never" class="page-card">
       <div class="list-tools">
         <div class="toolbar list-filters">
-          <OperationAccountSelect v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" @change="onAccountFilterChanged" :accounts="accounts">
-            <el-option label="全部账号" :value="0" />
-          </OperationAccountSelect>
+          <OperationAccountSelect v-model="filters.accountId" class="resource-filter" placeholder="筛选账号" default-label="全部账号" @change="onAccountFilterChanged" :accounts="accounts" />
           <el-select v-model="filters.type" class="filter" :placeholder="`${kindName}类型`" @change="reloadFirst">
             <el-option label="全部" value="all" />
             <el-option label="公开" value="public" />
@@ -122,8 +120,6 @@
           :page-sizes="[20, 50, 100, 200]"
           layout="total, sizes, prev, pager, next, jumper"
           :total="total"
-          @size-change="load"
-          @current-change="load"
         />
       </div>
     </el-card>
@@ -254,9 +250,7 @@
         </el-alert>
         <el-form label-position="top">
           <el-form-item label="执行账号">
-            <OperationAccountSelect v-model="detail.kickAccountId" class="full" :accounts="accounts">
-              <el-option :label="`自动选择（按${kindName}）`" :value="0" />
-            </OperationAccountSelect>
+            <OperationAccountSelect v-model="detail.kickAccountId" class="full" :accounts="accounts" :default-label="`自动选择（按${kindName}）`" />
           </el-form-item>
           <el-form-item label="用户名或用户 ID">
             <el-input v-model="detail.kickTarget" placeholder="@username、username 或数字用户 ID" />
@@ -373,15 +367,11 @@
           class="mb-3"
         />
         <el-form-item label="当前创建者账号">
-          <OperationAccountSelect v-model="transferOwner.accountId" class="full" :disabled="!!transferOwner.row?.creatorAccountId" @change="onTransferExecutorChanged" :accounts="transferOwner.row?.creatorAccountId ? [] : accounts">
-            <el-option v-if="transferOwner.row?.creatorAccountId" :label="transferExecutorLabel" :value="transferOwner.row.creatorAccountId">
-              <div class="tg-identity compact">
-                <TelegramAvatar kind="account" :id="transferOwner.row.creatorAccountId" :name="transferOwner.row.creatorDisplayPhone || transferExecutorLabel" :size="24" />
-                <span>{{ transferExecutorLabel }}</span>
-              </div>
-            </el-option>
-            <el-option v-else label="请选择当前创建者账号" :value="0" />
-          </OperationAccountSelect>
+          <OperationAccountSelect
+            v-model="transferOwner.accountId" class="full" :accounts="accounts" default-label="请选择当前创建者账号"
+            :disabled="!!transferOwner.row?.creatorAccountId" :fixed-label="transferOwner.row?.creatorAccountId ? transferExecutorLabel : undefined"
+            @change="onTransferExecutorChanged"
+          />
           <div class="muted mt-2">优先使用本地记录的创建者账号；没有创建者记录时需要手动选择真实创建者。</div>
         </el-form-item>
         <el-form-item label="新所有者（本系统账号）">
@@ -432,7 +422,7 @@
           class="mb-3"
         />
         <div class="preset-row">
-          <el-select v-model="channelInvite.presetName" class="full" placeholder="邀请预设" :disabled="channelInvite.savingPreset" @change="applyInvitePreset">
+          <el-select v-model="channelInvite.presetName" class="full" placeholder="邀请预设" :loading="inviteOptions.loading.value" :disabled="channelInvite.savingPreset" @change="applyInvitePreset">
             <el-option label="（不使用预设）" value="" />
             <el-option v-for="preset in invitePresets" :key="preset.name" :label="preset.name" :value="preset.name" />
           </el-select>
@@ -485,7 +475,7 @@
     </el-dialog>
 
     <el-dialog v-model="channelAdmins.visible" title="设置管理员" width="640px">
-      <el-form label-position="top">
+      <el-form v-loading="channelAdmins.loadingRights" label-position="top" :disabled="channelAdmins.loadingRights">
         <el-alert
           :title="`将使用执行账号为所选${kindName}批量设置管理员；自动选择时按${kindName}创建账号执行。`"
           type="warning"
@@ -494,16 +484,14 @@
           class="mb-3"
         />
         <div class="preset-row">
-          <el-select v-model="channelAdmins.presetName" class="full" placeholder="管理员预设（用户名列表）" @change="applyAdminPreset">
+          <el-select v-model="channelAdmins.presetName" class="full" placeholder="管理员预设（用户名列表）" :loading="adminOptions.loading.value" @change="applyAdminPreset">
             <el-option label="（不使用预设）" value="" />
             <el-option v-for="preset in adminPresets" :key="preset.name" :label="preset.name" :value="preset.name" />
           </el-select>
           <el-button type="danger" plain :disabled="!channelAdmins.presetName" @click="deleteAdminPreset">删除预设</el-button>
         </div>
         <el-form-item label="执行账号">
-          <OperationAccountSelect v-model="channelAdmins.accountId" class="full" :accounts="accounts">
-            <el-option :label="`每个${kindName}创建账号（默认）`" :value="0" />
-          </OperationAccountSelect>
+          <OperationAccountSelect v-model="channelAdmins.accountId" class="full" :accounts="accounts" :default-label="`每个${kindName}创建账号（默认）`" />
         </el-form-item>
         <el-form-item label="管理员用户名">
           <el-input v-model="channelAdmins.usernamesText" type="textarea" :rows="6" placeholder="每行一个 username 或 @username" />
@@ -541,16 +529,14 @@
       </el-form>
       <template #footer>
         <el-button :disabled="channelAdmins.running" @click="channelAdmins.visible = false">取消</el-button>
-        <el-button type="primary" :loading="channelAdmins.running" @click="submitChannelAdmins">开始设置</el-button>
+        <el-button type="primary" :loading="channelAdmins.running" :disabled="channelAdmins.loadingRights" @click="submitChannelAdmins">开始设置</el-button>
       </template>
     </el-dialog>
 
     <el-dialog v-model="channelKick.visible" title="踢人" width="460px">
       <el-form label-position="top">
         <el-form-item label="执行账号">
-          <OperationAccountSelect v-model="channelKick.accountId" class="full" :accounts="accounts">
-            <el-option :label="`自动选择（按${kindName}）`" :value="0" />
-          </OperationAccountSelect>
+          <OperationAccountSelect v-model="channelKick.accountId" class="full" :accounts="accounts" :default-label="`自动选择（按${kindName}）`" />
         </el-form-item>
         <el-form-item label="用户名或用户 ID">
           <el-input v-model="channelKick.target" placeholder="@username、username 或数字用户 ID" />
@@ -567,7 +553,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
 import { Delete, Edit, Folder, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
@@ -575,20 +561,23 @@ import { panelApi } from '@/api/panel'
 import { isAxiosError } from 'axios'
 import { extractApiErrorMessage } from '@/api/client'
 import { useChannelCooldown } from '@/utils/channelCooldown'
-import ChatCreate from './ChatCreate.vue'
-import ChatCategories from './ChatCategories.vue'
-import ChannelBatchProfileDialog from '@/components/ChannelBatchProfileDialog.vue'
+import { usePagedList } from '@/utils/usePagedList'
+import { useLazyOptions } from '@/utils/useLazyOptions'
 import type { ChannelProfileOperation } from '@/api/types'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
 import ListActionMenu from '@/components/ListActionMenu.vue'
 import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
-import type { ChannelListItem, ChatAdmin, ChatMembershipAccount, GroupListItem, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
+import type { ChannelListItem, ChatAdmin, ChatMembershipAccount, GroupListItem, OperationAccount, SimpleCategory } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
 import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
 import type { ListColumn } from '@/utils/listLayout'
+
+const ChatCreate = defineAsyncComponent(() => import('./ChatCreate.vue'))
+const ChatCategories = defineAsyncComponent(() => import('./ChatCategories.vue'))
+const ChannelBatchProfileDialog = defineAsyncComponent(() => import('@/components/ChannelBatchProfileDialog.vue'))
 
 type Kind = 'channel' | 'group'
 type Row = ChannelListItem | GroupListItem
@@ -599,22 +588,20 @@ const router = useRouter()
 const kindName = computed(() => (props.kind === 'channel' ? '频道' : '群组'))
 const linkName = computed(() => (props.kind === 'channel' ? '邀请链接' : '加入链接'))
 
-const loading = ref(false)
-const rows = ref<Row[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
-const accounts = ref<OperationAccount[]>([])
+const batchRunning = ref(false)
+const rows = shallowRef<Row[]>([])
+const accounts = shallowRef<OperationAccount[]>([])
 const categories = ref<SimpleCategory[]>([])
 const metaReady = ref(false)
 const openingCategories = ref(false)
 const panel = ref<'create' | 'categories' | null>(null)
-const invitePresets = ref<TextPreset[]>([])
-const adminPresets = ref<TextPreset[]>([])
+const inviteOptions = useLazyOptions(panelApi.channelInvitePresets)
+const adminOptions = useLazyOptions(panelApi.channelAdminPresets)
+const { items: invitePresets, refresh: loadInvitePresets } = inviteOptions
+const { items: adminPresets, refresh: loadAdminPresets } = adminOptions
 const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const selectedRows = ref<Row[]>([])
 const batchProfile = ref<ChannelProfileOperation | null>(null)
-let searchTimer: number | undefined
 const selectionMode = ref<'select' | 'invert' | 'clear'>('select')
 
 const filters = reactive({
@@ -708,6 +695,7 @@ const channelInvite = reactive({
 })
 const channelAdmins = reactive({
   visible: false,
+  loadingRights: false,
   running: false,
   ids: [] as number[],
   accountId: 0,
@@ -764,11 +752,11 @@ const transferExecutorLabel = computed(() => {
   return account ? accountLabel(account) : transferOwner.row?.creatorDisplayPhone || `账号 ${id}`
 })
 
-async function loadMeta() {
+async function loadAccounts() {
   accounts.value = await panelApi.operationAccounts()
-  await loadCategories()
-  metaReady.value = true
-  await Promise.all([loadInvitePresets(), loadAdminPresets(), loadChannelAdminDefaults()])
+  if (channelInvite.visible && !channelInvite.accountCategoryId) {
+    channelInvite.accountCategoryId = accountCategoryOptions.value[0]?.id || 0
+  }
 }
 
 async function loadCategories() {
@@ -779,11 +767,9 @@ async function loadCategories() {
 }
 
 async function refreshResources() {
-  try {
-    await loadCategories()
-  } finally {
-    await load()
-  }
+  const previousCategory = filters.categoryId
+  await Promise.all([loadCategories(), load()])
+  if (previousCategory !== filters.categoryId) await load()
 }
 
 async function openCategories() {
@@ -798,36 +784,26 @@ async function openCategories() {
   }
 }
 
-let loadVersion = 0
-async function load() {
-  const version = ++loadVersion
-  loading.value = true
-  try {
+const { loading: listLoading, page, pageSize, total, load, reloadFirst, debouncedLoad } = usePagedList<Row>(
+  (pagination, signal) => {
     const params = {
-      page: page.value,
-      pageSize: pageSize.value,
+      ...pagination,
       accountId: filters.accountId || null,
       filterType: filters.type,
       membershipRole: filters.role,
       search: filters.search,
     }
-    const result = props.kind === 'channel'
-      ? await panelApi.channels({ ...params, groupId: filters.categoryId })
-      : await panelApi.groups({ ...params, categoryId: filters.categoryId })
-    if (version !== loadVersion) return
-    rows.value = result.items
-    total.value = result.total
+    return props.kind === 'channel'
+      ? panelApi.channels({ ...params, groupId: filters.categoryId }, signal)
+      : panelApi.groups({ ...params, categoryId: filters.categoryId }, signal)
+  },
+  items => {
+    rows.value = items
     selectedRows.value = []
     selectionMode.value = 'select'
-  } finally {
-    if (version === loadVersion) loading.value = false
-  }
-}
-
-function reloadFirst() {
-  page.value = 1
-  load()
-}
+  },
+)
+const loading = computed(() => listLoading.value || batchRunning.value)
 
 function onAccountFilterChanged() {
   syncAccountQuery()
@@ -839,11 +815,6 @@ function syncAccountQuery() {
   if (filters.accountId > 0) nextQuery.accountId = String(filters.accountId)
   else delete nextQuery.accountId
   router.replace({ query: nextQuery })
-}
-
-function debouncedLoad() {
-  if (searchTimer) window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(reloadFirst, 300)
 }
 
 function accountLabel(account: OperationAccount) {
@@ -887,19 +858,7 @@ function onSelectionChange(selection: Row[]) {
 }
 
 function toggleSelection() {
-  if (!tableRef.value) return
-  if (selectionMode.value === 'select') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
-    selectionMode.value = 'invert'
-    return
-  }
-  if (selectionMode.value === 'invert') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, !selectedIds.value.includes(row.id)))
-    selectionMode.value = 'clear'
-    return
-  }
-  tableRef.value.clearSelection()
-  selectionMode.value = 'select'
+  if (tableRef.value) selectionMode.value = tableRef.value.cycleSelection(rows.value, selectionMode.value)
 }
 
 async function syncCurrent() {
@@ -925,7 +884,8 @@ async function copyLink(row: Row) {
 }
 
 async function batchCopyLinks() {
-  if (selectedRows.value.length === 0) {
+  const ids = selectedRows.value.map(row => row.telegramId)
+  if (ids.length === 0) {
     ElMessage.info(`请先选择${kindName.value}`)
     return
   }
@@ -935,33 +895,15 @@ async function batchCopyLinks() {
     cancelButtonText: '取消',
   })
 
-  loading.value = true
-  const lines: string[] = []
-  let ok = 0
-  let skipped = 0
-  let failed = 0
+  batchRunning.value = true
   try {
-    lines.push(`# ExportedAtUtc: ${new Date().toISOString()}`, '# Format: <TelegramId>\\t<Title>\\t<Link>', '')
-    for (const row of selectedRows.value) {
-      try {
-        const result = props.kind === 'channel' ? await panelApi.exportChannelLink(row.id) : await panelApi.exportGroupLink(row.id)
-        ok += 1
-        lines.push(`${row.telegramId}\t${row.title}\t${result.link}`)
-      } catch (error) {
-        const message = extractErrorMessage(error)
-        if (message.includes('暂无可用执行账号')) {
-          skipped += 1
-          lines.push(`${row.telegramId}\t${row.title}\t(无可用执行账号)`)
-        } else {
-          failed += 1
-          lines.push(`${row.telegramId}\t${row.title}\t(无法生成/不可见/无权限)`)
-        }
-      }
-    }
-    await writeClipboardText(lines.join('\n'))
-    showOperationSummary(`已复制${linkName.value}`, ok, failed, skipped)
+    const result = await panelApi.chatInviteLinks(props.kind, ids)
+    await writeClipboardText(result.text)
+    showOperationSummary(`已复制${linkName.value}`, result.succeeded, ids.length - result.succeeded - result.skipped, result.skipped)
+  } catch (error) {
+    if (!isAxiosError(error)) ElMessage.error(extractErrorMessage(error))
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1149,7 +1091,7 @@ async function saveEdit() {
   edit.limit = ''
   const form = new FormData()
   form.append('title', edit.form.title)
-  if (props.kind === 'group' || edit.form.about !== (edit.row.about || '')) form.append('about', edit.form.about)
+  if (edit.form.about !== (edit.row.about || '')) form.append('about', edit.form.about)
   form.append('isPublic', String(edit.form.isPublic))
   form.append('username', edit.form.username)
   form.append('categoryId', String(edit.form.categoryId || 0))
@@ -1162,9 +1104,8 @@ async function saveEdit() {
     else await panelApi.updateGroup(edit.row.id, form)
     edit.visible = false
     ElMessage.success('已保存')
-    if (props.kind === 'group') await loadMeta()
-    else if (edit.form.categoryId !== (rowCategoryId(edit.row) || 0)) await loadCategories()
-    await load()
+    if (edit.form.categoryId !== (rowCategoryId(edit.row) || 0)) await refreshResources()
+    else await load()
   } catch (error) {
     if (isAxiosError(error) && error.response?.status === 429) {
       edit.limit = extractApiErrorMessage(error.response.data) || 'Telegram 限流，请稍后再试'
@@ -1193,8 +1134,7 @@ async function saveCategoryChange() {
   else await panelApi.batchSetGroupCategory(categoryDialog.ids, value)
   categoryDialog.visible = false
   ElMessage.success('分类已更新')
-  await loadMeta()
-  await load()
+  await refreshResources()
 }
 
 async function openTransferOwner(row: Row) {
@@ -1315,16 +1255,16 @@ async function batchLeave() {
     '确认批量退出',
     { type: 'warning', confirmButtonText: '退出', cancelButtonText: '取消' },
   )
-  loading.value = true
+  batchRunning.value = true
   try {
     const result = await runBatchRows(targets, async (row) => {
       if (props.kind === 'channel') await panelApi.leaveChannel(row.id)
       else await panelApi.leaveGroup(row.id)
     })
     await load()
-    showBatchFailureSummary(`批量退出${kindName.value}完成`, result.success, result.failures)
+    showBatchFailureSummary(`批量退出${kindName.value}完成`, result.success, result.failures, result.remaining)
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1338,16 +1278,16 @@ async function batchDisband() {
     `确定要解散选中的 ${targets.length} 个${kindName.value}吗？此操作会在 Telegram 侧删除${kindName.value}，并从本地面板移除记录。`,
     '确认批量解散',
   )
-  loading.value = true
+  batchRunning.value = true
   try {
     const result = await runBatchRows(targets, async (row) => {
       if (props.kind === 'channel') await panelApi.disbandChannel(row.id)
       else await panelApi.disbandGroup(row.id)
     })
     await load()
-    showBatchFailureSummary(`批量解散${kindName.value}完成`, result.success, result.failures)
+    showBatchFailureSummary(`批量解散${kindName.value}完成`, result.success, result.failures, result.remaining)
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1366,17 +1306,17 @@ function parseLines(text: string) {
     .filter(Boolean)
 }
 
-async function loadInvitePresets() {
-  invitePresets.value = await panelApi.channelInvitePresets()
-}
-
-async function loadAdminPresets() {
-  adminPresets.value = await panelApi.channelAdminPresets()
-}
-
 async function loadChannelAdminDefaults() {
-  const defaults = await panelApi.channelAdminDefaults()
-  applyChannelAdminRightsMask(defaults.rights)
+  if (channelAdmins.loadingRights) return
+  channelAdmins.loadingRights = true
+  try {
+    const defaults = await panelApi.channelAdminDefaults()
+    applyChannelAdminRightsMask(defaults.rights)
+  } catch {
+    applyBasicChannelAdminRights()
+  } finally {
+    channelAdmins.loadingRights = false
+  }
 }
 
 function applyInvitePreset() {
@@ -1458,6 +1398,7 @@ async function deleteAdminPreset() {
 }
 
 function openChatInvite(ids: number[]) {
+  inviteOptions.ensureLoaded()
   channelInvite.ids = ids
   channelInvite.accountMode = filters.accountId > 0 ? 'account' : 'auto'
   channelInvite.accountId = filters.accountId > 0 ? filters.accountId : 0
@@ -1510,7 +1451,8 @@ function openChatAdmins(ids: number[]) {
   channelAdmins.usernamesText = ''
   channelAdmins.adminTitle = 'Admin'
   channelAdmins.delayMs = 1500
-  loadChannelAdminDefaults().catch(() => applyBasicChannelAdminRights())
+  adminOptions.ensureLoaded()
+  void loadChannelAdminDefaults()
   channelAdmins.visible = true
 }
 
@@ -1673,13 +1615,14 @@ async function runBatchRows(targets: Row[], action: (row: Row) => Promise<void>)
       success += 1
     } catch (error) {
       failures.push(`${row.title}：${extractErrorMessage(error)}`)
+      if (isAxiosError(error) && error.response?.status === 429) break
     }
   }
-  return { success, failures }
+  return { success, failures, remaining: targets.length - success - failures.length }
 }
 
-function showBatchFailureSummary(title: string, success: number, failures: string[]) {
-  const summary = `成功 ${success} 个，失败 ${failures.length} 个`
+function showBatchFailureSummary(title: string, success: number, failures: string[], remaining: number) {
+  const summary = `成功 ${success} 个，失败 ${failures.length} 个` + (remaining ? `，限流暂停，未执行 ${remaining} 个` : '')
   if (failures.length === 0) {
     ElMessage.success(`${title}：${summary}`)
     return
@@ -1729,8 +1672,9 @@ watch(
 )
 
 onMounted(async () => {
-  await loadMeta()
-  await load()
+  void load()
+  await Promise.all([loadAccounts(), loadCategories()])
+  metaReady.value = true
 })
 </script>
 

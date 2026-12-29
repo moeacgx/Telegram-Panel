@@ -111,7 +111,7 @@ public partial class AccountTelegramToolsService
                 IsPremium: self.flags.HasFlag(User.Flags.premium)
             );
 
-            var account = await _accountManagement.GetAccountAsync(accountId);
+            var account = await _accountManagement.GetForOperationAsync(accountId);
             if (account != null)
             {
                 profile.ApplyTo(account);
@@ -204,7 +204,7 @@ public partial class AccountTelegramToolsService
             if (cancellationToken.IsCancellationRequested)
                 return;
 
-            account ??= await _accountManagement.GetAccountAsync(accountId);
+            account ??= await _accountManagement.GetForOperationAsync(accountId);
             if (account == null)
                 return;
 
@@ -355,7 +355,7 @@ public partial class AccountTelegramToolsService
     {
         try
         {
-            var account = await _accountManagement.GetAccountAsync(accountId);
+            var account = await _accountManagement.GetForOperationAsync(accountId);
             if (account == null)
                 return;
 
@@ -630,7 +630,7 @@ public partial class AccountTelegramToolsService
 
     private async Task SaveTwoFactorResetAsync(int accountId, DateTimeOffset? untilUtc, bool ready)
     {
-        var account = await _accountManagement.GetAccountAsync(accountId)
+        var account = await _accountManagement.GetForOperationAsync(accountId)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
         if (account.TwoFactorResetUntilUtc == untilUtc && account.TwoFactorResetReady == ready)
             return;
@@ -2614,7 +2614,7 @@ public partial class AccountTelegramToolsService
     private Task<Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default, bool resumeOnly = false)
         => TelegramClientConnection.GetOrConnectAsync(_clientPool, accountId, async () =>
         {
-            var account = await _accountManagement.GetAccountAsync(accountId)
+            var account = await _accountManagement.GetForOperationAsync(accountId)
                 ?? throw new InvalidOperationException($"账号不存在：{accountId}");
             if (resumeOnly && !account.IsActive)
                 throw new InvalidOperationException("账号已停用，跳过头像下载");

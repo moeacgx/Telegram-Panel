@@ -54,8 +54,21 @@ public class BotChannelRepository : Repository<BotChannel>, IBotChannelRepositor
                 || (x.Username != null && EF.Functions.Like(x.Username, like)));
         }
 
-        return query.OrderByDescending(x => x.SyncedAt);
+        return query.OrderByDescending(x => x.SyncedAt).ThenByDescending(x => x.Id);
     }
+
+    public async Task<IReadOnlyList<BotChannel>> GetByIdsAsync(
+        int botId, IReadOnlyCollection<int> ids, CancellationToken cancellationToken)
+    {
+        return await BuildQuery(botId, null, false, null, 0)
+            .Where(channel => ids.Contains(channel.Id))
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<int> SetCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, CancellationToken cancellationToken) =>
+        ExecuteUpdateWithSqliteLockRetryAsync(token => _dbSet
+            .Where(c => ids.Contains(c.Id) && c.CategoryId != categoryId)
+            .ExecuteUpdateAsync(update => update.SetProperty(c => c.CategoryId, categoryId), token), cancellationToken);
 
     public async Task<BotChannel?> GetByTelegramIdAsync(int botId, long telegramId)
     {

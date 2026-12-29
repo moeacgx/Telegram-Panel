@@ -230,7 +230,8 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
                 };
             }
 
-            var client = new Client(Config);
+            // SDK 默认会在短期限流时等待并重发请求。让调用方收到原始等待时间，按业务暂停或提示。
+            var client = new Client(Config) { FloodRetryThreshold = 0 };
             TelegramClientProxyConfigurator.Apply(client, accountProxy);
             if (accountProxy is { Protocol: OutboundProxyProtocols.Http or OutboundProxyProtocols.Socks5 })
             {

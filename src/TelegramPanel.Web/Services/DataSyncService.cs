@@ -5,8 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TelegramPanel.Core.BatchTasks;
 using TelegramPanel.Core.Interfaces;
+using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Services.Telegram;
+using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 
 namespace TelegramPanel.Web.Services;
@@ -24,8 +26,6 @@ public class DataSyncService
     };
 
     private readonly AccountManagementService _accountManagement;
-    private readonly ChannelManagementService _channelManagement;
-    private readonly GroupManagementService _groupManagement;
     private readonly IChannelService _channelService;
     private readonly IGroupService _groupService;
     private readonly AccountTelegramToolsService _telegramTools;
@@ -36,8 +36,6 @@ public class DataSyncService
 
     public DataSyncService(
         AccountManagementService accountManagement,
-        ChannelManagementService channelManagement,
-        GroupManagementService groupManagement,
         IChannelService channelService,
         IGroupService groupService,
         AccountTelegramToolsService telegramTools,
@@ -47,8 +45,6 @@ public class DataSyncService
         ILogger<DataSyncService> logger)
     {
         _accountManagement = accountManagement;
-        _channelManagement = channelManagement;
-        _groupManagement = groupManagement;
         _channelService = channelService;
         _groupService = groupService;
         _telegramTools = telegramTools;
@@ -100,7 +96,7 @@ public class DataSyncService
         await SyncTaskCreationGate.WaitAsync(cancellationToken);
         try
         {
-            var activeTask = await FindActiveAccountSyncTaskAsync();
+            var activeTask = await _taskManagement.FindActiveTaskAsync(BatchTaskTypes.AccountAutoSync, cancellationToken);
             if (activeTask != null)
             {
                 if (throwIfActive)
@@ -115,19 +111,6 @@ public class DataSyncService
         {
             SyncTaskCreationGate.Release();
         }
-    }
-
-    private async Task<BatchTask?> FindActiveAccountSyncTaskAsync()
-    {
-        var activeTasks = (await _taskManagement.GetTasksByStatusAsync("running"))
-            .Concat(await _taskManagement.GetTasksByStatusAsync("pending"))
-            .Concat(await _taskManagement.GetTasksByStatusAsync("paused"))
-            .Where(t => string.Equals(t.TaskType, BatchTaskTypes.AccountAutoSync, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(t => t.Status == "running" ? 0 : t.Status == "pending" ? 1 : 2)
-            .ThenBy(t => t.CreatedAt)
-            .ToList();
-
-        return activeTasks.FirstOrDefault();
     }
 
     private async Task<BatchTask> CreateTrackedTaskAsync(string trigger, CancellationToken cancellationToken)
@@ -298,7 +281,7 @@ public class DataSyncService
         CancellationToken cancellationToken,
         Func<SyncProgress, Task>? progressCallback = null)
     {
-        var account = await _accountManagement.GetAccountAsync(accountId)
+        var account = await _accountManagement.GetForOperationAsync(accountId, cancellationToken)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
 
         return await SyncAccountsAsync(new[] { account }, cancellationToken, progressCallback);
@@ -358,80 +341,28 @@ public class DataSyncService
 
             try
             {
-                // 同步频道：拉取账号当前可见的全部频道，并记录该账号在频道中的角色关系。
-                var channelInfos = await _channelService.GetVisibleChannelsAsync(account.Id, cancellationToken);
-                var keepChannelIds = new List<int>(capacity: channelInfos.Count);
-
-                foreach (var channelInfo in channelInfos)
+                var (channelInfos, groupInfos) = await ReadVisibleChatsAsync(account.Id, cancellationToken);
+                // 将跟踪实体限制在单个账号内，后续账号保存时无需重新扫描前面所有关系。
+                await using (var scope = _scopeFactory.CreateAsyncScope())
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    var channel = new Channel
-                    {
-                        TelegramId = channelInfo.TelegramId,
-                        AccessHash = channelInfo.AccessHash,
-                        Title = channelInfo.Title,
-                        Username = channelInfo.Username,
-                        IsBroadcast = channelInfo.IsBroadcast,
-                        MemberCount = channelInfo.MemberCount,
-                        About = channelInfo.About,
-                        CreatorAccountId = channelInfo.IsCreator ? account.Id : null,
-                        CreatedAt = channelInfo.CreatedAt
-                    };
-
-                    var saved = await _channelManagement.CreateOrUpdateChannelAsync(channel);
-                    keepChannelIds.Add(saved.Id);
-
-                    await _channelManagement.UpsertAccountChannelAsync(
-                        accountId: account.Id,
-                        channelId: saved.Id,
-                        isCreator: channelInfo.IsCreator,
-                        isAdmin: channelInfo.IsAdmin,
-                        syncedAtUtc: DateTime.UtcNow);
-
-                    summary.TotalChannelsSynced++;
+                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await ChatSyncPersistence.SaveAsync(db, account.Id, channelInfos, groupInfos, cancellationToken);
                 }
+                summary.TotalChannelsSynced += channelInfos.Count;
+                summary.TotalGroupsSynced += groupInfos.Count;
 
-                await _channelManagement.DeleteStaleAccountChannelsAsync(account.Id, keepChannelIds);
-
-                // 同步群组：拉取账号当前可见的全部群组，并记录该账号在群组中的角色关系。
-                var groupInfos = await _groupService.GetVisibleGroupsAsync(account.Id, cancellationToken);
-                var keepGroupIds = new List<int>(capacity: groupInfos.Count);
-
-                foreach (var groupInfo in groupInfos)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    var group = new Group
-                    {
-                        TelegramId = groupInfo.TelegramId,
-                        AccessHash = groupInfo.AccessHash,
-                        Title = groupInfo.Title,
-                        Username = groupInfo.Username,
-                        MemberCount = groupInfo.MemberCount,
-                        About = groupInfo.About,
-                        CreatorAccountId = groupInfo.IsCreator ? account.Id : null,
-                        CreatedAt = groupInfo.CreatedAt
-                    };
-
-                    var saved = await _groupManagement.CreateOrUpdateGroupAsync(group);
-                    keepGroupIds.Add(saved.Id);
-
-                    await _groupManagement.UpsertAccountGroupAsync(
-                        accountId: account.Id,
-                        groupId: saved.Id,
-                        isCreator: groupInfo.IsCreator,
-                        isAdmin: groupInfo.IsAdmin,
-                        syncedAtUtc: DateTime.UtcNow);
-
-                    summary.TotalGroupsSynced++;
-                }
-
-                await _groupManagement.DeleteStaleAccountGroupsAsync(account.Id, keepGroupIds);
-
-                await _telegramTools.EnsureEstimatedRegistrationAsync(account.Id, cancellationToken);
+                if (!account.EstimatedRegistrationAt.HasValue && !account.EstimatedRegistrationCheckedAtUtc.HasValue)
+                    await _telegramTools.EnsureEstimatedRegistrationAsync(account.Id, cancellationToken);
 
                 await MarkAccountSyncSucceededAsync(account);
+            }
+            catch (Exception ex) when (ex.GetBaseException() is TL.RpcException flood && TelegramRpcErrorTranslator.IsFloodWait(flood))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                accountFailed = true;
+                var message = TelegramRpcErrorTranslator.FloodWaitMessage("同步频道和群组", flood);
+                summary.AccountFailures.Add((account.Id, account.Phone, message));
+                _logger.LogWarning("账号 {AccountId} {Reason}", account.Id, message);
             }
             catch (Exception ex)
             {
@@ -528,6 +459,17 @@ public class DataSyncService
         }
 
         return summary;
+    }
+
+    private async Task<(List<ChannelInfo> Channels, List<GroupInfo> Groups)> ReadVisibleChatsAsync(
+        int accountId, CancellationToken cancellationToken)
+    {
+        if (_channelService is ChannelService channels && _groupService is GroupService groups)
+            return await channels.GetVisibleChatsAsync(accountId, groups, cancellationToken);
+
+        // 兼容自行实现频道或群组接口的宿主。
+        return (await _channelService.GetVisibleChannelsAsync(accountId, cancellationToken),
+            await _groupService.GetVisibleGroupsAsync(accountId, cancellationToken));
     }
 
     private static SyncFailureItem ToFailureItem((int AccountId, string Phone, string Error) failure)

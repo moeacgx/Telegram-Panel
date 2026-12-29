@@ -175,6 +175,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 
 设备指纹页可保存默认画像；手动登录页、导入页和账号详情页可为单次登录/导入或单个账号选择画像，留空表示跟随系统默认。新手机号登录、二维码登录、Session/StringSession/TData 导入会把当时选定的 key 保存到账号；已有账号继续使用其已保存的 key。画像只控制 Telegram 客户端的 `app_version`、`device_model`、`system_version`、语言字段，不改变 API ID/Hash 或代理出口。
 
+当前开发版在设备指纹页单独保存 `Telegram:DefaultDeviceProfileKey`。改变默认画像会清理客户端池，
+再次选择同一个有效值可直接完成。登录页与导入页通过画像接口同时读取可用 API 状态。
+
 成功判据：刷新设备指纹页仍显示默认画像；手动登录和导入账号后账号详情显示所选画像；账号详情保存后重新打开仍显示所选画像；下一次客户端创建日志/Telegram 授权显示对应设备字段。失败时检查 key 是否启用、`appsettings.local.json` 权限和 `DeviceProfileKey` 数据库列；不要手工删除账号 Session。回滚到不含该迁移的版本前，先把账号画像改回默认并备份数据库；旧版会忽略该列，但需要按项目启动迁移兼容策略执行。
 
 ### 批量操作间隔与并发

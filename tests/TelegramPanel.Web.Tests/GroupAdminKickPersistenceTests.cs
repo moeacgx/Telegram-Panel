@@ -213,6 +213,7 @@ public sealed class GroupAdminKickPersistenceTests
     internal sealed class StubGroupService : IGroupService
     {
         public List<(string? Title, string? About)> ProfileUpdates { get; } = [];
+        public List<(bool IsPublic, string? Username)> VisibilityUpdates { get; } = [];
         public int CreatedGroups { get; private set; }
         public GroupAdminRemovalResult Result { get; init; } = new(false, false, false, false, "未设置结果");
         public int? LastAccountId { get; private set; }
@@ -259,7 +260,11 @@ public sealed class GroupAdminKickPersistenceTests
             ProfileUpdates.Add((title, about));
             return Task.FromResult(true);
         }
-        public Task<bool> SetGroupVisibilityAsync(int accountId, long groupId, bool isPublic, string? username = null) => throw new NotSupportedException();
+        public Task<bool> SetGroupVisibilityAsync(int accountId, long groupId, bool isPublic, string? username = null)
+        {
+            VisibilityUpdates.Add((isPublic, username));
+            return Task.FromResult(true);
+        }
         public Task<bool> SetGroupPhotoAsync(int accountId, long groupId, Stream fileStream, string fileName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

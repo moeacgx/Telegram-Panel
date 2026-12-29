@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -25,6 +26,27 @@ public sealed class AdminAuthHttpSecurityTests
     private const string SpaIndex = "<!doctype html><html><body><div id=app></div></body></html>";
     private const string SpaScript = "window.panelReady = true;";
     private const string SpaStyle = "body { color: black; }";
+
+    [Fact]
+    public async Task Spa_CompressesNegotiatedAssetsOnly()
+    {
+        await using var host = await SecurityHost.StartAsync();
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip");
+        foreach (var (path, body) in new[] { ("index-test.js", SpaScript), ("index-test.css", SpaStyle) })
+        {
+            using var response = await client.GetAsync($"/ui/assets/{path}");
+            Assert.Contains("gzip", response.Content.Headers.ContentEncoding);
+            Assert.Contains("Accept-Encoding", response.Headers.Vary);
+            Assert.True(response.Headers.CacheControl?.Public);
+            using var gzip = new GZipStream(await response.Content.ReadAsStreamAsync(), CompressionMode.Decompress);
+            using var reader = new StreamReader(gzip);
+            Assert.Equal(body, await reader.ReadToEndAsync());
+        }
+
+        using var identity = await client.GetAsync("/api/panel/auth/me");
+        Assert.Empty(identity.Content.Headers.ContentEncoding);
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -317,6 +339,7 @@ public sealed class AdminAuthHttpSecurityTests
                 EnvironmentName = "Testing", ContentRootPath = directory
             });
             builder.Logging.ClearProviders();
+            builder.Services.AddPanelSpaCompression();
             builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {

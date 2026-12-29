@@ -156,8 +156,10 @@
                   <input tabindex="-1" autocomplete="current-password" name="password" type="password" />
                 </div>
                 <el-form-item label="系统账号已保存二级密码">
-                  <el-select
+                  <OperationAccountSelect
                     v-model="qrStoredAccountId"
+                    :accounts="storedAccounts"
+                    show-phone
                     class="full"
                     filterable
                     clearable
@@ -165,26 +167,7 @@
                     placeholder="可选：选择系统中已有账号"
                     @visible-change="onStoredAccountSelectVisible"
                     @change="onQrStoredAccountChanged"
-                  >
-                    <template #label="{ label, value }">
-                      <span v-if="findStoredAccount(value)" class="tg-identity compact select-identity">
-                        <TelegramAvatar kind="account" :id="Number(value)" :name="accountAvatarName(findStoredAccount(value))" :size="24" />
-                        <span class="select-label-text">{{ label }}</span>
-                      </span>
-                      <span v-else class="select-label-text">{{ label }}</span>
-                    </template>
-                    <el-option
-                      v-for="account in storedAccounts"
-                      :key="account.id"
-                      :label="accountLabel(account)"
-                      :value="account.id"
-                    >
-                      <div class="tg-identity compact option-identity">
-                        <TelegramAvatar kind="account" :id="account.id" :name="accountAvatarName(account)" :size="24" />
-                        <span class="option-label-text">{{ accountLabel(account) }}</span>
-                      </div>
-                    </el-option>
-                  </el-select>
+                  />
                   <div class="muted mt-2">扫码登录无法提前识别手机号，选择对应账号后会带入系统已保存的二级密码。</div>
                 </el-form-item>
                 <el-alert
@@ -366,15 +349,16 @@
 
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { panelApi } from '@/api/panel'
 import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
 import type {
-  AccountDetail,
+  AccountIdentity,
   AccountListItem,
   AccountLoginResponse,
   AccountProxyStrategy,
@@ -404,8 +388,7 @@ const qrStatus = ref('idle')
 const qrMessage = ref('')
 const qrExpiresAt = ref<string | null>(null)
 const qrPassword = ref('')
-const qrPolling = ref(false)
-const storedAccounts = ref<AccountListItem[]>([])
+const storedAccounts = shallowRef<AccountIdentity[]>([])
 const storedAccountsLoading = ref(false)
 const storedAccountsLoaded = ref(false)
 const qrStoredAccountId = ref<number | null>(null)
@@ -423,6 +406,8 @@ const warpRequestId = ref('')
 const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const deviceProfileKey = ref('')
 let qrTimer: number | undefined
+let qrGeneration = 0
+let renderedQrUrl = ''
 
 const modeOptions = [
   { label: '扫码登录', value: 'qr' },
@@ -587,24 +572,11 @@ async function next() {
 
 async function loadTelegramApiStatus() {
   try {
-    const settings = await panelApi.settings()
-    deviceProfiles.value = settings.telegram.deviceProfiles || []
-    if (!deviceProfileKey.value) {
-      deviceProfileKey.value = settings.telegram.defaultDeviceProfileKey || deviceProfiles.value[0]?.key || ''
-    }
-    const apiId = (settings.telegram.apiId || '').trim()
-    const apiHash = (settings.telegram.apiHash || '').trim()
-    const enabledProfile = (settings.telegram.profiles || []).find((profile) => {
-      const profileApiId = (profile.apiId || '').trim()
-      const profileApiHash = (profile.apiHash || '').trim()
-      return profile.enabled && !!profileApiId && !!profileApiHash
-    })
-    const profileApiId = (enabledProfile?.apiId || '').trim()
-    const effectiveApiIdFromSettings = (settings.telegram.effectiveApiId || settings.system.effectiveApiId || '').trim()
-    effectiveApiId.value = ((effectiveApiIdFromSettings !== '0' ? effectiveApiIdFromSettings : '') || (apiId !== '0' ? apiId : '') || profileApiId || '').trim()
-    telegramApiConfigured.value = typeof settings.telegram.hasUsableApi === 'boolean'
-      ? settings.telegram.hasUsableApi
-      : ((!!apiId && apiId !== '0' && !!apiHash) || !!enabledProfile)
+    const data = await panelApi.deviceProfiles()
+    deviceProfiles.value = data.items
+    if (!deviceProfileKey.value) deviceProfileKey.value = data.defaultKey || data.items[0]?.key || ''
+    effectiveApiId.value = data.effectiveApiId === '0' ? '' : data.effectiveApiId
+    telegramApiConfigured.value = data.hasUsableApi
   } catch {
     telegramApiConfigured.value = true
   } finally {
@@ -623,6 +595,7 @@ async function startQrLogin() {
   logging.value = true
   try {
     stopQrPolling()
+    const generation = qrGeneration
     // 重新生成二维码必须携带原登录 ID，让服务端复用已经冻结的代理状态。
     // 若先调用取消接口，独立 WARP/Resin 身份会被释放并重建，导致登录中途更换出口。
     const existingLoginId = qrLoginId.value
@@ -639,43 +612,33 @@ async function startQrLogin() {
       deviceProfileKey: deviceProfileKey.value || null,
       ...selectedProxyPayload(),
     })
-    await handleQrResponse(response)
-    if (response.status === 'pending') startQrPolling()
+    await handleQrResponse(response, generation)
   } finally {
     logging.value = false
   }
 }
 
 async function pollQrLogin() {
+  qrTimer = undefined
   if (qrLoginId.value <= 0) return
+  const generation = qrGeneration
   try {
     const response = await panelApi.pollAccountQrLogin(qrLoginId.value)
-    await handleQrResponse(response)
-    if (['authorized', 'failed', 'expired', 'password'].includes(response.status)) {
-      stopQrPolling()
-    }
+    await handleQrResponse(response, generation)
   } catch {
-    stopQrPolling()
+    if (generation === qrGeneration) stopQrPolling()
   }
-}
-
-function startQrPolling() {
-  stopQrPolling()
-  qrPolling.value = true
-  qrTimer = window.setInterval(() => {
-    void pollQrLogin()
-  }, 2500)
 }
 
 function stopQrPolling() {
-  if (qrTimer) {
-    window.clearInterval(qrTimer)
-    qrTimer = undefined
-  }
-  qrPolling.value = false
+  qrGeneration++
+  window.clearTimeout(qrTimer)
+  qrTimer = undefined
+  renderedQrUrl = ''
 }
 
 async function submitQrPassword() {
+  if (logging.value) return
   if (qrLoginId.value <= 0) {
     ElMessage.warning('扫码登录会话已失效，请重新生成二维码')
     return
@@ -687,8 +650,9 @@ async function submitQrPassword() {
 
   logging.value = true
   try {
+    const generation = qrGeneration
     const response = await panelApi.submitAccountQrLoginPassword(qrLoginId.value, qrPassword.value, saveQrPasswordToSystem.value)
-    await handleQrResponse(response)
+    await handleQrResponse(response, generation)
   } finally {
     logging.value = false
   }
@@ -700,27 +664,15 @@ function normalizePhoneDigits(value?: string | null) {
   return digits
 }
 
-function accountLabel(account: AccountListItem | AccountDetail) {
-  const nickname = account.nickname ? ` / ${account.nickname}` : ''
-  const username = account.username ? ` / @${account.username}` : ''
-  return `#${account.displayNumber} ${account.displayPhone}${nickname}${username}`
-}
-
-function accountAvatarName(account?: AccountListItem | AccountDetail) {
-  return account ? account.nickname || account.username || account.displayPhone || '' : ''
-}
-
-function findStoredAccount(value: unknown) {
-  const id = Number(value)
-  return storedAccounts.value.find((account) => account.id === id)
+function accountAvatarName(account: AccountIdentity) {
+  return account.nickname || account.username || account.displayPhone || ''
 }
 
 async function ensureStoredAccountsLoaded() {
   if (storedAccountsLoaded.value || storedAccountsLoading.value) return
   storedAccountsLoading.value = true
   try {
-    const result = await panelApi.accounts({ page: 1, pageSize: 500 })
-    storedAccounts.value = result.items
+    storedAccounts.value = await panelApi.loginAccountOptions()
     storedAccountsLoaded.value = true
   } finally {
     storedAccountsLoading.value = false
@@ -733,11 +685,15 @@ function onStoredAccountSelectVisible(visible: boolean) {
 
 async function onQrStoredAccountChanged(value: number | null) {
   qrStoredAccountId.value = value || null
+  if (qrPasswordSource.value) qrPassword.value = ''
   qrPasswordSource.value = ''
-  if (!qrStoredAccountId.value) return
+  if (!value) return
 
+  const generation = qrGeneration
+  const previous = qrPassword.value
   try {
-    const account = await panelApi.account(qrStoredAccountId.value)
+    const account = await panelApi.account(value)
+    if (generation !== qrGeneration || value !== qrStoredAccountId.value || previous !== qrPassword.value) return
     if (!account.twoFactorPassword?.trim()) {
       ElMessage.warning('该账号没有保存二级密码')
       return
@@ -746,7 +702,9 @@ async function onQrStoredAccountChanged(value: number | null) {
     qrPassword.value = account.twoFactorPassword
     qrPasswordSource.value = `已从系统账号 ${account.displayPhone} 带入已保存的二级密码`
   } catch {
-    ElMessage.warning('读取账号已保存二级密码失败')
+    if (generation === qrGeneration && value === qrStoredAccountId.value) {
+      ElMessage.warning('读取账号已保存二级密码失败')
+    }
   }
 }
 
@@ -774,22 +732,31 @@ async function prefillPhonePasswordFromStoredAccount() {
   }
 }
 
-async function handleQrResponse(response: AccountQrLoginResponse) {
+async function handleQrResponse(response: AccountQrLoginResponse, generation: number) {
+  if (generation !== qrGeneration) return
   qrLoginId.value = response.loginId
   qrStatus.value = response.status
   qrMessage.value = response.message || ''
   qrExpiresAt.value = response.expiresAtUtc || null
 
-  if (response.qrLoginUrl) {
-    qrDataUrl.value = await QRCode.toDataURL(response.qrLoginUrl, {
-      width: 248,
-      margin: 1,
-      color: { dark: '#111827', light: '#ffffff' },
-    })
+  if (!response.success && response.status === 'pending' && qrLoginId.value > 0) {
+    if (response.qrLoginUrl && response.qrLoginUrl !== renderedQrUrl) {
+      const image = await QRCode.toDataURL(response.qrLoginUrl, {
+        width: 248,
+        margin: 1,
+        color: { dark: '#111827', light: '#ffffff' },
+      })
+      if (generation !== qrGeneration) return
+      renderedQrUrl = response.qrLoginUrl
+      qrDataUrl.value = image
+    }
+    // 只在上一次轮询和二维码绘制都结束后，再安排下一次请求。
+    qrTimer = window.setTimeout(pollQrLogin, 2500)
+    return
   }
 
+  stopQrPolling()
   if (response.success) {
-    stopQrPolling()
     savedAccount.value = response.account || null
     qrStatus.value = 'authorized'
     qrMessage.value = response.message || '扫码登录成功'
@@ -800,13 +767,7 @@ async function handleQrResponse(response: AccountQrLoginResponse) {
   }
 
   if (response.status === 'password') {
-    void ensureStoredAccountsLoaded()
     ElMessage.info(response.message || '请输入两步验证密码')
-    return
-  }
-
-  if (response.status === 'pending' && qrLoginId.value > 0 && !qrPolling.value) {
-    startQrPolling()
     return
   }
 
@@ -1169,23 +1130,6 @@ onMounted(async () => {
 
 .success-account {
   text-align: left;
-}
-
-.select-label-text,
-.option-label-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.select-identity {
-  max-width: 100%;
-  overflow: hidden;
-}
-
-.option-identity {
-  height: 34px;
 }
 
 .login-api-warning {
