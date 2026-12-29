@@ -11,7 +11,9 @@ namespace TelegramPanel.Web.OpenApi;
 
 internal static class OpenApiEndpoints
 {
-    private sealed record TokenRequest(string? Name, int[]? AccountIds, string[]? Scopes, bool PanelAdmin = false);
+    private sealed record TokenRequest(string? Name, int[]? AccountIds, string[]? Scopes, bool PanelAdmin = false,
+        OpenMessageTargetDto[]? MessageTargets = null, OpenReplyPolicy? ReplyPolicy = null);
+    private sealed record ReplyPauseRequest(bool? Paused);
 
     public static void MapAccessTokens(this RouteGroupBuilder secured)
     {
@@ -43,17 +45,37 @@ internal static class OpenApiEndpoints
             var name = input.Name?.Trim();
             var ids = input.AccountIds?.Distinct().ToArray() ?? [];
             var scopes = input.Scopes?.Distinct().ToArray() ?? [];
-            if (string.IsNullOrEmpty(name) || name.Length > 64 || ids.Length == 0 || !scopes.Contains("accounts:read")
+            if (string.IsNullOrEmpty(name) || name.Length > 64 || ids.Length == 0 || ids.Any(id => id <= 0) || !scopes.Contains("accounts:read")
                 || scopes.Any(s => s == null || !OpenCatalog.Scopes.ContainsKey(s)))
                 return Results.BadRequest(new { message = "请输入 1 至 64 字的名称，选择账号和有效权限（含查看账号）" });
-            var bindings = await db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id) && a.UserId > 0)
-                .ToDictionaryAsync(a => a.Id, a => a.UserId, ct);
-            if (bindings.Count != ids.Length)
+            var accounts = await OpenTokenStore.ReadAccountsAsync(db, ids, ct);
+            if (accounts.Count != ids.Length)
                 return Results.BadRequest(new { message = "所选账号已变化或缺少 Telegram 用户 ID，请刷新账号状态" });
             if (scopes.Contains(OpenPanelOperations.Scope) &&
                 (!input.PanelAdmin || await db.Accounts.AnyAsync(a => !ids.Contains(a.Id), ct)))
                 return Results.BadRequest(new { message = "面板业务管理需要单独启用，并授权全部账号。请确认所有账号都有有效的 Telegram 用户 ID" });
-            return Results.Ok(new { token = store.Create(name, bindings, scopes) });
+            try
+            {
+                var targets = await OpenMessageAccess.BindAsync(db, accounts, scopes, input.MessageTargets, input.ReplyPolicy, ct);
+                var bindings = accounts.ToDictionary(pair => pair.Key, pair => pair.Value.UserId);
+                return Results.Ok(new { token = store.Create(name, bindings, scopes, targets, input.ReplyPolicy) });
+            }
+            catch (OpenApiException error) when (error.Status == 400)
+            {
+                return Results.BadRequest(new { message = error.Message });
+            }
+        });
+        group.MapPost("/{id}/reply-pause", (string id, ReplyPauseRequest input, OpenTokenStore store) =>
+        {
+            if (input.Paused is not bool paused) return Results.BadRequest(new { message = "请指定 paused 为 true 或 false" });
+            if (!store.SetReplyPaused(id, paused)) return Results.NotFound(new { message = "找不到已启用受限自动回复的有效令牌" });
+            return Results.Ok(new { success = true });
+        });
+        group.MapPost("/reply-pause", (ReplyPauseRequest input, OpenTokenStore store) =>
+        {
+            if (input.Paused is not bool paused) return Results.BadRequest(new { message = "请指定 paused 为 true 或 false" });
+            store.SetReplyPaused(paused);
+            return Results.Ok(new { success = true });
         });
         group.MapPost("/{id}/revoke", async (string id, OpenTokenStore store, AppDbContext db) =>
         {
