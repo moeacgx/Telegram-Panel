@@ -66,6 +66,8 @@ let searchToken = 0
 let profileRevision = 0
 let disposed = false
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let lastStatusRead = 0
+let lastProfiles = ''
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试'
@@ -96,23 +98,30 @@ function upsert(profile: WgcfProfile) {
     ...current,
     profiles: [...current.profiles.filter((item) => item.profile !== profile.profile), profile],
   }
+  lastProfiles = JSON.stringify(status.value.profiles)
   emit('state', status.value, loadError.value)
   emit('changed')
 }
 
-async function loadStatus() {
+async function loadStatus(fromPoll = false) {
   if (loading.value || disposed) return
+  lastStatusRead = Date.now()
   loading.value = true
   const revision = profileRevision
   try {
     const next = await panelApi.wgcfStatus()
     // 轮询开始后的操作响应优先，避免旧快照抹掉刚创建或恢复的出口。
     if (disposed || revision !== profileRevision) return
-    const changed = JSON.stringify(status.value?.profiles) !== JSON.stringify(next.profiles)
+    const previous = status.value
+    const snapshot = JSON.stringify(next.profiles)
+    const changed = lastProfiles !== snapshot
+    if (!changed && !loadError.value && previous?.available === next.available && previous.reason === next.reason) return
+    lastProfiles = snapshot
     status.value = next
     loadError.value = ''
     emit('state', next, '')
-    if (changed) emit('changed')
+    // 首屏和手动刷新时父页面已在读取代理列表。
+    if (fromPoll && changed) emit('changed')
   } catch (error) {
     if (!disposed) {
       loadError.value = errorMessage(error)
@@ -239,7 +248,9 @@ async function bindAccount() {
 onMounted(() => {
   void loadStatus()
   pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && !loadError.value && !createDialog.running && busyProfiles.size === 0 && !bindDialog.running) void loadStatus()
+    if (document.visibilityState !== 'visible' || loadError.value || createDialog.running || busyProfiles.size || bindDialog.running) return
+    const transitioning = profiles.value.some(profile => profile.phase === 'creating' || profile.phase === 'starting')
+    if (transitioning || Date.now() - lastStatusRead >= 30_000) void loadStatus(true)
   }, 3000)
 })
 

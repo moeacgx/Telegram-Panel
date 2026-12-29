@@ -297,6 +297,14 @@ public class BotManagementService
         return await _botChannelRepository.GetForBotAsync(botId, categoryId);
     }
 
+    public Task<IReadOnlyList<BotChannel>> GetSelectedChatsAsync(
+        int botId, IReadOnlyCollection<int> ids, CancellationToken cancellationToken) =>
+        _botChannelRepository.GetByIdsAsync(botId, ids, cancellationToken);
+
+    public Task<Dictionary<long, string?>> GetInviteTargetsAsync(
+        int botId, IReadOnlyList<long>? telegramIds, CancellationToken cancellationToken) =>
+        _botChannelRepository.GetInviteTargetsAsync(botId, telegramIds, cancellationToken);
+
     public async Task<BotChannel?> GetChannelByTelegramIdAsync(int botId, long telegramId)
     {
         return await _botChannelRepository.GetByTelegramIdAsync(botId, telegramId);
@@ -379,8 +387,7 @@ public class BotManagementService
         if (botIdSet.Count == 0)
             return Array.Empty<Bot>();
 
-        var bots = (await _botRepository.GetAllAsync())
-            .Where(x => botIdSet.Contains(x.Id))
+        var bots = (await _botRepository.FindAsync(x => botIdSet.Contains(x.Id)))
             .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -428,6 +435,9 @@ public class BotManagementService
         await _botChannelRepository.UpdateAsync(ch);
         return ch.StatusDescription;
     }
+
+    public Task<int> SetChannelCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, CancellationToken cancellationToken) =>
+        _botChannelRepository.SetCategoriesAsync(ids, categoryId, cancellationToken);
 
     public async Task SetChannelCategoryAsync(int botChannelId, int? categoryId)
     {

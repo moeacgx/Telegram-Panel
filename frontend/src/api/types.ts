@@ -799,7 +799,7 @@ export interface DataDictionaryItem {
   createdAt: string
 }
 
-export interface DataDictionary {
+export interface DataDictionarySummary {
   id: number
   name: string
   displayName: string
@@ -811,6 +811,9 @@ export interface DataDictionary {
   enabledItemCount: number
   createdAt: string
   updatedAt: string
+}
+
+export interface DataDictionary extends DataDictionarySummary {
   items: DataDictionaryItem[]
 }
 
@@ -998,12 +1001,15 @@ export interface BotChatOption {
   memberCount: number
 }
 
-export interface OperationAccount {
+export interface AccountIdentity {
   id: number
   displayNumber: number
   displayPhone: string
   nickname?: string | null
   username?: string | null
+}
+
+export interface OperationAccount extends AccountIdentity {
   isActive: boolean
   categoryId?: number | null
   categoryName?: string | null
@@ -1053,6 +1059,9 @@ export interface ChannelListItem {
   accounts: ChatMembershipAccount[]
   warning?: string | null
 }
+
+export type ChatAssignmentOption = Pick<GroupListItem,
+  'id' | 'title' | 'username' | 'syncedAt' | 'creatorAccountId' | 'creatorDisplayPhone' | 'categoryId' | 'categoryName'>
 
 export interface GroupListItem {
   id: number
@@ -1108,6 +1117,7 @@ export interface SyncResult {
   totalChannelsSynced: number
   totalGroupsSynced: number
   failures: SyncFailure[]
+  skippedAccounts: number
   message: string
 }
 

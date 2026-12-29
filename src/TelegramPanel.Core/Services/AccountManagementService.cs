@@ -49,6 +49,16 @@ public class AccountManagementService
         return account;
     }
 
+    public async Task<Account?> GetForOperationAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var account = await _accountRepository.GetForOperationAsync(id, cancellationToken);
+        FormatPhoneForDisplay(account);
+        return account;
+    }
+
+    public Task<int> SetCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, bool replaceAssignments, CancellationToken cancellationToken) =>
+        _accountRepository.SetCategoriesAsync(ids, categoryId, replaceAssignments, cancellationToken);
+
     public async Task<Account?> GetAccountByPhoneAsync(string phone)
     {
         var digits = PhoneNumberFormatter.NormalizeToDigits(phone);
@@ -453,7 +463,7 @@ public class AccountManagementService
 
     public async Task SetAccountActiveStatusAsync(int accountId, bool isActive)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.IsActive = isActive;
@@ -463,7 +473,7 @@ public class AccountManagementService
 
     public async Task UpdateLastSyncTimeAsync(int accountId)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.LastSyncAt = DateTime.UtcNow;
@@ -473,7 +483,7 @@ public class AccountManagementService
 
     public async Task UpdateAccountCategoryAsync(int accountId, int? categoryId)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.CategoryId = categoryId;

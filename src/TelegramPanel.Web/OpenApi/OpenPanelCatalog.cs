@@ -89,7 +89,7 @@ internal sealed record PanelAction(RouteEndpoint Endpoint, string Key, string Ti
         }
         if (Download)
         {
-            query["ids"] = "逗号分隔的面板 ID";
+            query["ids"] = "逗号分隔的 Telegram ID";
             if (route.GetParameter("botId") == null) query["accountId"] = "int";
         }
         return query;

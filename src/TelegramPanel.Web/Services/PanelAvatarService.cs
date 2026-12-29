@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Net.Http.Headers;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
@@ -40,7 +42,11 @@ public sealed class PanelAvatarService(
             return Results.NotFound();
 
         var bytes = await service.ReadAsync(kind, id, userId, cancellationToken);
-        return bytes is { Length: > 0 } ? Results.File(bytes, "image/jpeg") : Results.NoContent();
+        if (bytes is not { Length: > 0 }) return Results.NoContent();
+
+        // 保留每次鉴权与来源检查，头像内容相同时浏览器可以直接复用本地副本。
+        var tag = new EntityTagHeaderValue($"\"{Convert.ToHexString(SHA256.HashData(bytes))}\"");
+        return Results.File(bytes, "image/jpeg", entityTag: tag);
     }
 
     private async Task<byte[]?> ReadAsync(string kind, int id, long? userId, CancellationToken token)
@@ -51,7 +57,15 @@ public sealed class PanelAvatarService(
         switch (kind)
         {
             case "account":
-                var account = await db.Accounts.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, token);
+                var account = await db.Accounts.AsNoTracking().Where(x => x.Id == id)
+                    .Select(x => new Account
+                    {
+                        IsActive = x.IsActive,
+                        LastSyncAt = x.LastSyncAt,
+                        TelegramStatusCheckedAtUtc = x.TelegramStatusCheckedAtUtc,
+                        TelegramStatusSummary = x.TelegramStatusSummary,
+                        TelegramStatusDetails = x.TelegramStatusDetails
+                    }).FirstOrDefaultAsync(token);
                 if (account == null)
                     return null;
                 if (!account.IsActive || DataSyncService.HasUnusableSession(account))
@@ -62,7 +76,8 @@ public sealed class PanelAvatarService(
                     ct => accounts.DownloadAvatarAsync(id, null, null, ct), token);
 
             case "bot":
-                var bot = await db.Bots.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, token);
+                var bot = await db.Bots.AsNoTracking().Where(x => x.Id == id)
+                    .Select(x => new { x.Token, x.IsActive, x.LastSyncAt, x.CreatedAt }).FirstOrDefaultAsync(token);
                 if (bot == null)
                     return null;
                 // 更换令牌可能指向另一个机器人。只使用数字前缀区分身份，不缓存令牌。
@@ -76,7 +91,7 @@ public sealed class PanelAvatarService(
                     ct => bots.DownloadAvatarAsync(bot.Token, null, botUserId, ct), token);
 
             case "bot-channel":
-                var chat = await db.BotChannels.AsNoTracking().Where(x => x.Id == id)
+                var chat = await db.BotChannels.AsNoTracking().AsSingleQuery().Where(x => x.Id == id)
                     .Select(x => new
                     {
                         x.TelegramId, x.IsBroadcast, x.SyncedAt,
@@ -97,7 +112,8 @@ public sealed class PanelAvatarService(
                     (source, ct) => bots.DownloadAvatarAsync(tokens[source], chat.TelegramId, null, ct), token);
 
             case "channel":
-                var channel = await db.Channels.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, token);
+                var channel = await db.Channels.AsNoTracking().Where(x => x.Id == id)
+                    .Select(x => new { x.TelegramId, x.SyncedAt, x.CreatorAccountId }).FirstOrDefaultAsync(token);
                 if (channel == null)
                     return null;
                 var subscribers = db.AccountChannels.Where(m => m.ChannelId == id)
@@ -106,7 +122,8 @@ public sealed class PanelAvatarService(
                     channel.CreatorAccountId, subscribers, token);
 
             case "group":
-                var group = await db.Groups.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, token);
+                var group = await db.Groups.AsNoTracking().Where(x => x.Id == id)
+                    .Select(x => new { x.TelegramId, x.SyncedAt, x.CreatorAccountId }).FirstOrDefaultAsync(token);
                 if (group == null)
                     return null;
                 var members = db.AccountGroups.Where(m => m.GroupId == id)

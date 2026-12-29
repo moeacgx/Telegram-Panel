@@ -2,6 +2,7 @@
   <el-dropdown
     trigger="click"
     placement="bottom-end"
+    :persistent="false"
     :disabled="disabled"
     max-height="min(520px, 48vh)"
     @command="emit('command', String($event))"

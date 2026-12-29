@@ -34,7 +34,8 @@ test('独立模块任务编辑时携带任务 ID 返回模块页面', () => {
 })
 
 test('私信任务使用宿主原生配置表单', () => {
-  assert.match(tasksSource, /import DirectMessagingTaskConfigForm from '@\/components\/DirectMessagingTaskConfigForm\.vue'/)
+  assert.match(tasksSource, /const DirectMessagingTaskConfigForm = defineAsyncComponent\(\{\s*loader: \(\) => import\('@\/components\/DirectMessagingTaskConfigForm\.vue'\)/)
+  assert.match(tasksSource, /const TaskConfigForm = defineAsyncComponent\(\{\s*loader: \(\) => import\('@\/components\/TaskConfigForm\.vue'\)/)
   assert.match(tasksSource, /function isDirectMessagingTask\(taskType: string\) \{\s*return taskType === 'direct_message\.live' \|\| taskType === 'direct_message\.batch'/)
   assert.match(tasksSource, /<DirectMessagingTaskConfigForm\s+v-if="isDirectMessagingTask\(createDialog\.form\.taskType\)"/)
   assert.match(tasksSource, /<DirectMessagingTaskConfigForm\s+v-if="isDirectMessagingTask\(editTaskDialog\.form\.taskType\)"/)

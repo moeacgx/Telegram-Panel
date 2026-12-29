@@ -49,6 +49,21 @@ public sealed class BatchTaskBackgroundServiceCancellationTests
     }
 
     [Fact]
+    public async Task 批量操作中途限流保留已处理数和失败数()
+    {
+        using var harness = CreateHarness();
+        harness.Repository.Seed(new BatchTask { Id = 1, TaskType = "test", Total = 10 });
+        harness.Handler.FailAfterProgress = true;
+        var lease = await harness.Control.TryStartExecutionAsync(1, CancellationToken.None);
+        Assert.NotNull(lease);
+        await InvokeRunTaskAsync(harness.Service, 1, lease!, CancellationToken.None);
+        var task = await harness.Repository.GetFreshByIdAsync(1);
+        Assert.Equal("failed", task!.Status);
+        Assert.Equal(7, task.Completed);
+        Assert.Equal(2, task.Failed);
+    }
+
+    [Fact]
     public async Task 并发设置热更新后会启动额外等待任务()
     {
         using var harness = CreateHarness(
@@ -244,6 +259,7 @@ public sealed class BatchTaskBackgroundServiceCancellationTests
         }
 
         public string TaskType => "test";
+        public bool FailAfterProgress { get; set; }
         public int CallCount => Volatile.Read(ref _callCount);
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -256,6 +272,11 @@ public sealed class BatchTaskBackgroundServiceCancellationTests
         {
             Interlocked.Increment(ref _callCount);
             Started.TrySetResult();
+            if (FailAfterProgress)
+            {
+                await host.UpdateProgressAsync(7, 2, cancellationToken);
+                throw new InvalidOperationException("FLOOD_WAIT_15");
+            }
             if (_waitForRelease)
                 await AllowReturn.Task;
         }

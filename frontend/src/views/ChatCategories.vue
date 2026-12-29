@@ -52,9 +52,8 @@
           :disabled="resourceLoading || saving"
           filterable
           @change="loadResources"
-        >
-          <el-option label="全部账号" :value="0" />
-        </OperationAccountSelect>
+          default-label="全部账号"
+        />
         <el-button :icon="Refresh" :loading="resourceLoading" :disabled="saving" @click="loadResources">刷新</el-button>
       </div>
       <el-alert
@@ -86,7 +85,7 @@
             <span v-if="row.username" class="muted">@{{ row.username }}</span>
             <span class="muted">{{ row.creatorDisplayPhone || (row.creatorAccountId ? '账号 ' + row.creatorAccountId : '非系统创建') }}</span>
           </span>
-          <span class="binding-category">{{ rowCategoryName(row) || '未分类' }}</span>
+          <span class="binding-category">{{ row.categoryName || '未分类' }}</span>
         </el-checkbox>
       </div>
       <el-pagination
@@ -120,16 +119,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Plus, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
-import type { ChannelListItem, GroupListItem, OperationAccount, SimpleCategory } from '@/api/types'
+import { useLatestRequest } from '@/utils/useLatestRequest'
+import type { ChatAssignmentOption, OperationAccount, SimpleCategory } from '@/api/types'
 
 type Kind = 'channel' | 'group'
-type Resource = ChannelListItem | GroupListItem
 const props = defineProps<{
   kind: Kind
   accounts: OperationAccount[]
@@ -150,9 +149,9 @@ const title = computed(() => {
 })
 
 const accountId = ref(0)
-const resourceLoading = ref(false)
+const { loading: resourceLoading, run: fetchResources } = useLatestRequest()
 const bindingList = ref<HTMLElement>()
-const resources = shallowRef<Resource[]>([])
+const resources = shallowRef<ChatAssignmentOption[]>([])
 const selectedIds = ref(new Set<number>())
 const page = ref(1)
 const pageSize = 50
@@ -211,63 +210,15 @@ function beginBinding(category: SimpleCategory) {
   return loadResources()
 }
 
-function rowCategoryId(row: Resource) {
-  return props.kind === 'channel' ? (row as ChannelListItem).groupId : (row as GroupListItem).categoryId
-}
-
-function rowCategoryName(row: Resource) {
-  return props.kind === 'channel' ? (row as ChannelListItem).groupName : (row as GroupListItem).categoryName
-}
-
-let loadVersion = 0
-onBeforeUnmount(() => { loadVersion++ })
-
-async function loadResources() {
-  const version = ++loadVersion
-  resourceLoading.value = true
+function loadResources() {
   resources.value = []
   selectedIds.value.clear()
   page.value = 1
-  try {
-    const items = await loadAllResources(accountId.value, version)
-    if (version !== loadVersion) return
+  return fetchResources(signal => panelApi.chatAssignmentOptions(props.kind, accountId.value, signal), items => {
+    if (view.value !== 'bind') return
     resources.value = items
-    selectedIds.value = new Set(items.filter(row => rowCategoryId(row) === current.value?.id).map(row => row.id))
-  } finally {
-    if (version === loadVersion) resourceLoading.value = false
-  }
-}
-
-async function loadAllResources(scopeAccountId: number, version: number) {
-  const pageSize = 500
-  const items: Resource[] = []
-  let currentPage = 1
-  let total = 0
-
-  do {
-    const params = {
-      page: currentPage,
-      pageSize,
-      accountId: scopeAccountId || null,
-      filterType: 'all',
-      membershipRole: 'all',
-      search: '',
-    }
-    const result = props.kind === 'channel'
-      ? await panelApi.channels({ ...params, groupId: -1 })
-      : await panelApi.groups({ ...params, categoryId: -1 })
-
-    if (version !== loadVersion || view.value !== 'bind') return []
-    if (!result.items.length && items.length < result.total) {
-      ElMessage.warning('列表已变化，请刷新后重新勾选')
-      return []
-    }
-    items.push(...result.items)
-    total = result.total
-    currentPage += 1
-  } while (items.length < total)
-
-  return items
+    selectedIds.value = new Set(items.filter(row => row.categoryId === current.value?.id).map(row => row.id))
+  })
 }
 
 function toggleAll() {

@@ -99,17 +99,20 @@ public sealed class PersistentModuleTaskBackgroundService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var taskManagement = scope.ServiceProvider.GetRequiredService<BatchTaskManagementService>();
+        var candidates = await taskManagement.GetEligiblePersistentTasksAsync(DateTime.UtcNow, cancellationToken);
+        if (candidates.Count == 0)
+            return false;
+
         var handlers = scope.ServiceProvider.GetServices<IModulePersistentTaskHandler>()
             .Where(handler => !string.IsNullOrWhiteSpace(handler.TaskType))
             .GroupBy(handler => handler.TaskType.Trim(), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), StringComparer.OrdinalIgnoreCase);
 
-        var pending = (await taskManagement.GetEligiblePersistentTasksAsync(DateTime.UtcNow, cancellationToken))
+        var pending = candidates
             .Where(IsOwnedPersistentTask)
             .Where(task => handlers.ContainsKey(task.TaskType))
-            .Where(task => !_runningTasks.ContainsKey(task.Id))
-            .FirstOrDefault();
+            .FirstOrDefault(task => !_runningTasks.ContainsKey(task.Id));
         if (pending == null)
             return false;
 
@@ -192,8 +195,7 @@ public sealed class PersistentModuleTaskBackgroundService : BackgroundService
                 await handlers[0].ExecuteAsync(host, executionToken);
                 executionToken.ThrowIfCancellationRequested();
 
-                var latest = await tasks.GetTaskAsync(taskId);
-                if (latest?.Status == "running")
+                if (await tasks.IsRunningAsync(taskId, executionToken))
                 {
                     await tasks.UpdateTaskRuntimeStateAsync(
                         taskId,
@@ -202,7 +204,7 @@ public sealed class PersistentModuleTaskBackgroundService : BackgroundService
                         DateTime.UtcNow,
                         false,
                         executionToken);
-                    await tasks.RequeueRunningTasksAsync(item => item.Id == taskId, executionToken);
+                    await tasks.TryRequeueAsync(taskId, executionToken);
                     _logger.LogWarning(
                         "Persistent task returned without pause; requeued: taskId={TaskId}, taskType={TaskType}",
                         taskId,
@@ -282,12 +284,8 @@ public sealed class PersistentModuleTaskBackgroundService : BackgroundService
         public string? Config => _task.Config;
         public IServiceProvider Services { get; }
 
-        public async Task<bool> IsStillRunningAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var latest = await _tasks.GetTaskAsync(_task.Id);
-            return latest?.Status == "running";
-        }
+        public Task<bool> IsStillRunningAsync(CancellationToken cancellationToken) =>
+            _tasks.IsRunningAsync(_task.Id, cancellationToken);
 
         public async Task UpdateProgressAsync(int completed, int failed, CancellationToken cancellationToken)
         {

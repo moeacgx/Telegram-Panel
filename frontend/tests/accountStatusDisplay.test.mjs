@@ -42,9 +42,10 @@ test('导入页只展示已导入账号并引导去账号列表操作', () => {
 
 test('导入和登录页使用服务端有效 API 状态', () => {
   for (const source of [accountImportSource, accountLoginSource]) {
-    assert.match(source, /settings\.telegram\.effectiveApiId \|\| settings\.system\.effectiveApiId/)
-    assert.match(source, /typeof settings\.telegram\.hasUsableApi === 'boolean'/)
-    assert.match(source, /\? settings\.telegram\.hasUsableApi/)
+    assert.match(source, /const data = await panelApi\.deviceProfiles\(\)/)
+    assert.match(source, /effectiveApiId\.value = data\.effectiveApiId === '0' \? '' : data\.effectiveApiId/)
+    assert.match(source, /telegramApiConfigured\.value = data\.hasUsableApi/)
+    assert.doesNotMatch(source, /panelApi\.settings\(\)/)
   }
 })
 

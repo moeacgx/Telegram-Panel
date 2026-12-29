@@ -309,19 +309,23 @@ public class BotTelegramService
     /// </summary>
     public async Task<string> ExportInviteLinkAsync(int botId, long channelTelegramId, CancellationToken cancellationToken)
     {
+        var channel = await _botManagement.GetChannelByTelegramIdAsync(botId, channelTelegramId)
+            ?? throw new InvalidOperationException("频道不存在或未绑定此机器人");
+        return await ExportInviteLinkAsync(botId, channel, cancellationToken);
+    }
+
+    internal async Task<string> ExportInviteLinkAsync(int botId, BotChannel channel, CancellationToken cancellationToken)
+    {
         var bot = await _botManagement.GetBotAsync(botId)
             ?? throw new InvalidOperationException($"机器人不存在：{botId}");
+        if (!bot.IsActive) throw new InvalidOperationException("该机器人已停用");
+        return BotChannel.PublicUsername(channel.Username) is { } username
+            ? $"https://t.me/{username}"
+            : await CreatePrivateInviteAsync(bot, channel.TelegramId, cancellationToken);
+    }
 
-        if (!bot.IsActive)
-            throw new InvalidOperationException("该机器人已停用");
-
-        // 优先用公开用户名（无需管理员权限）
-        var channels = await _botManagement.GetChannelsAsync(botId);
-        var found = channels.FirstOrDefault(x => x.TelegramId == channelTelegramId);
-        if (BotChannel.PublicUsername(found?.Username) is { } username)
-            return $"https://t.me/{username}";
-
-        // 私密/无用户名：需要管理员权限创建邀请链接
+    private async Task<string> CreatePrivateInviteAsync(Bot bot, long channelTelegramId, CancellationToken cancellationToken)
+    {
         var result = await _api.CallAsync(bot.Token, "createChatInviteLink", new Dictionary<string, string?>
         {
             ["chat_id"] = channelTelegramId.ToString()
@@ -620,17 +624,43 @@ public class BotTelegramService
         return ok;
     }
 
-    public async Task<IReadOnlyDictionary<long, string>> ExportInviteLinksAsync(int botId, IReadOnlyList<long> channelTelegramIds, CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<long, string>> ExportInviteLinksAsync(
+        int botId, IReadOnlyList<long>? channelTelegramIds, CancellationToken cancellationToken)
     {
+        var bot = await _botManagement.GetBotAsync(botId)
+            ?? throw new InvalidOperationException($"机器人不存在：{botId}");
+        var targets = await _botManagement.GetInviteTargetsAsync(botId, channelTelegramIds, cancellationToken);
         var map = new Dictionary<long, string>();
-        foreach (var id in channelTelegramIds.Distinct())
+        var limited = false;
+        foreach (var id in channelTelegramIds?.Distinct() ?? targets.Keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!bot.IsActive || !targets.TryGetValue(id, out var username))
+            {
+                map[id] = bot.IsActive ? "(频道不存在或未绑定此机器人)" : "(机器人已停用)";
+                continue;
+            }
+            // 公开链接可直接生成。达到限流后跳过后续需要 Telegram 写入的项目。
+            if (BotChannel.PublicUsername(username) is { } name)
+            {
+                map[id] = $"https://t.me/{name}";
+                continue;
+            }
+            if (limited)
+            {
+                map[id] = "(已限流，未执行)";
+                continue;
+            }
             try
             {
-                map[id] = await ExportInviteLinkAsync(botId, id, cancellationToken);
+                map[id] = await CreatePrivateInviteAsync(bot, id, cancellationToken);
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex) when (ex.Message.Contains("(429)") || TryGetRetryAfterSeconds(ex.Message, out _))
+            {
+                limited = true;
+                map[id] = "(Telegram 限流，请稍后重试)";
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "ExportInviteLink failed for bot {BotId} chat {ChatId}", botId, id);
                 map[id] = "(无法生成/不可见/无权限)";

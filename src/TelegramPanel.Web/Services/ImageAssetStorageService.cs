@@ -104,9 +104,9 @@ public sealed class ImageAssetStorageService
         if (assetPath.Length == 0)
             return Task.CompletedTask;
 
-        var fullPath = Path.Combine(GetStorageRootPath(), assetPath.Replace('/', Path.DirectorySeparatorChar));
         try
         {
+            var fullPath = Path.Combine(GetStorageRootPath(), assetPath.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(fullPath))
                 File.Delete(fullPath);
         }

@@ -14,7 +14,7 @@
             clearable
             class="search"
             :prefix-icon="Search"
-            @keyup.enter="load()"
+            @keyup.enter="reloadFirst"
           />
           <el-button type="primary" :icon="Refresh" :loading="loading" @click="reload">刷新列表</el-button>
         </div>
@@ -164,7 +164,6 @@
           :total="total"
           :page-sizes="[20, 50, 100, 200]"
           layout="total, sizes, prev, pager, next"
-          @change="load()"
         />
       </div>
     </el-card>
@@ -204,7 +203,7 @@
             <el-input v-model="details.form.twoFactorPassword" type="text" autocomplete="off" />
           </el-form-item>
           <el-form-item label="设备指纹">
-            <el-select v-model="details.form.deviceProfileKey" class="full" filterable>
+            <el-select v-model="details.form.deviceProfileKey" class="full" filterable :loading="profilesLoading" :disabled="profilesLoading">
               <el-option label="跟随系统默认" value="" />
               <el-option label="随机设备指纹" value="random" />
               <el-option
@@ -305,7 +304,7 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="proxyDialog.strategy === 'existing'" label="选择代理">
-          <el-select v-model="proxyDialog.proxyId" class="full" filterable placeholder="请选择代理">
+          <el-select v-model="proxyDialog.proxyId" class="full" filterable placeholder="请选择代理" :loading="proxyDialog.loading">
             <el-option
               v-for="proxy in proxies"
               :key="proxy.id"
@@ -364,7 +363,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="proxyDialog.running" @click="proxyDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="proxyDialog.running" @click="saveAccountProxy">应用</el-button>
+        <el-button type="primary" :loading="proxyDialog.running" :disabled="proxyDialog.loading && proxyDialog.strategy === 'existing'" @click="saveAccountProxy">应用</el-button>
       </template>
     </el-dialog>
 
@@ -555,7 +554,7 @@
             </el-upload>
           </el-form-item>
           <el-form-item v-else label="图片字典">
-            <el-select v-model="batchProfile.dictionaryName" class="full" placeholder="请选择图片字典">
+            <el-select v-model="batchProfile.dictionaryName" class="full" placeholder="请选择图片字典" :loading="dictionariesLoading">
               <el-option v-for="item in imageDictionaries" :key="item.name" :label="`${item.displayName}（{${item.name}}）`" :value="item.name" />
             </el-select>
           </el-form-item>
@@ -704,7 +703,7 @@
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
 import { loginEmailDisplay } from '@/utils/loginEmailDisplay'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
 import {
   ChatDotRound,
@@ -748,7 +747,7 @@ import type {
   AccountOperationItem,
   AccountProxyBatchStrategy,
   BatchTask,
-  DataDictionary,
+  DataDictionarySummary,
   OutboundProxy,
   ProxyKind,
   WgcfRuntimeStatus,
@@ -762,21 +761,21 @@ import { formatTime } from '@/utils/format'
 import { isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
 import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
+import { usePagedList } from '@/utils/usePagedList'
 import type { ListColumn } from '@/utils/listLayout'
 
 type Row = AccountListItem & { busy?: boolean }
 type SelectionMode = 'select' | 'invert' | 'clear'
 
-const loading = ref(false)
+const batchRunning = ref(false)
 const rows = ref<Row[]>([])
 const categories = ref<AccountCategory[]>([])
-const dictionaries = ref<DataDictionary[]>([])
-const proxies = ref<OutboundProxy[]>([])
+const dictionaries = shallowRef<DataDictionarySummary[]>([])
+const dictionariesLoading = ref(false)
+const proxies = shallowRef<OutboundProxy[]>([])
+const profilesLoading = ref(false)
 const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const warpStatus = ref<WgcfRuntimeStatus | null>(null)
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
 const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const batchChatMembershipRef = ref<InstanceType<typeof BatchChatMembershipDialog>>()
 const batchRecoveryEmailRef = ref<InstanceType<typeof BatchRecoveryEmailDialog>>()
@@ -815,20 +814,18 @@ const { visibleColumnKeys, isColumnVisible, resetColumns, showAllColumns } = use
   accountColumns,
 )
 
-let filterTimer: number | undefined
-
 const selectedIds = computed(() => selectedRows.value.map((x) => x.id))
 const statusRefreshCount = computed(() => refreshingStatusIds.size)
 const selectedStatusRefreshing = computed(() => selectedIds.value.some((id) => refreshingStatusIds.has(id)))
 const selectedMutationDisabled = computed(() => selectedIds.value.length === 0 || selectedStatusRefreshing.value)
 const imageDictionaries = computed(() =>
   dictionaries.value
-    .filter((x) => x.isEnabled && x.type === 'image' && x.enabledItemCount > 0)
+    .filter((x) => x.type === 'image')
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN')),
 )
 const textDictionaries = computed(() =>
   dictionaries.value
-    .filter((x) => x.isEnabled && x.type === 'text' && x.enabledItemCount > 0)
+    .filter((x) => x.type === 'text')
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN')),
 )
 const textVariableText = computed(() => textDictionaries.value.map((x) => `{${x.name}}`).join('、'))
@@ -903,6 +900,7 @@ const categoryDialog = reactive({
 
 const proxyDialog = reactive({
   visible: false,
+  loading: false,
   running: false,
   title: '切换代理',
   accountIds: [] as number[],
@@ -1014,31 +1012,18 @@ function onBatchRecoveryEmailCompleted() {
   load()
 }
 
-let listRequest = 0
-
-async function load(keepSelection = false) {
-  const request = ++listRequest
-  loading.value = true
-  try {
-    const data = await panelApi.accounts({
-      page: page.value,
-      pageSize: pageSize.value,
-      categoryId: filters.categoryId,
-      search: filters.search,
-      onlyWaste: filters.onlyWaste,
-    })
-    // 避免重置操作前发出的旧请求覆盖刚更新的徽标。
-    if (request !== listRequest) return
-    rows.value = data.items.map(mergeLatestStatus)
-    total.value = data.total
+const { loading: listLoading, page, pageSize, total, load, reloadFirst, debouncedLoad } = usePagedList(
+  (pagination, signal) => panelApi.accounts({ ...pagination, ...filters }, signal),
+  (items, keepSelection) => {
+    // 保留逐行检测状态。二级密码操作只刷新行内提醒，沿用当前勾选。
+    rows.value = items.map(mergeLatestStatus)
     if (keepSelection) return
     selectedRows.value = []
     tableRef.value?.clearSelection()
     selectionMode.value = 'select'
-  } finally {
-    if (request === listRequest) loading.value = false
-  }
-}
+  },
+)
+const loading = computed(() => listLoading.value || batchRunning.value)
 
 async function reload() {
   selectedRows.value = []
@@ -1050,23 +1035,38 @@ async function loadCategories() {
   categories.value = await panelApi.accountCategories()
 }
 async function loadDeviceProfiles() {
-  const settings = await panelApi.settings()
-  deviceProfiles.value = settings.telegram.deviceProfiles || []
+  if (profilesLoading.value) return
+  profilesLoading.value = true
+  try {
+    deviceProfiles.value = (await panelApi.deviceProfiles()).items
+  } finally {
+    profilesLoading.value = false
+  }
 }
 
 async function loadDictionaries() {
-  dictionaries.value = await panelApi.dictionaries()
-}
-
-async function loadProxies() {
-  proxies.value = (await panelApi.proxies()).filter((proxy) => proxy.kind !== 'warp')
-}
-
-async function loadWarpStatus() {
+  if (dictionariesLoading.value) return
+  dictionariesLoading.value = true
+  dictionaries.value = []
   try {
-    warpStatus.value = await panelApi.wgcfStatus()
-  } catch {
-    warpStatus.value = null
+    dictionaries.value = await panelApi.dictionarySummaries(true)
+    if (!batchProfile.dictionaryName) batchProfile.dictionaryName = imageDictionaries.value[0]?.name || ''
+  } finally {
+    dictionariesLoading.value = false
+  }
+}
+
+async function loadProxyOptions() {
+  if (proxyDialog.loading) return
+  proxyDialog.loading = true
+  proxies.value = []
+  warpStatus.value = null
+  try {
+    const [items, status] = await Promise.allSettled([panelApi.proxies(), panelApi.wgcfStatus()])
+    if (items.status === 'fulfilled') proxies.value = items.value.filter(proxy => proxy.kind !== 'warp')
+    if (status.status === 'fulfilled') warpStatus.value = status.value
+  } finally {
+    proxyDialog.loading = false
   }
 }
 
@@ -1127,19 +1127,7 @@ function releaseStatusRefreshing(accountId: number, owner: symbol) {
 }
 
 function cycleSelection() {
-  if (!tableRef.value) return
-  if (selectionMode.value === 'select') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
-    selectionMode.value = 'invert'
-    return
-  }
-  if (selectionMode.value === 'invert') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, !selectedIds.value.includes(row.id)))
-    selectionMode.value = 'clear'
-    return
-  }
-  tableRef.value.clearSelection()
-  selectionMode.value = 'select'
+  if (tableRef.value) selectionMode.value = tableRef.value.cycleSelection(rows.value, selectionMode.value)
 }
 
 function buildStatusTitle(row: Row) {
@@ -1185,25 +1173,30 @@ function proxyKindTagType(kind?: ProxyKind | null) {
   return 'info'
 }
 
+let detailVersion = 0
 async function openDetails(row: Row) {
+  const version = ++detailVersion
   details.visible = true
   details.loading = true
   details.account = null
-  details.loginEmailStatusText = ''
+  details.loginEmailStatusText = '正在读取…'
   details.loginEmailHint = ''
+  void loadDeviceProfiles().catch(() => { deviceProfiles.value = [] })
+  // 邮箱状态可能需要访问 Telegram，账号本地资料先显示。
+  void panelApi.loginEmailStatus(row.id).catch(() => null).then(status => {
+    if (version !== detailVersion || !details.visible) return
+    details.loginEmailStatusText = formatLoginEmailStatus(status)
+    details.loginEmailHint = loginEmailDisplay(status).hint
+  })
   try {
-    const [account, loginEmailStatus] = await Promise.all([
-      panelApi.account(row.id),
-      panelApi.loginEmailStatus(row.id).catch(() => null),
-    ])
+    const account = await panelApi.account(row.id)
+    if (version !== detailVersion || !details.visible) return
     details.account = account
-    details.loginEmailStatusText = formatLoginEmailStatus(loginEmailStatus)
-    details.loginEmailHint = loginEmailDisplay(loginEmailStatus).hint
     details.form.remark = account.remark || ''
     details.form.twoFactorPassword = account.twoFactorPassword || ''
     details.form.deviceProfileKey = account.deviceProfileKey || ''
   } finally {
-    details.loading = false
+    if (version === detailVersion) details.loading = false
   }
 }
 function formatLoginEmailStatus(status: LoginEmailStatus | null) {
@@ -1472,13 +1465,13 @@ async function deleteSelected() {
     '确认删除',
     { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
   )
-  loading.value = true
+  batchRunning.value = true
   try {
     const result = await panelApi.batchDeleteAccounts(selectedIds.value)
     showBatchResult('删除完成', result)
     await load()
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1490,12 +1483,12 @@ async function batchKickDevices() {
     confirmButtonText: '继续',
     cancelButtonText: '取消',
   })
-  loading.value = true
+  batchRunning.value = true
   try {
     const result = await panelApi.batchKickAllOtherDevices(selectedIds.value)
     showBatchResult('批量踢出完成', result)
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1526,7 +1519,7 @@ async function cleanupWaste(scope: 'selected' | 'filtered' | 'all') {
     })
   }
 
-  loading.value = true
+  batchRunning.value = true
   try {
     const result = await panelApi.cleanupWasteAccounts({
       scope,
@@ -1541,7 +1534,7 @@ async function cleanupWaste(scope: 'selected' | 'filtered' | 'all') {
     resultDialog.visible = true
     await load()
   } finally {
-    loading.value = false
+    batchRunning.value = false
   }
 }
 
@@ -1588,6 +1581,7 @@ function openAccountProxy(accountIds: number[], row?: Row) {
   proxyDialog.acceptWarpTerms = false
   proxyDialog.warpRequestId = createRequestId()
   proxyDialog.visible = true
+  void loadProxyOptions()
 }
 
 
@@ -1668,7 +1662,7 @@ async function saveAccountProxy() {
       }
       ElMessage.success(item.summary || '代理已切换')
       proxyDialog.visible = false
-      await Promise.allSettled([load(), loadProxies()])
+      await load()
       return
     }
 
@@ -1676,7 +1670,7 @@ async function saveAccountProxy() {
     if (operationToken !== accountProxyOperationToken) return
     proxyDialog.visible = false
     showBatchResult('批量切换代理完成', result)
-    await Promise.allSettled([load(), loadProxies()])
+    await load()
   } finally {
     if (operationToken === accountProxyOperationToken) proxyDialog.running = false
   }
@@ -1906,7 +1900,8 @@ function openBatchProfile(mode: 'nickname' | 'bio' | 'username' | 'avatar') {
   batchProfile.avatarSource = 'fixed'
   batchProfile.avatarFile = null
   batchProfile.avatarFiles = []
-  batchProfile.dictionaryName = imageDictionaries.value[0]?.name || ''
+  batchProfile.dictionaryName = ''
+  void loadDictionaries()
   batchProfile.title =
     mode === 'nickname'
       ? '批量修改昵称'
@@ -2251,16 +2246,11 @@ function showBatchResult(title: string, result: AccountBatchOperationResult) {
   else ElMessage.warning(resultDialog.summary)
 }
 
-watch(filters, () => {
-  window.clearTimeout(filterTimer)
-  filterTimer = window.setTimeout(() => {
-    page.value = 1
-    load()
-  }, 300)
-})
+watch(() => filters.search, debouncedLoad)
+watch(() => [filters.categoryId, filters.onlyWaste], reloadFirst)
 
 onMounted(async () => {
-  await Promise.all([loadCategories(), loadDictionaries(), loadProxies(), loadWarpStatus(), loadDeviceProfiles(), load()])
+  await Promise.all([loadCategories(), load()])
 })
 </script>
 

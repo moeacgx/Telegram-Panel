@@ -11,9 +11,7 @@
   >
     <el-form label-position="top" :disabled="saving" @submit.prevent="createChat(false)">
       <el-form-item label="选择账号" required>
-        <OperationAccountSelect v-model="form.accountId" :accounts="activeAccounts" filterable placeholder="请选择账号">
-          <el-option label="请选择账号" :value="0" disabled />
-        </OperationAccountSelect>
+        <OperationAccountSelect v-model="form.accountId" :accounts="activeAccounts" filterable placeholder="请选择账号" default-label="请选择账号" default-disabled />
       </el-form-item>
       <el-form-item :label="`${kindName}分类`">
         <el-select v-model="form.categoryId">

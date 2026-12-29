@@ -38,9 +38,9 @@
           <el-input v-model="filters.search" class="search" placeholder="搜索频道..." clearable @input="debouncedLoad" />
         </div>
         <div class="toolbar list-actions">
-          <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+          <el-button :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
           <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
-          <el-button :icon="Refresh" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
+          <el-button :icon="Refresh" :loading="syncing" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个频道'" :disabled="loading">
             <li class="menu-group" role="presentation">频道管理</li>
             <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态</el-dropdown-item>
@@ -123,8 +123,6 @@
           :page-sizes="[20, 50, 100, 200]"
           layout="total, sizes, prev, pager, next, jumper"
           :total="total"
-          @size-change="load"
-          @current-change="load"
         />
       </div>
     </el-card>
@@ -263,7 +261,7 @@
         <div class="muted mb-3">目标频道：{{ inviteDialog.ids.length }} 个</div>
         <el-form-item label="邀请预设">
           <div class="preset-row">
-            <el-select v-model="inviteDialog.selectedPresetName" class="full" :loading="inviteDialog.loadingPresets" @change="applyInvitePreset">
+            <el-select v-model="inviteDialog.selectedPresetName" class="full" :loading="inviteDialog.loadingPresets || inviteOptions.loading.value" @change="applyInvitePreset">
               <el-option label="（不使用预设）" value="" />
               <el-option v-for="preset in invitePresets" :key="preset.name" :label="preset.name" :value="preset.name" />
             </el-select>
@@ -279,10 +277,10 @@
           <div v-if="inviteDialog.accountMode === 'auto'" class="muted mt-2">自动模式会按 Bot 频道管理员匹配可执行账号。</div>
         </el-form-item>
         <el-form-item v-if="inviteDialog.accountMode === 'account'" label="执行账号">
-          <OperationAccountSelect v-model="inviteDialog.selectedAccountId" class="full" filterable :accounts="accounts" />
+          <OperationAccountSelect v-model="inviteDialog.selectedAccountId" class="full" filterable :accounts="accounts" :loading="accountsLoading" />
         </el-form-item>
         <el-form-item v-if="inviteDialog.accountMode === 'category'" label="账号分组">
-          <el-select v-model="inviteDialog.accountCategoryId" class="full" filterable>
+          <el-select v-model="inviteDialog.accountCategoryId" class="full" filterable :loading="accountsLoading">
             <el-option v-for="category in accountCategoryOptions" :key="category.id" :label="category.label" :value="category.id" />
           </el-select>
           <div class="muted mt-2">任务会在该分组的可操作账号中按顺序轮询，每次邀请切换一个账号。</div>
@@ -308,7 +306,7 @@
     </el-dialog>
 
     <el-dialog v-model="adminsByAccount.visible" title="批量设置管理员（账号执行）" width="760px">
-      <el-form label-position="top">
+      <el-form v-loading="adminsByAccount.loadingRights" label-position="top" :disabled="adminsByAccount.loadingRights">
         <el-alert
           class="mb-3"
           type="warning"
@@ -320,7 +318,7 @@
         <div class="muted mb-3">目标频道：{{ adminsByAccount.ids.length }} 个</div>
         <el-form-item label="管理员预设（用户名列表）">
           <div class="preset-row">
-            <el-select v-model="adminsByAccount.selectedPresetName" class="full" :loading="adminsByAccount.loadingPresets" @change="applyChannelAdminPreset">
+            <el-select v-model="adminsByAccount.selectedPresetName" class="full" :loading="adminsByAccount.loadingPresets || channelAdminOptions.loading.value" @change="applyChannelAdminPreset">
               <el-option label="（不使用预设）" value="" />
               <el-option v-for="preset in channelAdminPresets" :key="preset.name" :label="preset.name" :value="preset.name" />
             </el-select>
@@ -328,9 +326,7 @@
           </div>
         </el-form-item>
         <el-form-item label="执行账号">
-          <OperationAccountSelect v-model="adminsByAccount.selectedAccountId" class="full" :accounts="accounts">
-            <el-option label="自动选择（按频道）" :value="0" />
-          </OperationAccountSelect>
+          <OperationAccountSelect v-model="adminsByAccount.selectedAccountId" class="full" :accounts="accounts" :loading="accountsLoading" default-label="自动选择（按频道）" />
         </el-form-item>
         <el-form-item label="管理员用户名">
           <el-input v-model="adminsByAccount.usernamesText" type="textarea" :rows="6" placeholder="每行一个 username 或 @username" />
@@ -370,12 +366,12 @@
       </el-form>
       <template #footer>
         <el-button :disabled="adminsByAccount.running" @click="adminsByAccount.visible = false">取消</el-button>
-        <el-button type="primary" :loading="adminsByAccount.running" @click="submitAdminsByAccount">提交后台任务</el-button>
+        <el-button type="primary" :loading="adminsByAccount.running" :disabled="adminsByAccount.loadingRights" @click="submitAdminsByAccount">提交后台任务</el-button>
       </template>
     </el-dialog>
 
     <el-dialog v-model="adminsByBot.visible" title="批量设置管理员（机器人/ID）" width="760px">
-      <el-form label-position="top">
+      <el-form v-loading="adminsByBot.loadingRights" label-position="top" :disabled="adminsByBot.loadingRights">
         <el-alert
           class="mb-3"
           type="info"
@@ -385,7 +381,7 @@
         />
         <el-form-item label="管理员预设">
           <div class="preset-row">
-            <el-select v-model="adminsByBot.selectedPresetName" class="full" :loading="adminsByBot.loadingPresets" @change="applyBotAdminPreset">
+            <el-select v-model="adminsByBot.selectedPresetName" class="full" :loading="adminsByBot.loadingPresets || botAdminOptions.loading.value" @change="applyBotAdminPreset">
               <el-option label="（不使用预设）" value="" />
               <el-option v-for="preset in botAdminPresets" :key="preset.name" :label="preset.name" :value="preset.name" />
             </el-select>
@@ -425,7 +421,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="adminsByBot.running" @click="adminsByBot.visible = false">取消</el-button>
-        <el-button type="primary" :loading="adminsByBot.running" @click="submitAdminsByBot">提交后台任务</el-button>
+        <el-button type="primary" :loading="adminsByBot.running" :disabled="adminsByBot.loadingRights" @click="submitAdminsByBot">提交后台任务</el-button>
       </template>
     </el-dialog>
 
@@ -449,9 +445,7 @@
         </el-alert>
         <template v-if="banDialog.executeMode === 'account'">
           <el-form-item label="执行账号">
-            <OperationAccountSelect v-model="banDialog.selectedAccountId" class="full" :accounts="accounts">
-              <el-option label="自动选择（按频道）" :value="0" />
-            </OperationAccountSelect>
+            <OperationAccountSelect v-model="banDialog.selectedAccountId" class="full" :accounts="accounts" :loading="accountsLoading" default-label="自动选择（按频道）" />
           </el-form-item>
           <el-alert
             class="mb-3"
@@ -516,7 +510,9 @@ import ListActionMenu from '@/components/ListActionMenu.vue'
 import ResponsiveList from '@/components/ResponsiveList.vue'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
-import type { BotBinding, BotChannelListItem, BotChannelRemoteInfo, BotManagementItem, ChatAdmin, NumberPreset, OperationAccount, SimpleCategory, TextPreset } from '@/api/types'
+import type { BotBinding, BotChannelListItem, BotChannelRemoteInfo, BotManagementItem, ChatAdmin, SimpleCategory } from '@/api/types'
+import { usePagedList } from '@/utils/usePagedList'
+import { useLazyOptions } from '@/utils/useLazyOptions'
 import { formatTime } from '@/utils/format'
 import { writeClipboardText } from '@/utils/clipboard'
 import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
@@ -524,20 +520,19 @@ import type { ListColumn } from '@/utils/listLayout'
 
 const route = useRoute()
 const router = useRouter()
-const loading = ref(false)
+const checking = ref(false)
 const rows = ref<BotChannelListItem[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
 const bots = ref<BotManagementItem[]>([])
-const accounts = ref<OperationAccount[]>([])
+const { items: accounts, loading: accountsLoading, ensureLoaded: loadAccounts } = useLazyOptions(panelApi.operationAccounts)
 const categories = ref<SimpleCategory[]>([])
-const invitePresets = ref<TextPreset[]>([])
-const channelAdminPresets = ref<TextPreset[]>([])
-const botAdminPresets = ref<NumberPreset[]>([])
+const inviteOptions = useLazyOptions(panelApi.channelInvitePresets)
+const channelAdminOptions = useLazyOptions(panelApi.channelAdminPresets)
+const botAdminOptions = useLazyOptions(panelApi.botAdminPresets)
+const invitePresets = inviteOptions.items
+const channelAdminPresets = channelAdminOptions.items
+const botAdminPresets = botAdminOptions.items
 const tableRef = ref<InstanceType<typeof ResponsiveList>>()
 const selectedRows = ref<BotChannelListItem[]>([])
-let searchTimer: number | undefined
 const selectionMode = ref<'select' | 'invert' | 'clear'>('select')
 
 const filters = reactive({
@@ -635,6 +630,7 @@ const inviteDialog = reactive({
 })
 const adminsByAccount = reactive({
   visible: false,
+  loadingRights: false,
   running: false,
   loadingPresets: false,
   ids: [] as number[],
@@ -647,6 +643,7 @@ const adminsByAccount = reactive({
 })
 const adminsByBot = reactive({
   visible: false,
+  loadingRights: false,
   running: false,
   loadingPresets: false,
   ids: [] as number[],
@@ -715,47 +712,20 @@ const accountCategoryOptions = computed(() => {
     .map((x) => ({ id: x.id, label: `${x.name}（${x.count} 个账号）` }))
 })
 
-async function loadMeta() {
-  const [botItems, categoryItems, accountItems, invitePresetItems, channelAdminPresetItems, botAdminPresetItems] = await Promise.all([
-    panelApi.bots(),
-    panelApi.botChannelCategories(),
-    panelApi.operationAccounts(),
-    panelApi.channelInvitePresets(),
-    panelApi.channelAdminPresets(),
-    panelApi.botAdminPresets(),
-  ])
-  bots.value = botItems
-  categories.value = categoryItems
-  accounts.value = accountItems
-  invitePresets.value = invitePresetItems
-  channelAdminPresets.value = channelAdminPresetItems
-  botAdminPresets.value = botAdminPresetItems
+async function loadCategories() {
+  categories.value = await panelApi.botChannelCategories()
 }
 
-async function load() {
-  loading.value = true
-  try {
-    const result = await panelApi.botChannels({
-      page: page.value,
-      pageSize: pageSize.value,
-      botId: filters.botId || null,
-      categoryId: filters.categoryId,
-      status: filters.status,
-      search: filters.search,
-    })
-    rows.value = result.items
-    total.value = result.total
+const { loading: listLoading, page, pageSize, total, load, reloadFirst, debouncedLoad } = usePagedList(
+  (pagination, signal) => panelApi.botChannels({ ...pagination, ...filters, botId: filters.botId || null }, signal),
+  items => {
+    rows.value = items
     selectedRows.value = []
     selectionMode.value = 'select'
-  } finally {
-    loading.value = false
-  }
-}
-
-function reloadFirst() {
-  page.value = 1
-  load()
-}
+  },
+)
+const syncing = ref(false)
+const loading = computed(() => listLoading.value || checking.value)
 
 function onBotFilterChanged() {
   syncBotQuery()
@@ -769,27 +739,12 @@ function syncBotQuery() {
   router.replace({ query: nextQuery })
 }
 
-function debouncedLoad() {
-  if (searchTimer) window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(reloadFirst, 300)
-}
-
 function onSelectionChange(selection: BotChannelListItem[]) {
   selectedRows.value = selection
 }
 
 function toggleSelection() {
-  if (!tableRef.value) return
-  if (selectionMode.value === 'select') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
-    selectionMode.value = 'invert'
-  } else if (selectionMode.value === 'invert') {
-    rows.value.forEach((row) => tableRef.value?.toggleRowSelection(row, !selectedIds.value.includes(row.id)))
-    selectionMode.value = 'clear'
-  } else {
-    tableRef.value.clearSelection()
-    selectionMode.value = 'select'
-  }
+  if (tableRef.value) selectionMode.value = tableRef.value.cycleSelection(rows.value, selectionMode.value)
 }
 
 function statusText(row: BotChannelListItem) {
@@ -830,9 +785,16 @@ function hiddenBoundBotsTitle(row: BotChannelListItem) {
 }
 
 async function sync() {
-  await panelApi.syncBotChannels(filters.botId)
-  ElMessage.success('同步完成')
-  await load()
+  const botId = filters.botId
+  if (syncing.value || botId <= 0) return
+  syncing.value = true
+  try {
+    await panelApi.syncBotChannels(botId)
+    ElMessage.success('同步完成')
+    if (botId === filters.botId) await load()
+  } finally {
+    syncing.value = false
+  }
 }
 
 async function copyLink(row: BotChannelListItem) {
@@ -842,21 +804,22 @@ async function copyLink(row: BotChannelListItem) {
 }
 
 async function exportInvites() {
-  if (selectedRows.value.length === 0) {
+  const botId = filters.botId
+  const ids = selectedRows.value.map(row => row.telegramId)
+  if (ids.length === 0) {
     ElMessage.info('请先选择频道')
     return
   }
-  if (filters.botId <= 0) {
+  if (botId <= 0) {
     ElMessage.info('请先选择机器人')
     return
   }
   await ElMessageBox.confirm(
-    `将为 ${selectedRows.value.length} 个频道生成邀请链接并导出（需要机器人具备管理权限）。是否继续？`,
+    `将为 ${ids.length} 个频道生成邀请链接并导出（需要机器人具备管理权限）。是否继续？`,
     '确认导出',
     { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
   )
-  const ids = selectedRows.value.map((row) => row.telegramId).join(',')
-  window.location.href = `/downloads/bots/${filters.botId}/invites.txt?ids=${encodeURIComponent(ids)}`
+  window.location.href = `/downloads/bots/${botId}/invites.txt?ids=${encodeURIComponent(ids.join(','))}`
 }
 
 async function checkStatus(ids: number[]) {
@@ -865,7 +828,7 @@ async function checkStatus(ids: number[]) {
     return
   }
   await ElMessageBox.confirm(`将只读查询 ${ids.length} 个频道的资料和公开链接。是否继续？`, '确认检测')
-  loading.value = true
+  checking.value = true
   try {
     const result = await panelApi.checkBotChannelStatus(filters.botId, ids)
     await load()
@@ -875,7 +838,7 @@ async function checkStatus(ids: number[]) {
       await ElMessageBox.alert(details, `正常 ${result.successCount}，需复核 ${result.failedCount}`, { type: 'warning' })
     }
   } finally {
-    loading.value = false
+    checking.value = false
   }
 }
 
@@ -987,7 +950,7 @@ async function saveCategory() {
   else await panelApi.createBotChannelCategory(payload)
   categoryEditor.visible = false
   ElMessage.success('分类已保存')
-  await loadMeta()
+  await loadCategories()
 }
 
 async function deleteCategory() {
@@ -996,8 +959,7 @@ async function deleteCategory() {
   await panelApi.deleteBotChannelCategory(currentCategory.value.id)
   filters.categoryId = 0
   ElMessage.success('分类已删除')
-  await loadMeta()
-  await load()
+  await Promise.all([loadCategories(), load()])
 }
 
 function openSingleCategory(row: BotChannelListItem) {
@@ -1104,6 +1066,7 @@ function parseUserIds(text: string) {
 }
 
 function openInviteDialog(ids: number[]) {
+  inviteOptions.ensureLoaded()
   inviteDialog.ids = ids
   inviteDialog.accountMode = 'auto'
   inviteDialog.selectedAccountId = 0
@@ -1134,7 +1097,7 @@ async function saveInvitePreset() {
   inviteDialog.loadingPresets = true
   try {
     await panelApi.saveChannelInvitePreset(name, values)
-    invitePresets.value = await panelApi.channelInvitePresets()
+    await inviteOptions.refresh()
     inviteDialog.selectedPresetName = name
     inviteDialog.presetNameToSave = ''
     ElMessage.success('已保存预设')
@@ -1153,7 +1116,7 @@ async function deleteInvitePreset() {
   inviteDialog.loadingPresets = true
   try {
     await panelApi.deleteChannelInvitePreset(inviteDialog.selectedPresetName)
-    invitePresets.value = await panelApi.channelInvitePresets()
+    await inviteOptions.refresh()
     inviteDialog.selectedPresetName = ''
     ElMessage.success('已删除预设')
   } finally {
@@ -1198,6 +1161,8 @@ async function submitInvite() {
 }
 
 function openAdminsByAccountDialog(ids: number[]) {
+  loadAccounts()
+  channelAdminOptions.ensureLoaded()
   adminsByAccount.ids = ids
   adminsByAccount.selectedAccountId = 0
   adminsByAccount.selectedPresetName = ''
@@ -1228,7 +1193,7 @@ async function saveChannelAdminPreset() {
   adminsByAccount.loadingPresets = true
   try {
     await panelApi.saveChannelAdminPreset(name, values)
-    channelAdminPresets.value = await panelApi.channelAdminPresets()
+    await channelAdminOptions.refresh()
     adminsByAccount.selectedPresetName = name
     adminsByAccount.presetNameToSave = ''
     ElMessage.success('已保存预设')
@@ -1247,7 +1212,7 @@ async function deleteChannelAdminPreset() {
   adminsByAccount.loadingPresets = true
   try {
     await panelApi.deleteChannelAdminPreset(adminsByAccount.selectedPresetName)
-    channelAdminPresets.value = await panelApi.channelAdminPresets()
+    await channelAdminOptions.refresh()
     adminsByAccount.selectedPresetName = ''
     ElMessage.success('已删除预设')
   } finally {
@@ -1284,11 +1249,15 @@ function applyChannelRightsMask(mask: number) {
 }
 
 async function loadChannelRightsDefault() {
+  if (adminsByAccount.loadingRights) return
+  adminsByAccount.loadingRights = true
   try {
     const defaults = await panelApi.channelAdminDefaults()
-    applyChannelRightsMask(defaults.rights || basicChannelRights)
+    applyChannelRightsMask(defaults.rights ?? basicChannelRights)
   } catch {
     applyBasicChannelRights()
+  } finally {
+    adminsByAccount.loadingRights = false
   }
 }
 
@@ -1343,6 +1312,7 @@ async function submitAdminsByAccount() {
 }
 
 function openAdminsByBotDialog(ids: number[]) {
+  botAdminOptions.ensureLoaded()
   adminsByBot.ids = ids
   adminsByBot.selectedPresetName = ''
   adminsByBot.presetNameToSave = ''
@@ -1370,7 +1340,7 @@ async function saveBotAdminPreset() {
   adminsByBot.loadingPresets = true
   try {
     await panelApi.saveBotAdminPreset(name, values)
-    botAdminPresets.value = await panelApi.botAdminPresets()
+    await botAdminOptions.refresh()
     adminsByBot.selectedPresetName = name
     adminsByBot.presetNameToSave = ''
     ElMessage.success('已保存预设')
@@ -1389,7 +1359,7 @@ async function deleteBotAdminPreset() {
   adminsByBot.loadingPresets = true
   try {
     await panelApi.deleteBotAdminPreset(adminsByBot.selectedPresetName)
-    botAdminPresets.value = await panelApi.botAdminPresets()
+    await botAdminOptions.refresh()
     adminsByBot.selectedPresetName = ''
     ElMessage.success('已删除预设')
   } finally {
@@ -1398,6 +1368,8 @@ async function deleteBotAdminPreset() {
 }
 
 async function loadBotRightsDefault() {
+  if (adminsByBot.loadingRights) return
+  adminsByBot.loadingRights = true
   try {
     const defaults = await panelApi.botChannelAdminDefaults()
     Object.assign(botRights, defaults)
@@ -1413,6 +1385,8 @@ async function loadBotRightsDefault() {
       pinMessages: false,
       promoteMembers: false,
     })
+  } finally {
+    adminsByBot.loadingRights = false
   }
 }
 
@@ -1526,9 +1500,20 @@ watch(
   },
 )
 
+watch(() => inviteDialog.accountMode, mode => {
+  if (mode !== 'auto') loadAccounts()
+})
+watch(() => banDialog.executeMode, mode => {
+  if (mode === 'account') loadAccounts()
+})
+watch(accountCategoryOptions, options => {
+  if (!inviteDialog.accountCategoryId) inviteDialog.accountCategoryId = options[0]?.id || 0
+})
+
 onMounted(async () => {
-  await loadMeta()
-  await load()
+  void load()
+  void loadCategories()
+  bots.value = await panelApi.bots()
 })
 </script>
 

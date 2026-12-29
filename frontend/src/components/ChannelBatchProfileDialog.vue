@@ -52,14 +52,15 @@
               <el-radio-button value="random">随机</el-radio-button>
             </el-radio-group>
           </div>
-          <el-input v-model="wordList" type="textarea" :rows="4" placeholder="每行一个词条" />
+          <el-input v-model="wordList" type="textarea" :rows="4" :disabled="!chosen.words"
+            :placeholder="chosen.loading ? '正在读取词条…' : '每行一个词条'" />
         </template>
       </el-form-item>
       <div v-if="operation === 'avatar' || source === 'template'" class="controls">
         <small>队列从当前游标开始，编辑词条后从第一条开始。随机值以预览为准。共享字典和游标不会改变。</small>
         <el-button v-if="usesRandom" link type="primary" @click="generate">重新随机分配</el-button>
       </div>
-      <el-button v-if="dictionaryError" link type="danger" @click="loadDictionaries">字典加载失败，点击重新加载</el-button>
+      <el-button v-if="dictionaryError || requested.some(d => d.failed)" link type="danger" @click="retryDictionaries">字典加载失败，点击重新加载</el-button>
     </el-form>
     <div class="summary">
       <strong>{{ submitted ? '执行结果' : '分配预览' }} · {{ rows.length }} 个频道</strong>
@@ -78,11 +79,11 @@
           <span v-if="row.skip">保持原状</span>
           <span v-else-if="operation === 'private'">公开 → 私密</span>
           <div v-else-if="operation === 'avatar'" class="controls">
-            <el-image v-if="row.image" class="photo" fit="cover" :src="imageUrl(row.image)" />
+            <el-image v-if="row.image" lazy class="photo" fit="cover" :src="imageUrl(row.image)" />
             <span>{{ row.image?.fileName }}</span>
           </div>
           <template v-else>
-            <el-input v-if="!submitted" v-model="row.value" :aria-label="row.title + '的新' + fieldLabel"
+            <el-input v-if="!submitted" v-model="row.value" :disabled="preparing" :aria-label="row.title + '的新' + fieldLabel"
               :type="operation === 'about' ? 'textarea' : 'text'" :rows="2" size="small" />
             <span v-else class="wrap">{{ row.value }}</span>
             <small v-if="operation === 'username' && !errors.has(row.id)" class="preview">t.me/{{ row.value.trim() }}</small>
@@ -93,6 +94,7 @@
         <template #default="{ row }">
           <span v-if="row.skip">{{ row.skip }}</span>
           <span v-else-if="row.success" class="ok">已成功</span>
+          <span v-else-if="preparing">正在读取字典…</span>
           <span v-else-if="row.failure || errors.has(row.id)" class="error">{{ row.failure || errors.get(row.id) }}</span>
           <span v-else-if="row.id === activeId">正在提交…</span>
           <span v-else>{{ submitted ? '未执行' : '可提交' }}</span>
@@ -119,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, markRaw, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { ElMessageBox } from 'element-plus'
 import { extractApiErrorMessage } from '@/api/client'
@@ -127,7 +129,12 @@ import { panelApi } from '@/api/panel'
 import { useChannelCooldown } from '@/utils/channelCooldown'
 import type { ChannelListItem, ChannelProfileOperation, DataDictionary, DataDictionaryItem } from '@/api/types'
 
-type Dictionary = Pick<DataDictionary, 'id' | 'name' | 'displayName' | 'type' | 'readMode' | 'nextIndex' | 'items'>
+type Dictionary = Pick<DataDictionary, 'id' | 'name' | 'displayName' | 'type' | 'readMode' | 'nextIndex'> & {
+  words?: string[]
+  images?: DataDictionaryItem[]
+  loading?: boolean
+  failed?: boolean
+}
 
 interface PreviewRow extends ChannelListItem {
   skip: string
@@ -161,7 +168,7 @@ const localWords = ref<Record<number, string>>({})
 const imageId = ref<number>()
 const chosen = computed(() => texts.value.find(d => d.id === dictionaryId.value))
 const wordList = computed({
-  get: () => localWords.value[dictionaryId.value] ?? chosen.value?.items.map(item => item.textValue).join('\n') ?? '',
+  get: () => localWords.value[dictionaryId.value] ?? chosen.value?.words?.join('\n') ?? '',
   set: (value: string) => { localWords.value[dictionaryId.value] = value },
 })
 const picture = computed(() => pictures.value.find(d => d.id === imageId.value))
@@ -181,9 +188,18 @@ const notice = ref('')
 const { remaining, start: startCooldown } = useChannelCooldown()
 const succeeded = computed(() => eligible.value.filter(row => row.success).length)
 const failed = computed(() => eligible.value.filter(row => row.failure).length)
-const usesRandom = computed(() => operation === 'avatar'
-  ? picture.value?.readMode === 'random'
-  : texts.value.some(d => d.readMode === 'random' && pattern.value.toLowerCase().includes('{' + d.name + '}')))
+const referenced = computed(() => {
+  if (operation === 'avatar') return picture.value ? [picture.value] : []
+  if (operation === 'private' || source.value === 'list') return []
+  const tokens = new Set(Array.from(pattern.value.toLowerCase().matchAll(/\{([a-z0-9_]+)\}/g), match => match[1]))
+  return tokens.size ? texts.value.filter(d => tokens.has(d.name)) : []
+})
+const requested = computed(() => {
+  const editor = editWords.value && source.value === 'template' && chosen.value
+  return editor && !referenced.value.includes(editor) ? [...referenced.value, editor] : referenced.value
+})
+const preparing = computed(() => referenced.value.some(d => d.loading))
+const usesRandom = computed(() => referenced.value.some(d => d.readMode === 'random'))
 
 function modeName(d: Dictionary) {
   return d.readMode === 'queue' ? '队列轮询' : '随机'
@@ -200,31 +216,60 @@ async function loadDictionaries() {
   loading.value = true
   dictionaryError.value = false
   try {
-    const all = await panelApi.dictionaries()
-    const available = all.filter(d => d.isEnabled).map(d => ({
-      ...d, items: d.items.filter(item => item.isEnabled && (d.type === 'image' ? item.assetPath : item.textValue?.trim())),
-    })).filter(d => d.items.length > 0)
+    const available = await panelApi.dictionarySummaries(true)
     let temporaryName = 'words'
     while (available.some(d => d.name === temporaryName)) temporaryName = 'batch_' + temporaryName
     dictionaries.value = [{
       id: 0, name: temporaryName, displayName: '临时词典', type: 'text', readMode: 'queue',
-      nextIndex: 0, items: [],
+      nextIndex: 0, words: [],
     }, ...available]
-    imageId.value = pictures.value[0]?.id
+    if (operation === 'avatar') imageId.value = pictures.value[0]?.id
   } catch {
     dictionaryError.value = true
   } finally {
     loading.value = false
   }
 }
+// 同一弹窗内只读取引用过的字典一次，预览和重试共用这一份词条。
+async function loadItems(d: Dictionary) {
+  if (d.words || d.images || d.loading) return
+  d.loading = true
+  d.failed = false
+  try {
+    const data = await panelApi.dictionary(d.id)
+    if (!data.isEnabled || data.name !== d.name || data.type !== d.type) {
+      d.failed = true
+      return
+    }
+    d.nextIndex = data.nextIndex
+    if (d.type === 'image') {
+      d.images = markRaw(data.items.filter(item => item.isEnabled && item.assetPath))
+    } else {
+      d.words = markRaw(data.items.filter(item => item.isEnabled && item.textValue?.trim()).map(item => item.textValue!.trim()))
+    }
+  } catch {
+    d.failed = true
+  } finally {
+    d.loading = false
+  }
+}
+function retryDictionaries() {
+  if (dictionaryError.value) return loadDictionaries()
+  for (const d of requested.value) {
+    if (d.failed) void loadItems(d)
+  }
+}
+watch(requested, dictionaries => {
+  for (const d of dictionaries) if (!d.failed) void loadItems(d)
+})
 function pick<T>(items: T[], mode: string, start: number, index: number) {
   const position = mode === 'queue' ? (Math.max(0, start) + index) % items.length : Math.floor(Math.random() * items.length)
   return items[position]
 }
-const byName = computed(() => new Map(texts.value.map(d => {
+const byName = computed(() => new Map(referenced.value.map(d => {
   const edited = localWords.value[d.id]
   const words = edited === undefined
-    ? d.items.map(item => item.textValue!.trim())
+    ? d.words ?? []
     : edited.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
   return [d.name, { words, readMode: d.readMode, start: edited === undefined ? d.nextIndex : 0 }]
 })))
@@ -241,7 +286,7 @@ function generate() {
     if (row.skip) return row
     if (operation === 'avatar') {
       const d = picture.value
-      if (d) row.image = pick(d.items, d.readMode, d.nextIndex, index)
+      if (d?.images?.length) row.image = pick(d.images, d.readMode, d.nextIndex, index)
     } else if (source.value === 'list') {
       row.value = (lines.value[index] || '').trim().replace(/^@/, '')
     } else if (operation !== 'private') {
@@ -261,7 +306,7 @@ function generate() {
     return row
   })
 }
-watch([source, pattern, names, skipPublic, byName, picture], generate, { immediate: true })
+watch([source, pattern, names, skipPublic, byName, () => picture.value?.images], generate, { immediate: true })
 onMounted(() => { if (operation !== 'private') void loadDictionaries() })
 
 const errors = computed(() => {
@@ -289,7 +334,7 @@ const errors = computed(() => {
   }
   return issues
 })
-const ready = computed(() => eligible.value.filter(row => !errors.value.has(row.id)))
+const ready = computed(() => preparing.value ? [] : eligible.value.filter(row => !errors.value.has(row.id)))
 
 let finishDelay: (() => void) | undefined
 function stop() {

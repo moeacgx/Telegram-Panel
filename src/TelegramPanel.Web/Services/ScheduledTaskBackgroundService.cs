@@ -1,4 +1,6 @@
+using Microsoft.EntityFrameworkCore;
 using TelegramPanel.Core.Services;
+using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Modules;
 using TelegramPanel.Web.Modules;
@@ -51,12 +53,14 @@ public sealed class ScheduledTaskBackgroundService : BackgroundService
         var batchTaskManagement = scope.ServiceProvider.GetRequiredService<BatchTaskManagementService>();
         var contributions = scope.ServiceProvider.GetRequiredService<ModuleContributionRegistry>();
 
-        var enabledTasks = await scheduledTaskService.GetEnabledAsync(cancellationToken);
-        if (enabledTasks.Count == 0)
-            return;
-
         var nowUtc = DateTime.UtcNow;
-        foreach (var scheduledTask in enabledTasks)
+        var validTypes = contributions.TaskTypeToDefinition
+            .Where(pair => pair.Value.Module.BuiltIn && string.Equals(pair.Value.Definition.ExecutionKind,
+                ModuleTaskExecutionKinds.Batch, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.Key).ToArray();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var pending = await GetDispatchCandidatesAsync(db, validTypes, nowUtc, cancellationToken);
+        foreach (var scheduledTask in pending)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -87,8 +91,9 @@ public sealed class ScheduledTaskBackgroundService : BackgroundService
 
             if (scheduledTask.LastBatchTaskId.HasValue)
             {
-                var lastBatchTask = await batchTaskManagement.GetTaskAsync(scheduledTask.LastBatchTaskId.Value);
-                if (lastBatchTask != null && lastBatchTask.Status is "pending" or "running" or "pausing" or "paused")
+                var status = await db.BatchTasks.Where(t => t.Id == scheduledTask.LastBatchTaskId.Value)
+                    .Select(t => t.Status).FirstOrDefaultAsync(cancellationToken);
+                if (status is "pending" or "running" or "pausing" or "paused")
                 {
                     _logger.LogInformation(
                         "计划任务 {ScheduledTaskName}（{ScheduledTaskId}）上次执行尚未结束，本轮跳过",
@@ -121,6 +126,13 @@ public sealed class ScheduledTaskBackgroundService : BackgroundService
             await scheduledTaskService.MarkTriggeredAsync(scheduledTask.Id, nowUtc, created.Id, cancellationToken);
         }
     }
+
+    // 每五秒仅加载到期、需要初始化或失去执行器的计划，避免反复读取未来计划的配置正文。
+    internal static Task<List<ScheduledTask>> GetDispatchCandidatesAsync(AppDbContext db, string[] validTypes,
+        DateTime nowUtc, CancellationToken cancellationToken) =>
+        db.ScheduledTasks.Where(t => t.Status == ScheduledTaskStatuses.Enabled
+                && (t.NextRunAtUtc == null || t.NextRunAtUtc <= nowUtc || !validTypes.Contains(t.TaskType)))
+            .OrderBy(t => t.NextRunAtUtc ?? DateTime.MaxValue).ThenBy(t => t.Id).ToListAsync(cancellationToken);
 
     private static string? NormalizeBatchTaskName(string? name)
     {

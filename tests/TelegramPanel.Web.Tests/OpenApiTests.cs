@@ -450,6 +450,9 @@ public sealed class OpenApiTests
         string[] reservedRoots = ["settings", "version-info", "system", "network", "proxies", "proxy-categories",
             "tasks", "scheduled-tasks", "modules", "module-repositories", "module-nav", "external-apis", "summary"];
         string[] reservedParts = ["proxy", "devices", "kick-devices", "tasks", "system-messages"];
+        // 下拉选项、批量预览的单项提交和字典按需读取仅供后台界面使用。
+        string[] panelOnly = ["GET /accounts/login/options", "PATCH /channels/{id}/profile", "GET /chat-assignment-options",
+            "GET /data-dictionaries/summaries", "GET /data-dictionaries/{id}"];
         var routes = ((IEndpointRouteBuilder)panel.App).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>();
         foreach (var route in routes)
         {
@@ -458,7 +461,7 @@ public sealed class OpenApiTests
             path = path["/api/panel".Length..].TrimEnd('/').Replace(":int}", "}").Replace(":long}", "}");
             var key = route.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Single() + " " + path;
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            var reserved = reservedRoots.Contains(segments[0]) || segments.Any(reservedParts.Contains);
+            var reserved = reservedRoots.Contains(segments[0]) || segments.Any(reservedParts.Contains) || panelOnly.Contains(key);
             Assert.True(keys.Contains(key) != reserved, key);
         }
         var overview = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
@@ -505,7 +508,7 @@ public sealed class OpenApiTests
         });
         Assert.Equal(400, proxy.Status);
         Assert.DoesNotContain("telegram_panel_execute", (await panel.Call("GET", "/api/v1/context", normal)).Body.ToString());
-        foreach (var action in new[] { "POST /access-tokens", "POST /auth/login", "POST /../anything", "POST https://example.org",
+        foreach (var action in new[] { "PATCH /channels/{id}/profile", "POST /access-tokens", "POST /auth/login", "POST /../anything", "POST https://example.org",
             "POST /system/restart", "POST /modules/install", "POST /settings/bucket-backup/run", "POST /accounts/{id}/proxy",
             "POST /scheduled-tasks", "POST /tasks/{id}/pause", "POST /proxies", "POST /settings/ai" })
         {

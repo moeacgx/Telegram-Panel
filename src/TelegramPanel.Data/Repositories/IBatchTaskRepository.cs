@@ -70,11 +70,29 @@ public interface IBatchTaskRepository : IRepository<BatchTask>
     Task<bool> TryUpdateEditableDraftAsync(int id, int total, string? config, CancellationToken cancellationToken = default);
     Task<bool> TryUpdateEditableDraftAsync(int id, int total, string? config, string? name, CancellationToken cancellationToken = default);
     Task<IEnumerable<BatchTask>> GetByStatusAsync(string status);
+    async Task<bool> IsRunningAsync(int id, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return (await GetFreshByIdAsync(id))?.Status == "running";
+    }
+    async Task<IReadOnlyList<BatchTask>> GetEligibleBatchTasksAsync(DateTime eligibleAtUtc, CancellationToken cancellationToken) =>
+        (await GetByStatusAsync("pending"))
+            .Where(t => string.Equals(t.ExecutionKind, "batch", StringComparison.OrdinalIgnoreCase)
+                && (t.NextEligibleAtUtc == null || t.NextEligibleAtUtc <= eligibleAtUtc))
+            .OrderBy(t => t.CreatedAt).ThenBy(t => t.Id).ToList();
+    async Task<BatchTask?> FindActiveTaskAsync(string taskType, CancellationToken cancellationToken) =>
+        (await GetActiveTasksAsync(cancellationToken))
+            .Where(t => string.Equals(t.TaskType, taskType, StringComparison.OrdinalIgnoreCase)
+                && t.Status is "running" or "pending" or "pausing" or "paused")
+            .OrderBy(t => t.Status == "running" ? 0 : t.Status == "pending" ? 1 : 2)
+            .ThenBy(t => t.CreatedAt).ThenBy(t => t.Id).FirstOrDefault();
     Task<IReadOnlyList<BatchTask>> GetEligiblePersistentTasksAsync(
         DateTime eligibleAtUtc,
         CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<BatchTask>>(Array.Empty<BatchTask>());
     Task<IEnumerable<BatchTask>> GetRunningTasksAsync();
     Task<IReadOnlyList<BatchTask>> GetActiveTasksAsync(CancellationToken cancellationToken = default);
+    async Task<IReadOnlyList<BatchTask>> GetActiveTaskPreviewAsync(int limit, CancellationToken cancellationToken) =>
+        (await GetActiveTasksAsync(cancellationToken)).Take(limit).ToList();
     Task<IEnumerable<BatchTask>> GetRecentTasksAsync(int count = 20);
     Task<IReadOnlyList<BatchTask>> GetTaskCenterItemsAsync(int historyCount = 100, CancellationToken cancellationToken = default);
     Task<int> CountActiveTasksAsync(CancellationToken cancellationToken = default);

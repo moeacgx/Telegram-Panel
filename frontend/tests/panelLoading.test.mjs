@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import ts from 'typescript'
+import { computed, effectScope, markRaw, nextTick, reactive, ref, shallowRef, watch } from 'vue'
+import { createPinia, defineStore } from 'pinia'
+
+async function script(path, names, dependencies = {}) {
+  const source = await readFile(new URL('../src/' + path, import.meta.url), 'utf8')
+  const code = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? source
+  const body = code.replace(/^import type [{][^}]*[}] from .*$/gm, '').replace(/^import .*$/gm, '').replace(/^export /gm, '')
+  const js = ts.transpileModule(body, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const bindings = { computed, markRaw, reactive, ref, shallowRef, watch, ...dependencies }
+  return new Function(...Object.keys(bindings), js + '\nreturn { ' + names + ' }')(...Object.values(bindings))
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+
+test('旧响应晚到、后台轮询和退出页面都不会覆盖当前列表', async () => {
+  let dispose
+  const { useLatestRequest } = await script('utils/useLatestRequest.ts', 'useLatestRequest', {
+    onBeforeUnmount: callback => { dispose = callback },
+  })
+  const request = useLatestRequest()
+  const applied = []
+  const apply = data => applied.push(data)
+  const previous = deferred()
+  let firstSignal
+  const first = request.run(signal => { firstSignal = signal; return previous.promise }, apply)
+  await request.run(() => assert.fail('在途读取时不应轮询'), apply, 'poll')
+  await request.run(async () => '新条件', apply)
+  assert.equal(firstSignal.aborted, true)
+  previous.resolve('旧条件')
+  await first
+  assert.equal(request.loading.value, false)
+  const stale = request.run(async () => '已离开', apply)
+  dispose()
+  await stale
+  await request.run(() => assert.fail('卸载后不应继续刷新'), apply)
+  assert.deepEqual(applied, ['新条件'])
+})
+
+test('页码与每页条数同时变化只取一次，回车会取消未触发的搜索', async () => {
+  const callbacks = new Set()
+  const window = { setTimeout(fn) { callbacks.add(fn); return fn }, clearTimeout: fn => callbacks.delete(fn) }
+  const lifecycle = { onBeforeUnmount: () => {} }
+  const { useLatestRequest } = await script('utils/useLatestRequest.ts', 'useLatestRequest', lifecycle)
+  const { usePagedList } = await script('utils/usePagedList.ts', 'usePagedList', { ...lifecycle, useLatestRequest, window })
+  const reads = []
+  const scope = effectScope()
+  const list = scope.run(() => usePagedList(async pagination => {
+    reads.push(pagination)
+    return { total: 300, items: [] }
+  }, () => {}))
+  list.page.value = 2
+  list.pageSize.value = 50
+  await nextTick()
+  list.debouncedLoad()
+  list.debouncedLoad()
+  list.reloadFirst()
+  await nextTick()
+  assert.equal(callbacks.size, 0)
+  assert.deepEqual(reads, [{ page: 2, pageSize: 50 }, { page: 1, pageSize: 50 }])
+  scope.stop()
+})
+
+test('并发导航等待同一个身份请求，登录结果优先于晚到的身份读取', async () => {
+  const response = deferred()
+  let calls = 0
+  const panelApi = {
+    me() { calls++; return response.promise },
+    login: async () => ({ authenticated: true }),
+  }
+  const { useAuthStore } = await script('stores/auth.ts', 'useAuthStore', { defineStore, panelApi })
+  const auth = useAuthStore(createPinia())
+  const first = auth.fetchMe()
+  const second = auth.fetchMe()
+  assert.equal(calls, 1)
+  await auth.login('admin', 'demo')
+  response.resolve({ authenticated: false })
+  const results = await Promise.all([first, second])
+  assert.deepEqual(results[0], results[1])
+  assert.equal(auth.me.authenticated, true)
+  auth.$dispose()
+})
+
+test('重置二级密码后保留勾选，旧请求不能覆盖提醒，正常翻页仍清空选择', async () => {
+  const lifecycle = { onBeforeUnmount() {} }
+  const window = { clearTimeout() {} }
+  const { useLatestRequest } = await script('utils/useLatestRequest.ts', 'useLatestRequest', lifecycle)
+  const { usePagedList } = await script('utils/usePagedList.ts', 'usePagedList', { ...lifecycle, useLatestRequest, window })
+  const previous = deferred()
+  const applied = []
+  const scope = effectScope()
+  let count = 0
+  const list = scope.run(() => usePagedList(({ page }) => {
+    if (++count === 1) return previous.promise
+    return Promise.resolve({ items: [{ twoFactorResetReady: page === 1 }], total: 50 })
+  }, (items, keepSelection) => applied.push([items[0].twoFactorResetReady, keepSelection])))
+  const old = list.load()
+  await list.load(true)
+  previous.resolve({ items: [{ twoFactorResetReady: false }], total: 50 })
+  await old
+  list.page.value = 2
+  await nextTick()
+  assert.deepEqual(applied, [[true, true], [false, false]])
+  scope.stop()
+})
+
+function chatListDependencies() {
+  return {
+    useRoute: () => ({ query: { accountId: '7', botId: '9' } }), useRouter: () => ({}),
+    defineProps: () => ({ kind: 'channel' }), defineAsyncComponent: () => ({}), onMounted() {},
+    useChannelCooldown: () => ({}), usePersistentColumnVisibility: () => ({}),
+    useLazyOptions: () => ({ items: ref([]) }), usePagedList: () => ({ loading: ref(false) }),
+  }
+}
+
+test('同步过程中不能重复提交，限流和跳过都提示原因，成功后刷新当前列表', async () => {
+  const pending = deferred()
+  const requests = []
+  const warnings = []
+  const successes = []
+  let loads = 0
+  const results = [pending.promise, { failures: [], skippedAccounts: 1, message: '已跳过同步' }, { failures: [], message: '同步完成' }]
+  const state = await script('views/ChatResources.vue', 'syncChats, syncing', {
+    ...chatListDependencies(),
+    panelApi: { syncChannels(id) { requests.push(id); return results.shift() } },
+    usePagedList: () => ({ load: () => { loads++ } }),
+    ElMessage: { warning: value => warnings.push(value), success: value => successes.push(value) },
+  })
+  const first = state.syncChats('current')
+  await state.syncChats('all')
+  assert.deepEqual(requests, [7])
+  pending.resolve({ failures: [{ error: 'FLOOD_WAIT，请等待 30 秒' }] })
+  await first
+  await state.syncChats('current')
+  assert.deepEqual(warnings, ['FLOOD_WAIT，请等待 30 秒', '已跳过同步'])
+  assert.equal(loads, 0)
+  await state.syncChats('current')
+  assert.deepEqual(successes, ['同步完成'])
+  assert.equal(loads, 1)
+  assert.equal(state.syncing.value, undefined)
+})
+
+test('确认导出期间刷新列表或切换账号仍然只导出原先勾选的资源', async () => {
+  for (const [view, action, ids, expected] of [
+    ['ChatResources', 'batchExportInvites', [8, 4], '/downloads/channels/invites.txt?ids=8%2C4&accountId=7'],
+    ['BotChannels', 'exportInvites', [-8, -4], '/downloads/bots/9/invites.txt?ids=-8%2C-4'],
+  ]) {
+    const confirm = deferred()
+    const window = { location: { href: '' } }
+    const state = await script('views/' + view + '.vue', 'selectedRows, filters, ' + action, {
+      ...chatListDependencies(), panelApi: {}, window, ElMessageBox: { confirm: () => confirm.promise },
+    })
+    state.selectedRows.value = ids.map(telegramId => ({ telegramId }))
+    const download = state[action]()
+    state.selectedRows.value = []
+    Object.assign(state.filters, { accountId: 10, botId: 11 })
+    confirm.resolve()
+    await download
+    assert.equal(window.location.href, expected)
+  }
+})
+
+test('频道批量预览按模板读取字典，跳过公开频道且重用队列快照', async () => {
+  const calls = []
+  const city = { id: 5, name: 'city', type: 'text', readMode: 'queue', nextIndex: 1, isEnabled: true }
+  const panelApi = {
+    dictionarySummaries: async () => [city, { ...city, id: 6, name: 'unused' }],
+    dictionary: async id => {
+      calls.push(id)
+      return { ...city, items: ['bj', 'sh'].map(textValue => ({ textValue, isEnabled: true })) }
+    },
+  }
+  const channels = [{ id: 1 }, { id: 2, username: 'public' }, { id: 3 }]
+  let mount
+  const state = await script('components/ChannelBatchProfileDialog.vue', 'pattern, rows, ready, localWords, source', {
+    panelApi, defineProps: () => ({ operation: 'username', channels }), defineEmits: () => () => {},
+    useChannelCooldown: () => ({}), onMounted: callback => { mount = callback }, onUnmounted: () => {},
+  })
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [])
+  state.pattern.value = 'news_{city}_{city}_{index}'
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(state.ready.value.map(row => row.value), ['news_sh_sh_1', 'news_bj_bj_2'])
+  state.pattern.value = 'other_{city}_{index}'
+  state.localWords.value[5] = 'one\ntwo'
+  await nextTick()
+  assert.deepEqual(state.ready.value.map(row => row.value), ['other_one_1', 'other_two_2'])
+  assert.deepEqual(calls, [5])
+  assert.equal(city.nextIndex, 1)
+})
+
+test('分类绑定跨页增减勾选只加载一次并提交全部范围', async () => {
+  const ids = Array.from({ length: 501 }, (_, index) => index + 1)
+  let reads = 0
+  let saved
+  const panelApi = {
+    async chatAssignmentOptions(kind, accountId) {
+      reads++
+      assert.equal(kind, 'channel')
+      assert.equal(accountId, 0)
+      return ids.map(id => ({ id, categoryId: id === 1 || id === 80 ? 4 : null }))
+    },
+    async saveChannelGroupAssignments(...args) { saved = args },
+  }
+  const { useLatestRequest } = await script('utils/useLatestRequest.ts', 'useLatestRequest', { onBeforeUnmount() {} })
+  const state = await script('views/ChatCategories.vue', 'beginBinding, page, pageRows, toggleRow, saveAssignments', {
+    panelApi, useLatestRequest, ElMessage: { success() {} }, defineEmits: () => () => {},
+    defineProps: () => ({ kind: 'channel', refresh: async () => {} }),
+  })
+  await state.beginBinding({ id: 4 })
+  assert.equal(state.pageRows.value.length, 50)
+  state.toggleRow(1)
+  state.toggleRow(20)
+  state.page.value = 11
+  assert.deepEqual(state.pageRows.value.map(row => row.id), [501])
+  state.toggleRow(501)
+  await state.saveAssignments()
+  assert.equal(reads, 1)
+  assert.deepEqual(saved, [4, ids, [20, 80, 501]])
+})
+
+test('扫码登录串行轮询，复用图片，重新生成后忽略原会话迟到的状态', async () => {
+  const timers = new Set()
+  const window = { setTimeout(fn) { timers.add(fn); return fn }, clearTimeout: fn => timers.delete(fn) }
+  function tick() {
+    assert.equal(timers.size, 1)
+    const [callback] = timers
+    timers.delete(callback)
+    return callback()
+  }
+  const delayed = deferred()
+  const pending = { status: 'pending', loginId: 10, qrLoginUrl: 'first' }
+  const images = []
+  const starts = []
+  let polls = 0
+  const panelApi = {
+    async startAccountQrLogin({ loginId }) {
+      starts.push(loginId)
+      return loginId ? { ...pending, qrLoginUrl: 'second' } : pending
+    },
+    async pollAccountQrLogin() {
+      polls++
+      if (polls === 1) return pending
+      if (polls === 2) return delayed.promise
+      return { success: true, status: 'authorized', loginId: 10 }
+    },
+  }
+  const state = await script('views/AccountLogin.vue', 'startQrLogin, proxyStrategy, qrStatus, qrDataUrl', {
+    window, panelApi, useRouter: () => ({}), onMounted() {}, onBeforeUnmount() {}, ElMessage: { success() {} },
+    QRCode: { async toDataURL(url) { images.push(url); return url } },
+  })
+  state.proxyStrategy.value = 'direct'
+  await state.startQrLogin()
+  await tick()
+  assert.deepEqual(images, ['first'])
+  const oldPoll = tick()
+  assert.equal(timers.size, 0)
+  await state.startQrLogin()
+  assert.deepEqual(starts, [undefined, 10])
+  delayed.resolve({ status: 'expired', loginId: 10 })
+  await oldPoll
+  assert.equal(state.qrStatus.value, 'pending')
+  assert.equal(state.qrDataUrl.value, 'second')
+  await tick()
+  assert.equal(state.qrStatus.value, 'authorized')
+  assert.equal(timers.size, 0)
+})

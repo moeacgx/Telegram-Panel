@@ -57,13 +57,14 @@ public static class ProxyApiEndpoints
     {
         try
         {
-            var proxies = await service.ListAsync(usage, categoryId, cancellationToken);
+            var proxies = await service.ListWithCountsAsync(usage, categoryId, cancellationToken);
             var globalId = service.GetEnabledGlobalProxyId();
             var globalAccountCount = await service.GetGlobalFallbackAccountCountAsync(cancellationToken);
-            return Results.Ok(proxies.Select(proxy => ToDto(
-                proxy,
-                proxy.Id == globalId,
-                globalAccountCount)).ToList());
+            return Results.Ok(proxies.Select(item => ToDto(
+                item.Proxy,
+                item.Proxy.Id == globalId,
+                globalAccountCount,
+                item.AccountCount)).ToList());
         }
         catch (Exception ex) when (IsClientError(ex))
         {
@@ -234,11 +235,12 @@ public static class ProxyApiEndpoints
     }
 
     private static async Task<IResult> ListCategoriesAsync(
-        ProxyManagementService service,
+        AppDbContext db,
         CancellationToken cancellationToken) =>
-        Results.Ok((await service.ListCategoriesAsync(cancellationToken))
-            .Select(ToDto)
-            .ToList());
+        Results.Ok(await db.ProxyCategories.AsNoTracking()
+            .OrderBy(category => category.Name)
+            .Select(c => new ProxyCategoryDto(c.Id, c.Name, c.Color, c.Description, c.Proxies.Count))
+            .ToListAsync(cancellationToken));
 
     private static async Task<IResult> CreateCategoryAsync(
         ProxyCategorySaveRequestDto request,
@@ -632,6 +634,9 @@ public static class ProxyApiEndpoints
         OutboundProxy proxy,
         bool isGlobal = false,
         int globalAccountCount = 0) =>
+        ToDto(proxy, isGlobal, globalAccountCount, proxy.Accounts?.Count ?? 0);
+
+    private static ProxyDto ToDto(OutboundProxy proxy, bool isGlobal, int globalAccountCount, int accountCount) =>
         new(
             proxy.Id,
             proxy.Name,
@@ -661,11 +666,11 @@ public static class ProxyApiEndpoints
             proxy.WarpProfile?.RecoveryCount ?? 0,
             proxy.LastTestedAtUtc,
             proxy.FirstBoundAtUtc,
-            proxy.Accounts?.Count ?? 0,
+            accountCount,
             proxy.Category == null ? null : ToDto(proxy.Category),
             isGlobal,
-            isGlobal || (proxy.Accounts?.Count ?? 0) > 0,
-            (proxy.Accounts?.Count ?? 0) + (isGlobal ? globalAccountCount : 0),
+            isGlobal || accountCount > 0,
+            accountCount + (isGlobal ? globalAccountCount : 0),
             proxy.CreatedAtUtc,
             proxy.UpdatedAtUtc,
             proxy.ManagedWgcfProfile);

@@ -14,6 +14,7 @@ public record ChannelInfo
     public bool IsBroadcast { get; init; }  // true=频道, false=超级群组
     public int MemberCount { get; init; }
     public string? About { get; init; }
+    internal bool DetailsAvailable { get; init; } = true;
     /// <summary>
     /// 系统内“创建该频道”的账号（仅当本系统创建过该频道时才有值）
     /// </summary>

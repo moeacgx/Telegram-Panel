@@ -48,6 +48,7 @@ export function extractApiErrorMessage(data: unknown): string {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
+    if (axios.isCancel(err)) return Promise.reject(err)
     if (err?.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
       window.location.href = '/ui/admin/password'
       return Promise.reject(err)

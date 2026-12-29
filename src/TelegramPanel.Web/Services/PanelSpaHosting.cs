@@ -5,11 +5,21 @@ namespace TelegramPanel.Web.Services;
 /// <summary>集中注册 SPA 文件与安全管线，供宿主和 HTTP 回归测试共用。</summary>
 public static class PanelSpaHosting
 {
+    public static IServiceCollection AddPanelSpaCompression(this IServiceCollection services) =>
+        services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.MimeTypes = new[] { "text/css", "text/javascript", "application/javascript" };
+        });
+
     public static string UsePanelSpaAndSecurity(this WebApplication app)
     {
         var spaRoot = Path.Combine(app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot"), "panel-spa");
         if (Directory.Exists(spaRoot))
         {
+            // 只压缩带内容指纹的公开脚本和样式，认证及业务响应走原管线。
+            app.UseWhen(context => context.Request.Path.StartsWithSegments("/ui/assets"),
+                assets => assets.UseResponseCompression());
             app.UseStaticFiles(new StaticFileOptions
             {
                 FileProvider = new PhysicalFileProvider(spaRoot),

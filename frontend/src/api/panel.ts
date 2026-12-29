@@ -2,12 +2,14 @@ import { api } from './client'
 import { refreshAvatar } from './avatars'
 import type {
   AccountCategory,
+  ChatAssignmentOption,
   AccessTokenOverview,
   CreateAccessTokenRequest,
   CreateAccessTokenResult,
   AccountBatchOperationResult,
   AccountChatMembership,
   AccountDetail,
+  AccountIdentity,
   AccountListItem,
   AccountProxyBatchResult,
   AccountProxyBindingRequest,
@@ -27,6 +29,7 @@ import type {
   UpdateTaskRequest,
   DashboardSummary,
   DataDictionary,
+  DataDictionarySummary,
   EmailOperationResult,
   ImportAccountsResponse,
   LoginEmailStatus,
@@ -110,9 +113,9 @@ export const panelApi = {
     api.post<AuthMe>('/auth/login', { username, password }).then((r) => r.data),
   logout: () => api.post<OperationResult>('/auth/logout').then((r) => r.data),
 
-  summary: () => api.get<DashboardSummary>('/summary').then((r) => r.data),
+  summary: (signal?: AbortSignal) => api.get<DashboardSummary>('/summary', { signal }).then((r) => r.data),
   networkEgress: () => api.get<NetworkEgress>('/network/egress').then((r) => r.data),
-  proxies: () => api.get<OutboundProxy[]>('/proxies').then((r) => r.data),
+  proxies: (signal?: AbortSignal) => api.get<OutboundProxy[]>('/proxies', { signal }).then((r) => r.data),
   proxyCategories: () => api.get<ProxyCategory[]>('/proxy-categories').then((r) => r.data),
   createProxyCategory: (payload: { name: string; color?: string | null; description?: string | null }) =>
     api.post<ProxyCategory>('/proxy-categories', payload).then((r) => r.data),
@@ -163,7 +166,7 @@ export const panelApi = {
     categoryId?: number | null
     search?: string
     onlyWaste?: boolean
-  }) => api.get<PagedResult<AccountListItem>>('/accounts', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<AccountListItem>>('/accounts', { params, signal }).then((r) => r.data),
   proxyAccounts: (id: number, page = 1) =>
     api.get<PagedResult<import('./types').ProxyBoundAccount>>(`/proxies/${id}/accounts`, { params: { page, pageSize: 20 } }).then((r) => r.data),
   setAccountProxy: (id: number, payload: AccountProxyBindingRequest) =>
@@ -286,6 +289,7 @@ export const panelApi = {
     deviceProfileKey?: string | null
   }) =>
     api.post<ImportAccountsResponse>('/accounts/import/string-session', payload, { timeout: 900_000 }).then((r) => r.data),
+  loginAccountOptions: () => api.get<AccountIdentity[]>('/accounts/login/options').then((r) => r.data),
   startAccountLogin: (payload: {
     phone: string
     loginId?: number
@@ -323,7 +327,15 @@ export const panelApi = {
   settings: () => api.get<SettingsPayload>('/settings').then((r) => r.data),
   saveTelegramApiSettings: (payload: TelegramApiSettings) =>
     api.post<OperationResult>('/settings/telegram-api', payload).then((r) => r.data),
-  deviceProfiles: () => api.get<{ items: TelegramDeviceProfile[]; defaultKey: string }>('/settings/device-profiles').then((r) => r.data),
+  deviceProfiles: () => api.get<{
+    localConfigPath: string
+    items: TelegramDeviceProfile[]
+    defaultKey: string
+    effectiveApiId: string
+    hasUsableApi: boolean
+  }>('/settings/device-profiles').then((r) => r.data),
+  saveDefaultDeviceProfile: (payload: { defaultDeviceProfileKey: string }) =>
+    api.put<OperationResult>('/settings/device-profiles', payload).then(r => r.data),
   globalProxySettings: () =>
     api.get<GlobalProxySettings>('/settings/global-proxy').then((r) => r.data),
   saveGlobalProxySettings: (payload: SaveGlobalProxySettingsRequest) =>
@@ -374,7 +386,12 @@ export const panelApi = {
   restartPanel: () =>
     api.post<SystemRestartResult>('/system/restart').then((r) => r.data),
 
-  tasks: (count = 50) => api.get<TaskCenter>('/tasks', { params: { count } }).then((r) => r.data),
+  tasks: (count = 50, signal?: AbortSignal) => api.get<TaskCenter>('/tasks', { params: { count }, signal }).then((r) => r.data),
+  taskDefaults: () => api.get<{
+    aiDefaultModel: string
+    aiPresetModels: string[]
+    cloudMailDomain: string
+  }>('/tasks/form-defaults').then((r) => r.data),
   task: (id: number) => api.get<BatchTask>(`/tasks/${id}`).then((r) => r.data),
   moduleNav: () => api.get<ModuleNavItem[]>('/module-nav').then((r) => r.data),
   createTask: (payload: CreateTaskRequest) =>
@@ -404,7 +421,9 @@ export const panelApi = {
   deleteScheduledTask: (id: number) =>
     api.delete<OperationResult>(`/scheduled-tasks/${id}`).then((r) => r.data),
 
-  dictionaries: () => api.get<DataDictionary[]>('/data-dictionaries').then((r) => r.data),
+  dictionarySummaries: (availableOnly = false) =>
+    api.get<DataDictionarySummary[]>('/data-dictionaries/summaries', { params: { availableOnly } }).then((r) => r.data),
+  dictionary: (id: number) => api.get<DataDictionary>(`/data-dictionaries/${id}`).then((r) => r.data),
   saveTextDictionary: (payload: SaveTextDictionaryRequest) =>
     api.post<DataDictionary>('/data-dictionaries/text', payload).then((r) => r.data),
   saveImageDictionary: (form: FormData) =>
@@ -444,6 +463,8 @@ export const panelApi = {
     api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/revoke`).then((r) => r.data),
 
   operationAccounts: () => api.get<OperationAccount[]>('/operation-accounts').then((r) => r.data),
+  chatAssignmentOptions: (kind: 'channel' | 'group', accountId: number, signal: AbortSignal) =>
+    api.get<ChatAssignmentOption[]>('/chat-assignment-options', { params: { kind, accountId }, signal }).then(r => r.data),
 
   channels: (params: {
     page: number
@@ -453,7 +474,7 @@ export const panelApi = {
     filterType?: string
     membershipRole?: string
     search?: string
-  }) => api.get<PagedResult<ChannelListItem>>('/channels', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<ChannelListItem>>('/channels', { params, signal }).then((r) => r.data),
   channelDetail: (id: number) => api.get<ChannelDetail>(`/channels/${id}`).then((r) => r.data),
   channelAdmins: (id: number) =>
     api.get<ChatAdmin[]>(`/channels/${id}/admins`, { timeout: 120_000 }).then((r) => r.data),
@@ -497,6 +518,18 @@ export const panelApi = {
     api.post<AccountBatchOperationResult>('/channels/batch/kick', payload, { timeout: 300_000 }).then((r) => r.data),
   syncChannels: (accountId?: number | null) =>
     api.post<SyncResult>('/channels/sync', { accountId: accountId || null }, { timeout: 120_000 }).then((r) => r.data),
+  chatInviteLinks: async (kind: 'channel' | 'group', ids: number[]) => {
+    if (!ids.length) throw new Error('请先选择频道或群组')
+    const response = await api.get<string>(`/downloads/${kind}s/invites.txt`, {
+      baseURL: '/', params: { ids: ids.join(',') }, responseType: 'text', timeout: 300_000,
+    })
+    if (!String(response.headers['content-type']).startsWith('text/plain')) throw new Error('未收到邀请链接，请重新登录后重试')
+    return {
+      text: response.data,
+      succeeded: Number(response.headers['x-invite-succeeded']),
+      skipped: Number(response.headers['x-invite-skipped']),
+    }
+  },
   exportChannelLink: (id: number) =>
     api.post<LinkResult>(`/channels/${id}/export-link`, {}, { timeout: 120_000 }).then((r) => r.data),
   leaveChannel: (id: number) =>
@@ -523,7 +556,7 @@ export const panelApi = {
     filterType?: string
     membershipRole?: string
     search?: string
-  }) => api.get<PagedResult<GroupListItem>>('/groups', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<GroupListItem>>('/groups', { params, signal }).then((r) => r.data),
   groupDetail: (id: number) => api.get<GroupDetail>(`/groups/${id}`).then((r) => r.data),
   groupAdmins: (id: number) =>
     api.get<ChatAdmin[]>(`/groups/${id}/admins`, { timeout: 120_000 }).then((r) => r.data),
@@ -611,7 +644,7 @@ export const panelApi = {
     categoryId?: number | null
     status?: number | null
     search?: string
-  }) => api.get<PagedResult<BotChannelListItem>>('/bot-channels', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<BotChannelListItem>>('/bot-channels', { params, signal }).then((r) => r.data),
   botChannelDetail: (id: number, botId: number) =>
     api.get<BotChannelDetail>(`/bot-channels/${id}`, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
   botChannelAdmins: (id: number, botId: number) =>

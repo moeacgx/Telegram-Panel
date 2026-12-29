@@ -38,13 +38,14 @@ public class AppDbContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        if (!HasAccountsRequiringDisplayNumber())
+        var pending = GetAccountsRequiringDisplayNumber();
+        if (pending == null)
             return base.SaveChanges(acceptAllChangesOnSuccess);
 
         AccountDisplayNumberGate.Wait();
         try
         {
-            AssignAccountDisplayNumbers();
+            AssignAccountDisplayNumbers(pending, AssignedDisplayNumbers().ToHashSet());
             return base.SaveChanges(acceptAllChangesOnSuccess);
         }
         finally
@@ -55,13 +56,15 @@ public class AppDbContext : DbContext
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        if (!HasAccountsRequiringDisplayNumber())
+        var pending = GetAccountsRequiringDisplayNumber();
+        if (pending == null)
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
 
         await AccountDisplayNumberGate.WaitAsync(cancellationToken);
         try
         {
-            await AssignAccountDisplayNumbersAsync(cancellationToken);
+            var used = await AssignedDisplayNumbers().ToListAsync(cancellationToken);
+            AssignAccountDisplayNumbers(pending, used.ToHashSet());
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
         finally
@@ -70,63 +73,40 @@ public class AppDbContext : DbContext
         }
     }
 
-    private bool HasAccountsRequiringDisplayNumber() =>
-        ChangeTracker.Entries<Account>()
-            .Any(entry =>
-                (entry.State == EntityState.Added || entry.State == EntityState.Modified)
-                && entry.Entity.DisplayNumber <= 0);
+    private IQueryable<int> AssignedDisplayNumbers() =>
+        Accounts.AsNoTracking().Where(account => account.DisplayNumber > 0).Select(account => account.DisplayNumber);
 
-    private void AssignAccountDisplayNumbers()
+    private List<Account>? GetAccountsRequiringDisplayNumber()
     {
-        var pending = GetAccountsRequiringDisplayNumber();
-        if (pending.Count == 0)
-            return;
-
-        var used = Accounts
-            .AsNoTracking()
-            .Where(account => account.DisplayNumber > 0)
-            .Select(account => account.DisplayNumber)
-            .ToList()
-            .ToHashSet();
-
-        AssignAccountDisplayNumbers(pending, used);
+        List<Account>? changes = null;
+        var needsNumber = false;
+        foreach (var entry in ChangeTracker.Entries<Account>())
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified)) continue;
+            if (entry.State == EntityState.Modified && entry.Entity.DisplayNumber > 0
+                && !entry.Property(a => a.DisplayNumber).IsModified) continue;
+            (changes ??= []).Add(entry.Entity);
+            needsNumber |= entry.Entity.DisplayNumber <= 0;
+        }
+        return needsNumber ? changes : null;
     }
-
-    private async Task AssignAccountDisplayNumbersAsync(CancellationToken cancellationToken)
-    {
-        var pending = GetAccountsRequiringDisplayNumber();
-        if (pending.Count == 0)
-            return;
-
-        var used = (await Accounts
-                .AsNoTracking()
-                .Where(account => account.DisplayNumber > 0)
-                .Select(account => account.DisplayNumber)
-                .ToListAsync(cancellationToken))
-            .ToHashSet();
-
-        AssignAccountDisplayNumbers(pending, used);
-    }
-
-    private List<Account> GetAccountsRequiringDisplayNumber() =>
-        ChangeTracker.Entries<Account>()
-            .Where(entry => entry.State == EntityState.Added || entry.State == EntityState.Modified)
-            .Select(entry => entry.Entity)
-            .Where(account => account.DisplayNumber <= 0)
-            .ToList();
 
     private static void AssignAccountDisplayNumbers(IReadOnlyList<Account> pending, HashSet<int> used)
     {
+        // 先留出同批导入中已有的编号，再按顺序补空号。
+        foreach (var account in pending)
+            if (account.DisplayNumber > 0) used.Add(account.DisplayNumber);
+
+        var next = 1;
         foreach (var account in pending)
         {
-            var next = 1;
+            if (account.DisplayNumber > 0) continue;
             while (used.Contains(next))
                 next++;
-
-            account.DisplayNumber = next;
-            used.Add(next);
+            account.DisplayNumber = next++;
         }
     }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -155,6 +135,8 @@ public class AppDbContext : DbContext
             entity.Property(e => e.TelegramStatusSummary).HasMaxLength(200);
             entity.Property(e => e.TelegramStatusDetails).HasMaxLength(2000);
             entity.Property(e => e.UseGlobalProxy).HasDefaultValue(true);
+            // 新库与迁移后的默认值一致。对早期已建表且缺少默认值的库，插入时仍显式写入标记。
+            entity.Property(e => e.TwoFactorResetReady).HasDefaultValue(false).ValueGeneratedNever();
 
             entity.HasIndex(e => e.Phone).IsUnique();
             entity.HasIndex(e => e.DisplayNumber).IsUnique();
