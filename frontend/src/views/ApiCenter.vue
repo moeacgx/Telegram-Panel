@@ -39,11 +39,15 @@
               <h2>{{ sample.title }}</h2>
               <p class="api-lead">{{ sample.result }}</p>
               <div class="permissions">
-                所需权限 <code>{{ operation.scope }}</code>
+                所需权限 <code v-for="scope in sampleScopes" :key="scope">{{ scope }}</code>
                 <el-button link type="primary" @click="showTool(operation.name)">查看参数</el-button>
               </div>
               <el-segmented v-model="format" :options="formats" aria-label="请求方式" />
-              <ApiSnippet :code="sampleCode" :title="sampleTitle" @copy="copyText" />
+              <ApiSnippet :code="sampleCode" :title="resumeCode ? '首次读取 · ' + sampleTitle : sampleTitle" @copy="copyText" />
+              <template v-if="resumeCode">
+                <p class="api-note">{{ resumeHint }}</p>
+                <ApiSnippet :code="resumeCode" :title="'按游标续读 · ' + sampleTitle" @copy="copyText" />
+              </template>
               <p class="api-note">{{ sampleHint }}</p>
             </section>
             <el-empty v-else-if="!loading" description="当前工具目录中没有此操作" />
@@ -107,15 +111,17 @@ import ApiSnippet from '@/components/api/ApiSnippet.vue'
 import ApiToolDirectory from '@/components/api/ApiToolDirectory.vue'
 import ModuleApiManager from '@/components/api/ModuleApiManager.vue'
 import { examples, guides, instructions, requestCode } from '@/components/api/guides'
+import { isMessageScope, messageScope } from '@/components/api/messageAccess'
 import { writeClipboardText } from '@/utils/clipboard'
 import { formatTime } from '@/utils/format'
+import { useLatestRequest } from '@/utils/useLatestRequest'
 
 const activeTab = ref('mcp')
 const heading = ref<HTMLElement>()
 const tokenManager = ref<InstanceType<typeof AccessTokenManager>>()
 const directory = ref<InstanceType<typeof ApiToolDirectory>>()
 const overview = shallowRef<AccessTokenOverview>()
-const loading = ref(false)
+const { loading, run: loadOverview } = useLatestRequest()
 const loadFailed = ref(false)
 const operations = computed(() => overview.value?.operations ?? [])
 const tokenLabels = computed(() => new Map(overview.value?.tokens.map(t => [t.id, `${t.name}（${t.prefix}…）`])))
@@ -129,16 +135,27 @@ const formats = [
 const format = ref('http')
 const sample = shallowRef(examples[0])
 const operation = computed(() => operations.value.find(op => op.name === sample.value.name))
+const sampleScopes = computed(() => {
+  const scope = operation.value?.scope
+  if (scope === messageScope.send || scope === messageScope.reply) {
+    return ['group' in sample.value.args ? messageScope.groups : messageScope.direct, scope]
+  }
+  return [scope || '有效令牌']
+})
 const sampleCode = computed(() => operation.value ? requestCode(sample.value, operation.value, format.value) : '')
+const resumeCode = computed(() => operation.value && 'subscription' in sample.value.args
+  ? requestCode(sample.value, operation.value, format.value, true) : '')
+const resumeHint = '处理完一页后，按账号、会话和 subscription 保存 next_cursor。重连时用保存的值替换 CURSOR，处理失败则沿用原游标。'
 const sampleTitle = computed(() => {
   if (format.value === 'cli') return 'telegrampanel · Bash'
   if (format.value === 'mcp') return sample.value.name
   return `${operation.value?.method} ${operation.value?.path}`
 })
 const sampleHint = computed(() => {
-  if (format.value === 'cli') return '请先设置 TGPANEL_URL 和 TGPANEL_TOKEN。'
-  if (format.value === 'mcp') return '完成 MCP 初始化后发送这条 JSON-RPC 请求。'
-  return '运行前设置本机环境变量 TGPANEL_TOKEN。'
+  const ids = operation.value && isMessageScope(operation.value.scope) ? '请将示例中的 ID 替换为实际值。' : ''
+  if (format.value === 'cli') return ids + '请先设置 TGPANEL_URL 和 TGPANEL_TOKEN。'
+  if (format.value === 'mcp') return ids + '完成 MCP 初始化后发送这条 JSON-RPC 请求。'
+  return ids + '运行前设置本机环境变量 TGPANEL_TOKEN。'
 })
 const copyLabel = computed(() => {
   if (activeTab.value === 'examples') return '请求示例'
@@ -147,7 +164,10 @@ const copyLabel = computed(() => {
 const copyContent = computed(() => {
   if (activeTab.value === 'examples') {
     if (!sampleCode.value) return ''
-    return [sample.value.title, sampleTitle.value, sampleCode.value, sample.value.result, sampleHint.value].join('\n')
+    return [
+      sample.value.title, sampleTitle.value, sampleCode.value, sample.value.result,
+      ...(resumeCode.value ? [resumeHint, resumeCode.value] : []), sampleHint.value,
+    ].join('\n')
   }
   const guide = activeGuide.value ?? guides[0]
   return instructions(guide, guide.clients[clients[guide.id]])
@@ -177,16 +197,13 @@ async function copyText(text: string, label: string) {
 }
 
 async function load() {
-  if (loading.value) return
-  loading.value = true
   try {
-    const data = await panelApi.accessTokens()
-    overview.value = data
-    loadFailed.value = !data.operations
+    await loadOverview(panelApi.accessTokens, data => {
+      overview.value = data
+      loadFailed.value = !data.operations
+    })
   } catch {
     loadFailed.value = true
-  } finally {
-    loading.value = false
   }
 }
 

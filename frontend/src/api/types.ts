@@ -924,12 +924,28 @@ export interface AccessTokenAccountOption {
   name: string
 }
 
+export type AccessTokenMessageTarget = { accountId: number } & (
+  | { groupId: number; userId?: null }
+  | { userId: string; groupId?: null }
+)
+
+export interface AccessTokenReplyPolicy {
+  maxLength: number
+  minIntervalSeconds: number
+  maxPerHour: number
+  humanPauseMinutes: number
+  mentionsOnly: boolean
+  paused: boolean
+}
+
 export interface AccessTokenItem {
   id: string
   name: string
   prefix: string
   accountIds: number[]
   scopes: string[]
+  messageTargets?: AccessTokenMessageTarget[] | null
+  replyPolicy?: AccessTokenReplyPolicy | null
   createdAtUtc: string
   revokedAtUtc: string | null
   lastUsedAtUtc: string | null
@@ -967,6 +983,7 @@ export interface PanelAction {
 
 export interface AccessTokenOverview {
   tokens: AccessTokenItem[]
+  replyPaused?: boolean
   scopes: AccessTokenScopeOption[]
   accounts: AccessTokenAccountOption[]
   logs: AccessTokenLogEntry[]
@@ -979,6 +996,8 @@ export interface CreateAccessTokenRequest {
   accountIds: number[]
   scopes: string[]
   panelAdmin?: boolean
+  messageTargets?: AccessTokenMessageTarget[]
+  replyPolicy?: AccessTokenReplyPolicy
 }
 
 export interface CreateAccessTokenResult {
