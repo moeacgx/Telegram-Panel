@@ -1162,6 +1162,22 @@ public partial class AccountTelegramToolsService
         }
     }
 
+    internal async Task<bool> HasBotAdminTargetAsync(int accountId, IReadOnlyList<string> usernames, CancellationToken cancellationToken)
+    {
+        var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
+        foreach (var username in usernames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var resolved = await ExecuteTelegramRequestAsync(
+                accountId, "核对管理员类型", () => client.Contacts_ResolveUsername(username),
+                cancellationToken, resetClientOnTimeout: false);
+            if (resolved.User == null)
+                throw new ChannelAccessException("管理员用户名必须指向用户或机器人");
+            if (resolved.User.IsBot) return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// 启用外部 Bot（向 Bot 发送 /start，可带参数）。
     /// 支持：@xxxbot、xxxbot、https://t.me/xxxbot、tg://resolve?domain=xxxbot&start=abc

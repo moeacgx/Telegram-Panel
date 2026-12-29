@@ -363,6 +363,21 @@ export interface BotChannelStatusResult {
   failures: BotChannelStatusFailure[]
 }
 
+export interface BotChannelAdminPermission {
+  id: number
+  title: string
+  executorId: number | null
+  executorName: string | null
+  rights: number
+  canManageChat: boolean
+  error: string | null
+}
+
+export interface BotChannelAdminPreview {
+  items: BotChannelAdminPermission[]
+  hasBotTarget: boolean
+}
+
 export interface BotAdminRightsPayload {
   manageChat: boolean
   changeInfo: boolean

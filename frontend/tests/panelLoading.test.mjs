@@ -165,13 +165,32 @@ test('确认导出期间刷新列表或切换账号仍然只导出原先勾选�
       ...chatListDependencies(), panelApi: {}, window, ElMessageBox: { confirm: () => confirm.promise },
     })
     state.selectedRows.value = ids.map(telegramId => ({ telegramId }))
-    const download = state[action]()
+    const download = view === 'BotChannels'
+      ? state.exportInvites(state.selectedRows.value, state.filters.botId)
+      : state.batchExportInvites()
     state.selectedRows.value = []
     Object.assign(state.filters, { accountId: 10, botId: 11 })
     confirm.resolve()
     await download
     assert.equal(window.location.href, expected)
   }
+})
+
+test('Bot 频道单行操作只使用当前行和该行的可用机器人，保留其他勾选', async () => {
+  const { sharedChannelBots } = await script('utils/botChannelAdmin.ts', 'sharedChannelBots')
+  const window = { location: { href: '' } }
+  const state = await script('views/BotChannels.vue', 'selectedRows, filters, bots, adminDialog, runChannelAction', {
+    ...chatListDependencies(), sharedChannelBots, panelApi: {}, window, ElMessageBox: { confirm: async () => {} },
+  })
+  state.bots.value = [{ id: 9, isActive: true }, { id: 10, isActive: true }]
+  state.selectedRows.value = [{ id: 1, telegramId: -8, boundBots: [{ id: 9 }] }]
+  const row = { id: 2, title: '目标频道', telegramId: -4, boundBots: [{ id: 10 }] }
+  await state.runChannelAction('export', [row])
+  assert.equal(window.location.href, '/downloads/bots/10/invites.txt?ids=-4')
+  state.runChannelAction('bot', [row])
+  assert.deepEqual(state.adminDialog.value.rows, [row])
+  assert.deepEqual(state.selectedRows.value.map(item => item.id), [1])
+  assert.equal(state.filters.botId, 9)
 })
 
 test('频道批量预览按模板读取字典，跳过公开频道且重用队列快照', async () => {

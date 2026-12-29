@@ -32,6 +32,10 @@ public sealed class BotSetAdminsTaskHandler : IModuleTaskHandler
 
         if (channels.Count == 0 || userIds.Count == 0)
             throw new InvalidOperationException("任务缺少有效的频道或用户 ID");
+        var botManagement = host.Services.GetRequiredService<BotManagementService>();
+        var boundIds = (await botManagement.GetChannelsAsync(config.BotId)).Select(x => x.TelegramId).ToHashSet();
+        if (channelIds.Any(id => !boundIds.Contains(id)))
+            throw new InvalidOperationException("部分频道已解除机器人绑定，请重新确认目标频道");
 
         var completed = 0;
         var failed = 0;
@@ -52,7 +56,7 @@ public sealed class BotSetAdminsTaskHandler : IModuleTaskHandler
                     botId: config.BotId,
                     channelTelegramIds: channelIds,
                     userId: userId,
-                    rights: ConvertRights(config.Rights),
+                    rights: config.Rights.ToRights(),
                     cancellationToken: cancellationToken);
 
                 foreach (var (chatId, reason) in result.Failures)
@@ -111,20 +115,6 @@ public sealed class BotSetAdminsTaskHandler : IModuleTaskHandler
             throw new InvalidOperationException("任务缺少频道列表");
         if (config.UserIds.Count == 0)
             throw new InvalidOperationException("任务缺少用户 ID 列表");
-    }
-
-    private static BotTelegramService.BotAdminRights ConvertRights(BotSetAdminsRightsPayload rights)
-    {
-        return new BotTelegramService.BotAdminRights(
-            ManageChat: rights.ManageChat,
-            ChangeInfo: rights.ChangeInfo,
-            PostMessages: rights.PostMessages,
-            EditMessages: rights.EditMessages,
-            DeleteMessages: rights.DeleteMessages,
-            InviteUsers: rights.InviteUsers,
-            RestrictMembers: rights.RestrictMembers,
-            PinMessages: rights.PinMessages,
-            PromoteMembers: rights.PromoteMembers);
     }
 
     private static string NormalizeReason(string? reason)

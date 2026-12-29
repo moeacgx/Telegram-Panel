@@ -251,8 +251,9 @@ public static class PanelAdminApiEndpoints
         secured.MapPost("/bot-channels/admin-defaults/account", SaveChannelAdminDefaultsAsync);
         secured.MapGet("/bot-channels/admin-defaults/bot", GetBotChannelAdminDefaultsAsync);
         secured.MapPost("/bot-channels/admin-defaults/bot", SaveBotChannelAdminDefaultsAsync);
-        secured.MapPost("/bot-channels/tasks/admins-by-account", CreateBotAdminsByAccountTaskAsync);
-        secured.MapPost("/bot-channels/tasks/admins-by-bot", CreateBotAdminsByBotTaskAsync);
+        secured.MapPost("/bot-channels/tasks/admin-permissions", GetBotChannelAdminPermissionsAsync).AddEndpointFilter(HandleChatOperationAsync);
+        secured.MapPost("/bot-channels/tasks/admins-by-account", CreateBotAdminsByAccountTaskAsync).AddEndpointFilter(HandleChatOperationAsync);
+        secured.MapPost("/bot-channels/tasks/admins-by-bot", CreateBotAdminsByBotTaskAsync).AddEndpointFilter(HandleChatOperationAsync);
         secured.MapPost("/bot-channels/sync", SyncBotChannelsAsync);
         secured.MapPost("/bot-channels/{id:int}/export-link", ExportBotChannelLinkAsync).AddEndpointFilter(HandleChatOperationAsync);
 
@@ -5363,23 +5364,38 @@ public static class PanelAdminApiEndpoints
         BotChannelAdminDefaultsService defaults,
         CancellationToken cancellationToken)
     {
-        var rights = new BotTelegramService.BotAdminRights(
-            ManageChat: request.ManageChat,
-            ChangeInfo: request.ChangeInfo,
-            PostMessages: request.PostMessages,
-            EditMessages: request.EditMessages,
-            DeleteMessages: request.DeleteMessages,
-            InviteUsers: request.InviteUsers,
-            RestrictMembers: request.RestrictMembers,
-            PinMessages: request.PinMessages,
-            PromoteMembers: request.PromoteMembers);
+        var rights = request.ToRights();
         await defaults.SaveAsync(new BotChannelAdminDefaults(rights), cancellationToken);
         return Results.Ok(new OperationResultDto(true, "已保存默认权限"));
     }
 
+    private static async Task<IResult> GetBotChannelAdminPermissionsAsync(
+        BotChannelAdminPermissionsRequestDto request,
+        BotChannelAdminPermissionService permissions,
+        CancellationToken cancellationToken)
+    {
+        var ids = NormalizeIds(request.Ids);
+        if (request.BotId <= 0 || ids.Count == 0)
+            return Results.BadRequest(new OperationResultDto(false, "请选择机器人和目标频道"));
+        if (request.Mode is not ("account" or "bot") || request.SelectedAccountId < 0)
+            return Results.BadRequest(new OperationResultDto(false, "请选择有效的管理员执行方式"));
+
+        var preview = await permissions.ReadAsync(request.BotId, ids, request.Mode == "bot",
+            request.SelectedAccountId, NormalizeUsernames(request.Usernames), cancellationToken);
+        return Results.Ok(new
+        {
+            preview.HasBotTarget,
+            Items = preview.Items.Select(item => new
+            {
+                item.Id, item.Title, item.ExecutorId, item.ExecutorName,
+                Rights = (int)item.Grant.Rights, item.Grant.CanManageChat, item.Grant.Error
+            })
+        });
+    }
+
     private static async Task<IResult> CreateBotAdminsByAccountTaskAsync(
         BotAdminsByAccountTaskRequestDto request,
-        BotManagementService botManagement,
+        BotChannelAdminPermissionService permissions,
         BatchTaskManagementService taskManagement,
         CancellationToken cancellationToken)
     {
@@ -5392,13 +5408,14 @@ public static class PanelAdminApiEndpoints
         if (usernames.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请填写用户名"));
 
-        var channels = (await botManagement.GetSelectedChatsAsync(request.BotId, ids, cancellationToken))
-            .Select(x => new BotTaskChannelItem
-            {
-                TelegramId = x.TelegramId,
-                Title = x.Title ?? x.TelegramId.ToString()
-            })
-            .ToList();
+        if (request.Rights <= 0 || request.SelectedAccountId < 0)
+            return Results.BadRequest(new OperationResultDto(false, "请确认执行账号并至少选择一项管理员权限"));
+
+        var rights = (AdminRights)request.Rights;
+        var preview = await permissions.ReadAsync(request.BotId, ids, false, request.SelectedAccountId,
+            rights.HasFlag(AdminRights.InviteUsers) ? usernames : Array.Empty<string>(), cancellationToken);
+        var error = preview.Validate(rights, expectedExecutors: request.Executors);
+        if (error != null) return Results.Conflict(new OperationResultDto(false, error));
 
         var config = new BotChannelSetAdminsByAccountTaskConfig
         {
@@ -5406,9 +5423,9 @@ public static class PanelAdminApiEndpoints
             SelectedAccountId = request.SelectedAccountId,
             AdminTitle = string.IsNullOrWhiteSpace(request.AdminTitle) ? "Admin" : request.AdminTitle.Trim(),
             DelayMs = Math.Clamp(request.DelayMs ?? 1500, 0, 30000),
-            Rights = request.Rights > 0 ? request.Rights : (int)AdminRights.BasicAdmin,
+            Rights = request.Rights,
             Usernames = usernames.ToList(),
-            Channels = channels,
+            Channels = preview.Items.Select(x => x.ToTaskChannel()).ToList(),
             RequestedAtUtc = DateTime.UtcNow
         };
 
@@ -5425,7 +5442,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> CreateBotAdminsByBotTaskAsync(
         BotAdminsByBotTaskRequestDto request,
-        BotManagementService botManagement,
+        BotChannelAdminPermissionService permissions,
         BatchTaskManagementService taskManagement,
         CancellationToken cancellationToken)
     {
@@ -5438,31 +5455,20 @@ public static class PanelAdminApiEndpoints
         if (userIds.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请填写用户 ID"));
 
-        var channels = (await botManagement.GetSelectedChatsAsync(request.BotId, ids, cancellationToken))
-            .Select(x => new BotTaskChannelItem
-            {
-                TelegramId = x.TelegramId,
-                Title = x.Title ?? x.TelegramId.ToString()
-            })
-            .ToList();
+        var rights = request.Rights?.ToRights();
+        if (rights == null || (!rights.ManageChat && rights.ToChannelRights() == AdminRights.None))
+            return Results.BadRequest(new OperationResultDto(false, "请至少选择一项管理员权限"));
+
+        var preview = await permissions.ReadAsync(request.BotId, ids, true, 0, Array.Empty<string>(), cancellationToken);
+        var error = preview.Validate(rights.ToChannelRights(), rights.ManageChat);
+        if (error != null) return Results.Conflict(new OperationResultDto(false, error));
 
         var config = new BotSetAdminsTaskConfig
         {
             BotId = request.BotId,
             UserIds = userIds,
-            Channels = channels,
-            Rights = request.Rights ?? new BotSetAdminsRightsPayload
-            {
-                ManageChat = true,
-                ChangeInfo = true,
-                InviteUsers = true,
-                PostMessages = true,
-                EditMessages = true,
-                DeleteMessages = true,
-                PinMessages = true,
-                RestrictMembers = true,
-                PromoteMembers = true
-            },
+            Channels = preview.Items.Select(x => x.ToTaskChannel()).ToList(),
+            Rights = request.Rights!,
             RequestedAtUtc = DateTime.UtcNow
         };
 
@@ -9217,6 +9223,12 @@ public sealed record BotChannelInviteRequestDto(
     int SelectedAccountId,
     int? AccountCategoryId,
     int? DelayMs);
+public sealed record BotChannelAdminPermissionsRequestDto(
+    int BotId,
+    IReadOnlyList<int> Ids,
+    string Mode,
+    int SelectedAccountId,
+    IReadOnlyList<string>? Usernames);
 public sealed record BotAdminsByAccountTaskRequestDto(
     int BotId,
     IReadOnlyList<int> Ids,
@@ -9224,7 +9236,8 @@ public sealed record BotAdminsByAccountTaskRequestDto(
     IReadOnlyList<string> Usernames,
     int Rights,
     string? AdminTitle,
-    int? DelayMs);
+    int? DelayMs,
+    IReadOnlyDictionary<int, int>? Executors = null);
 public sealed record BotAdminsByBotTaskRequestDto(
     int BotId,
     IReadOnlyList<int> Ids,

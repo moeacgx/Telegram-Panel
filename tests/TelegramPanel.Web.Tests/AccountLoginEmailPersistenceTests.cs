@@ -155,6 +155,7 @@ public sealed class AccountLoginEmailPersistenceTests
         Assert.Equal("1001", account.Phone);
         Assert.Null(account.TwoFactorResetUntilUtc);
         Assert.False(account.TwoFactorResetReady);
+        Assert.Equal(Email, (await db.AccountLoginEmails.SingleAsync(x => x.AccountId == account.Id)).ConfirmedEmail);
         await db.Accounts.Where(x => x.Id == 1).ExecuteDeleteAsync();
         Assert.Empty(await db.AccountLoginEmails.ToListAsync());
     }

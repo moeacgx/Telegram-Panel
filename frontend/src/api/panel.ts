@@ -38,6 +38,7 @@ import type {
   BotChatOption,
   ChannelAdminDefaults,
   BotAdminRightsPayload,
+  BotChannelAdminPreview,
   BotChannelDetail,
   BotChannelListItem,
   BotChannelStatusResult,
@@ -703,17 +704,28 @@ export const panelApi = {
     api.get<BotAdminRightsPayload>('/bot-channels/admin-defaults/bot').then((r) => r.data),
   saveBotChannelAdminDefaults: (rights: BotAdminRightsPayload) =>
     api.post<OperationResult>('/bot-channels/admin-defaults/bot', rights).then((r) => r.data),
+  botChannelAdminPermissions: (payload: {
+    botId: number
+    ids: number[]
+    mode: 'bot' | 'account'
+    selectedAccountId: number
+    usernames?: string[]
+  }, signal: AbortSignal) => api.post<BotChannelAdminPreview>('/bot-channels/tasks/admin-permissions', payload, {
+    timeout: 180_000,
+    signal,
+  }).then((r) => r.data),
   createBotAdminsByAccountTask: (payload: {
     botId: number
     ids: number[]
     selectedAccountId: number
+    executors: Record<number, number>
     usernames: string[]
     rights: number
     adminTitle?: string | null
     delayMs?: number | null
-  }) => api.post<BatchTask>('/bot-channels/tasks/admins-by-account', payload).then((r) => r.data),
+  }) => api.post<BatchTask>('/bot-channels/tasks/admins-by-account', payload, { timeout: 180_000 }).then((r) => r.data),
   createBotAdminsByBotTask: (payload: { botId: number; ids: number[]; userIds: number[]; rights: BotAdminRightsPayload }) =>
-    api.post<BatchTask>('/bot-channels/tasks/admins-by-bot', payload).then((r) => r.data),
+    api.post<BatchTask>('/bot-channels/tasks/admins-by-bot', payload, { timeout: 180_000 }).then((r) => r.data),
   syncBotChannels: (botId: number) =>
     api.post<OperationResult>('/bot-channels/sync', { botId }, { timeout: 120_000 }).then(({ data }) => {
       refreshAvatar('bot', botId)

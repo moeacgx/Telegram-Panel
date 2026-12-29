@@ -1,9 +1,12 @@
+using TelegramPanel.Core.Services.Telegram;
+
 namespace TelegramPanel.Web.Services;
 
 public sealed class BotTaskChannelItem
 {
     public long TelegramId { get; set; }
     public string Title { get; set; } = "";
+    public int? ExecutorAccountId { get; set; }
 }
 
 public sealed class BotAdminTaskFailureItem
@@ -55,6 +58,10 @@ public sealed class BotSetAdminsRightsPayload
     public bool RestrictMembers { get; set; }
     public bool PinMessages { get; set; }
     public bool PromoteMembers { get; set; }
+
+    internal BotTelegramService.BotAdminRights ToRights() => new(
+        ManageChat, ChangeInfo, PostMessages, EditMessages, DeleteMessages,
+        InviteUsers, RestrictMembers, PinMessages, PromoteMembers);
 }
 
 public static class BotAdminTaskFailureFormatter

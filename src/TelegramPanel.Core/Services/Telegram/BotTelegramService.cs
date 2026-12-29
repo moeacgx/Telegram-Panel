@@ -6,6 +6,7 @@ using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Processing;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Data.Entities;
+using AdminRights = TelegramPanel.Core.Interfaces.AdminRights;
 
 namespace TelegramPanel.Core.Services.Telegram;
 
@@ -421,6 +422,11 @@ public class BotTelegramService
         if (!bot.IsActive)
             throw new InvalidOperationException("该机器人已停用");
 
+        return await GetChatAdminsAsync(bot, channelTelegramId, cancellationToken);
+    }
+
+    internal async Task<List<BotChatAdminInfo>> GetChatAdminsAsync(Bot bot, long channelTelegramId, CancellationToken cancellationToken)
+    {
         var result = await _api.CallAsync(bot.Token, "getChatAdministrators", new Dictionary<string, string?>
         {
             ["chat_id"] = channelTelegramId.ToString()
@@ -460,8 +466,10 @@ public class BotTelegramService
                 CustomTitle: string.IsNullOrWhiteSpace(customTitle) ? null : customTitle.Trim(),
                 CanInviteUsers: canInviteUsers,
                 CanPromoteMembers: canPromoteMembers,
-                CanRestrictMembers: canRestrictMembers
-            ));
+                CanRestrictMembers: canRestrictMembers)
+            {
+                ChannelRights = ReadChannelRights(el, status)
+            });
         }
 
         return list
@@ -587,9 +595,9 @@ public class BotTelegramService
 
             try
             {
-                var (canPromote, reason) = await CanBotPromoteMembersAsync(bot.Token, chatId, botUserId, cancellationToken);
-                if (!canPromote)
-                    throw new InvalidOperationException(reason);
+                var grant = await GetBotChannelGrantAsync(bot.Token, chatId, botUserId, cancellationToken);
+                if (grant.Error != null)
+                    throw new InvalidOperationException(grant.Error);
 
                 var targetStatus = await GetChatMemberStatusAsync(bot.Token, chatId, userId, cancellationToken);
                 if (string.Equals(targetStatus, "left", StringComparison.OrdinalIgnoreCase)
@@ -812,6 +820,7 @@ public class BotTelegramService
         bool CanPromoteMembers,
         bool CanRestrictMembers)
     {
+        internal AdminRights ChannelRights { get; init; }
         public bool IsCreator => string.Equals(Status, "creator", StringComparison.OrdinalIgnoreCase);
         public string DisplayName
         {
@@ -823,7 +832,7 @@ public class BotTelegramService
         }
     }
 
-public sealed record BotAdminRights(
+    public sealed record BotAdminRights(
         bool ManageChat,
         bool ChangeInfo,
         bool PostMessages,
@@ -832,8 +841,52 @@ public sealed record BotAdminRights(
         bool InviteUsers,
         bool RestrictMembers,
         bool PinMessages,
-        bool PromoteMembers
-    );
+        bool PromoteMembers)
+    {
+        internal AdminRights ToChannelRights()
+        {
+            var rights = AdminRights.None;
+            if (ChangeInfo) rights |= AdminRights.ChangeInfo;
+            if (PostMessages) rights |= AdminRights.PostMessages;
+            if (EditMessages) rights |= AdminRights.EditMessages;
+            if (DeleteMessages) rights |= AdminRights.DeleteMessages;
+            if (InviteUsers) rights |= AdminRights.InviteUsers;
+            if (RestrictMembers) rights |= AdminRights.BanUsers;
+            if (PinMessages) rights |= AdminRights.PinMessages;
+            if (PromoteMembers) rights |= AdminRights.AddAdmins;
+            return rights;
+        }
+    }
+
+    internal sealed record ChannelGrant(AdminRights Rights, bool CanManageChat = false, string? Error = null)
+    {
+        public string? Validate(AdminRights requested, bool manageChat = false)
+        {
+            if (Error != null) return Error;
+            if (requested == AdminRights.None && !manageChat) return "请至少选择一项管理员权限";
+            if ((requested & ~Rights) != 0 || (manageChat && !CanManageChat))
+                return "所选权限超出当前可授予范围，请重新获取权限";
+            return null;
+        }
+    }
+
+    // Bot 频道只列出广播频道。频道置顶随编辑消息授权，匿名、话题和独立置顶属于群组。
+    internal static AdminRights ReadChannelRights(JsonElement member, string status)
+    {
+        if (status == "creator") return AdminRights.FullAdmin & ~AdminRights.PinMessages;
+        if (status != "administrator") return AdminRights.None;
+
+        var rights = AdminRights.None;
+        if (ReadBool(member, "can_change_info")) rights |= AdminRights.ChangeInfo;
+        if (ReadBool(member, "can_post_messages")) rights |= AdminRights.PostMessages;
+        if (ReadBool(member, "can_edit_messages")) rights |= AdminRights.EditMessages;
+        if (ReadBool(member, "can_delete_messages")) rights |= AdminRights.DeleteMessages;
+        if (ReadBool(member, "can_restrict_members")) rights |= AdminRights.BanUsers;
+        if (ReadBool(member, "can_invite_users")) rights |= AdminRights.InviteUsers;
+        if (ReadBool(member, "can_manage_video_chats")) rights |= AdminRights.ManageCall;
+        if (ReadBool(member, "can_promote_members")) rights |= AdminRights.AddAdmins;
+        return rights;
+    }
 
     public async Task<PromoteAdminsResult> PromoteChatMemberWithResultAsync(
         int botId,
@@ -863,9 +916,10 @@ public sealed record BotAdminRights(
 
             try
             {
-                var (canPromote, reason) = await CanBotPromoteMembersAsync(bot.Token, chatId, botUserId, cancellationToken);
-                if (!canPromote)
-                    throw new InvalidOperationException(reason);
+                var grant = await GetBotChannelGrantAsync(bot.Token, chatId, botUserId, cancellationToken);
+                var error = grant.Validate(rights.ToChannelRights(), rights.ManageChat);
+                if (error != null)
+                    throw new InvalidOperationException(error);
 
                 var targetStatus = await GetChatMemberStatusAsync(bot.Token, chatId, userId, cancellationToken);
                 if (string.Equals(targetStatus, "left", StringComparison.OrdinalIgnoreCase)
@@ -892,7 +946,7 @@ public sealed record BotAdminRights(
                 await _api.CallAsync(bot.Token, "promoteChatMember", args, cancellationToken);
                 ok++;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 var msg = ex.Message;
                 if (IsChatAdminInviteRequiredError(msg))
@@ -939,7 +993,7 @@ public sealed record BotAdminRights(
         return string.IsNullOrWhiteSpace(fileId) ? null : await _api.DownloadPhotoAsync(token, fileId, cancellationToken);
     }
 
-    private async Task<long> GetBotUserIdAsync(string token, CancellationToken cancellationToken)
+    internal async Task<long> GetBotUserIdAsync(string token, CancellationToken cancellationToken)
     {
         var me = await _api.CallAsync(token, "getMe", new Dictionary<string, string?>(), cancellationToken);
         if (me.ValueKind != JsonValueKind.Object)
@@ -949,7 +1003,7 @@ public sealed record BotAdminRights(
         return id;
     }
 
-    private async Task<(bool CanPromote, string Reason)> CanBotPromoteMembersAsync(string token, long chatId, long botUserId, CancellationToken cancellationToken)
+    internal async Task<ChannelGrant> GetBotChannelGrantAsync(string token, long chatId, long botUserId, CancellationToken cancellationToken)
     {
         var member = await _api.CallAsync(token, "getChatMember", new Dictionary<string, string?>
         {
@@ -958,20 +1012,18 @@ public sealed record BotAdminRights(
         }, cancellationToken);
 
         if (member.ValueKind != JsonValueKind.Object)
-            return (false, "无法检测机器人权限（getChatMember 返回格式异常）");
+            return new(AdminRights.None, Error: "无法读取机器人权限，请重试");
 
-        var status = member.TryGetProperty("status", out var statusEl) ? (statusEl.GetString() ?? "") : "";
-        if (string.Equals(status, "creator", StringComparison.OrdinalIgnoreCase))
-            return (true, "");
+        var status = member.TryGetProperty("status", out var statusEl) ? statusEl.GetString() ?? "" : "";
+        if (status is not ("creator" or "administrator"))
+            return new(AdminRights.None, Error: "该机器人不是频道管理员");
 
-        if (!string.Equals(status, "administrator", StringComparison.OrdinalIgnoreCase))
-            return (false, "机器人不是管理员（请先把机器人设为管理员）");
+        var rights = ReadChannelRights(member, status);
+        if (!rights.HasFlag(AdminRights.AddAdmins))
+            return new(AdminRights.None, Error: "机器人缺少“添加管理员”权限");
 
-        var canPromote = ReadBool(member, "can_promote_members");
-        if (!canPromote)
-            return (false, "机器人缺少“添加管理员”权限（请在频道管理员设置里给机器人开启“添加管理员/添加新管理员”）");
-
-        return (true, "");
+        // 机器人任务当前没有语音/直播选项。其他管理权限都会隐含管理频道权限。
+        return new(rights & ~AdminRights.ManageCall, CanManageChat: true);
     }
 
     private static bool ReadBool(JsonElement obj, string name)
@@ -1037,9 +1089,9 @@ public sealed record BotAdminRights(
 
                     if (string.Equals(targetStatus, "administrator", StringComparison.OrdinalIgnoreCase))
                     {
-                        var (canPromote, promoteReason) = await CanBotPromoteMembersAsync(bot.Token, chatId, botUserId, cancellationToken);
-                        if (!canPromote)
-                            throw new InvalidOperationException($"目标是管理员，且无法取消管理员权限：{promoteReason}");
+                        var grant = await GetBotChannelGrantAsync(bot.Token, chatId, botUserId, cancellationToken);
+                        if (grant.Error != null)
+                            throw new InvalidOperationException($"目标是管理员，且无法取消管理员权限：{grant.Error}");
 
                         await DemoteChatMemberAsync(bot.Token, chatId, userId, cancellationToken);
                     }
@@ -1051,9 +1103,9 @@ public sealed record BotAdminRights(
                     catch (InvalidOperationException ex) when (IsUserIsAdministratorError(ex.Message))
                     {
                         // 兜底：即使前面没识别到/状态变化，也尝试“先降权再踢”
-                        var (canPromote, promoteReason) = await CanBotPromoteMembersAsync(bot.Token, chatId, botUserId, cancellationToken);
-                        if (!canPromote)
-                            throw new InvalidOperationException($"目标是管理员，且无法取消管理员权限：{promoteReason}");
+                        var grant = await GetBotChannelGrantAsync(bot.Token, chatId, botUserId, cancellationToken);
+                        if (grant.Error != null)
+                            throw new InvalidOperationException($"目标是管理员，且无法取消管理员权限：{grant.Error}");
 
                         await DemoteChatMemberAsync(bot.Token, chatId, userId, cancellationToken);
                         await BanOrKickInternalAsync(bot.Token, chatId, userId, permanentBan, cancellationToken);
