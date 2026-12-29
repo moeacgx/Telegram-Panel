@@ -95,10 +95,10 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 - `Telegram__Proxy__Username` / `Telegram__Proxy__Password`：SOCKS5 代理认证（可选）
 - `Telegram__Proxy__Secret`：MTProxy Secret（仅 `mtproto` 使用）
 - `Proxy__Egress__ProbeUrl`：普通代理、外部 WireGuard WARP 和 Resin 后台巡检使用的轻量探针 URL，默认 `https://208.67.222.222/`
-- `Proxy__Egress__MetadataUrl`：手动检测面板或代理出口元数据时使用的 URL，默认 `https://cloudflare.com/cdn-cgi/trace`
-- `Proxy__Egress__Maintenance__Enabled`：v1.31.44 起启用普通代理、外部 WireGuard WARP 和 Resin 出口健康巡检，默认开启
+- `Proxy__Egress__MetadataUrl`：手动检测和内置轻量 WARP 巡检使用的 URL，默认 `https://cloudflare.com/cdn-cgi/trace`
+- `Proxy__Egress__Maintenance__Enabled`：后台巡检开关，默认开启，当前开发版同时控制内置轻量 WARP 的检测和故障重连
 - `Proxy__Egress__Maintenance__InitialDelaySeconds`：服务启动后首次巡检延迟，默认 30 秒
-- `Proxy__Egress__Maintenance__IntervalMinutes`：普通代理、外部 WireGuard WARP 和 Resin 巡检周期，默认 5 分钟
+- `Proxy__Egress__Maintenance__IntervalMinutes`：各类代理每轮巡检结束到下一轮的间隔，默认 5 分钟
 - `AdminAuth__CredentialsPath`：后台密码文件（默认 `/data/admin_auth.json`）
 
 ### 后台认证安全（v1.31.87 起）
@@ -334,19 +334,28 @@ v1.31.83 起，内置轻量 WARP 可显式共享给多个账号或用作全局�
 - Docker 部署的配置文件位于宿主机 `docker-data/appsettings.local.json`。容器内的 `127.0.0.1` 指向容器自身；访问宿主机代理时应使用容器可访问的宿主机地址（Docker Desktop 通常可用 `host.docker.internal`），并确保代理监听地址和防火墙允许容器连接。
 - 手工编辑配置文件后应重启主程序；从后台保存时会自动重载并释放缓存客户端。
 
+<a id="proxy-egress-maintenance"></a>
+
 ## 代理出口巡检探针
 
 后台普通代理、外部 WireGuard WARP 和 Resin 巡检使用 `Proxy:Egress:ProbeUrl`，Docker 默认值为
 `TP_PROXY_EGRESS_PROBE_URL=https://208.67.222.222/`。该请求只用于确认出站 HTTP/SOCKS 链路仍可用，
 不会调用 Cloudflare Trace，也不会刷新出口 IP、地理位置或 WARP 状态。
-带 `ManagedWgcfProfile` 的内置轻量 WARP 不参加此巡检；其可分配状态只依据专用
-`warp=on` 检测，防止普通 HTTP 成功覆盖 WARP 验证。
 
-手动“检测面板出口/检测代理出口”仍使用 `Proxy:Egress:MetadataUrl`，默认
-`https://cloudflare.com/cdn-cgi/trace`，用于读取公网 IP、国家码和 `warp=` 状态。成功标准是后台
-巡检每 5 分钟只访问 ProbeUrl，而手动检测仍能刷新出口元数据；失败时先检查 ProbeUrl 是否可由面板
-容器访问、代理认证是否有效、Resin 控制面是否健康。回滚可设置
-`Proxy__Egress__Maintenance__Enabled=false` 停止后台巡检，或把 `Proxy__Egress__ProbeUrl` 改回默认值。
+当前开发版中，内置轻量 WARP 和手动检测都使用 `Proxy:Egress:MetadataUrl`，默认
+`https://cloudflare.com/cdn-cgi/trace`。轻量 WARP 要求返回公网 IP 和 `warp=on` 或
+`warp=plus`。连续失败时用轻量探针区分链路故障和检测服务异常，明确返回 `warp=off`
+或链路也不通才触发监听中出口的静默重连。重连后以再次检测的 IP 为准。
+
+主 Compose 使用 `TP_PROXY_EGRESS_MAINTENANCE_ENABLED`、`TP_PROXY_EGRESS_MAINTENANCE_INITIAL_DELAY_SECONDS`
+和 `TP_PROXY_EGRESS_MAINTENANCE_INTERVAL_MINUTES`，默认分别为 `true`、`30` 和 `5`。
+检查代理行的最近检测时间是否推进。多行同时失败时先核对两个探针地址和容器网络，单行失败
+检查对应代理认证、运行器或 Resin 控制面。将巡检开关设为 `false` 并重启服务可关闭定时检测。
+
+当前开发版的 Telegram 运行中断线恢复由账号连接触发，独立于上述定时开关。内置专属 WARP
+优先使用空闲池中的不同 IP，候选通过 Trace 和实际 Telegram 目标验证后才换绑。无可用候选时
+原位重连，结果以实际 IP 为准。回退整个功能时保留持久卷并一起回退面板和运行器，已完成的
+换绑会保存在数据库中。如需恢复旧绑定，先验证旧出口可用，再通过账号代理设置换回。
 
 ## 外部 WireGuard WARP 端点
 

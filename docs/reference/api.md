@@ -944,9 +944,21 @@ Token、SOCKS 密码或上游原始输出。
 页面批量删除将轻量项交给受管删除路径逐项处理，失败项保留并返回原因，其它可删除项继续执行。历史 `kind=warp` 记录也可进入普通删除路径；仍被账号或全局代理引用的记录返回失败原因并保留，前端不会再将其永久设为不可选。
 尚未生成代理编号的档案使用相同专用删除端点，可逐项批量调用，不参与分类。
 
+当前开发版的 `POST /proxies/batch/test` 接收 `{"proxyIds":[8,12]}`，按去重后的有效代理编号
+顺序返回 `{ success, failed, items }`，每项包含 `proxyId`、`success`、`summary` 和 `error`。
+单次最多 500 个编号，空选择返回 400。单项已停用、不存在、首连占用或检测异常时，其余项目继续。
+内置 WARP 的批量检测和 `POST /proxies/{id}/test` 都复用档案检测入口，要求出口就绪且正在监听。
+按编号单项检测遇到档案占用时返回 409。手动检测仅更新检测结果，页面在每批提交前跳过已知不可检测项。
+
 统一代理列表由 `GET /proxies` 和 `GET /proxies/wgcf` 合并，以
 `managedWgcfProfile` / `profile` 关联。未落库的创建中或失败档案仍需显示；同一档案
 不能因已有 `proxyId` 而重复成两行。页面合表不改变 API 的运行态来源；显式共享资格与自动空闲池资格必须分别处理。
+
+当前开发版启用[后台巡检](configuration.md#proxy-egress-maintenance)后，内置 WARP 会自动更新
+`GET /proxies` 的 `lastTestedAtUtc`、`testStatus` 和 `egressIp`。档案的 `error` 优先显示生命周期
+错误，其次显示最近一次检测失败原因。重连后需复测成功才恢复 `ok`。列表读取本身只查询状态。
+运行中的正式账号若从专属 WARP 切换到备用出口，账号的 `proxyId` 及两行 `accountCount` 会随之变化。
+已打开的绑定弹窗仍须提交原路由快照，并在冲突时重新获取当前绑定。
 
 账号登录（手机和二维码）、导入（表单或 StringSession）及单/批账号代理绑定的
 `warp_per_account` 新增 `acceptWarpTerms` 与可选 `warpRequestId`，前者必须显式为 `true`。

@@ -74,7 +74,10 @@ HTTP 和 SOCKS5 可以通过 Cloudflare Trace 检测公网出口。外部 WireGu
 Cloudflare Trace，但必须返回 `warp=on` 或 `warp=plus` 才算检测成功。MTProxy 只服务 Telegram
 MTProto，不能通过普通 HTTP 请求检测公网 IP。
 
-代理列表支持按“使用中/未使用”和分类筛选；勾选多个代理后可以批量设置分类或删除。
+代理列表支持按“使用中/未使用”和分类筛选。当前开发版中，勾选代理后打开“批量操作”，
+可以选择“批量检测”“设置分类”或“批量删除”。检测按钮显示进度，完成后保留勾选并更新出口 IP 和检测时间。
+已停用、尚未就绪、旧容器出口和 MTProxy 会跳过，失败和跳过的原因显示在表格下方。
+手动检测只更新状态。删除需再次确认。
 批量删除会逐项执行并列出失败原因；仍被账号或全局代理使用的项目会保留，
 其它可删除项目不受影响。使用中包括直接绑定账号，以及被全局代理引用的代理。
 
@@ -86,9 +89,9 @@ Cloudflare Trace，也不会刷新 IP、国家/地区、城市或 ISP 快照。�
 `https://cloudflare.com/cdn-cgi/trace`），外部 WireGuard WARP 仍要求 Trace 返回 `warp=on` 或
 `warp=plus`。
 
-可通过 `Proxy__Egress__Maintenance__Enabled=false` 回滚到仅手动检测；
-`Proxy__Egress__Maintenance__IntervalMinutes` 可调整周期（默认 5 分钟）。成功判据是服务日志
-不再每 5 分钟出现 Cloudflare Trace 请求，代理行“最近检测”持续更新，手动检测仍能刷新出口 IP
+可通过 `Proxy__Egress__Maintenance__Enabled=false` 关闭定时巡检，保留运行中断线恢复和手动检测。
+`Proxy__Egress__Maintenance__IntervalMinutes` 可调整周期（默认 5 分钟）。成功判据是普通
+代理行“最近检测”持续更新，手动检测仍能刷新出口 IP
 和 WARP 状态。失败时查看服务日志中的 `Proxy egress maintenance`，并先确认轻量探针 URL、代理地址、
 认证、外部 WireGuard 监听和 Resin 控制面可达；若自定义探针不可用，改回默认 ProbeUrl 或关闭巡检。
 
@@ -146,6 +149,17 @@ wg-warp+http://10.0.0.5:8080
 成功判据为本地监听、WARP 检测成功与出口 IP；账号绑定后还需真实
 Telegram 验证。失败先核对镜像依赖和网络并保留注册材料。
 完整步骤见 [轻量 WARP 部署](../deployment/wgcf-wireproxy.md)。
+
+当前开发版中，正式账号使用专属内置 WARP 时，Telegram 连接中断、拨号失败或请求超时会立即触发
+后台恢复。要自动换到不同 IP，请提前用“一键创建 WARP”准备至少一个已启动、检测通过且可分配的
+空闲出口。面板会核对候选公网 IP，并通过它尝试连接同一个 Telegram 目标。成功后账号自动改绑，
+原出口留在列表。可在账号列表核对新代理编号和出口 IP。没有合适备用时会立即重连原隧道并复测，
+Cloudflare 可能再次分配原 IP。共享或全局出口确认故障后只原位重连。
+
+后台巡检默认在启动 30 秒后开始，每轮结束 5 分钟后再次检查，页面关闭时也会运行。
+连续两次检测失败并确认隧道故障后，面板原位重连该出口，复测通过才显示可用。
+查看代理行的检测时间、出口 IP 和失败提示即可核对结果，排查与回滚见
+[代理巡检配置](../reference/configuration.md#proxy-egress-maintenance)。
 
 新建后直接查看下方代理列表，不再显示单独的轻量 WARP 列表。创建中和失败档案即使尚未
 生成代理编号也会显示，完成后合并到同一行。该行提供启动、停止、恢复、检测和账号绑定；

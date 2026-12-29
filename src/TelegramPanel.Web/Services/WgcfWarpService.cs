@@ -24,7 +24,7 @@ public sealed record WgcfProfileDto(string Profile, string Name, string Phase, b
 public sealed record WgcfEnvironmentDto(bool Available, string? Reason, IReadOnlyList<WgcfProfileDto> Profiles);
 
 /// <summary>在主容器内托管轻量出口；注册材料仅保存在私有持久目录。</summary>
-public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
+public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpProvisioner, IManagedWarpRecovery
 {
     private sealed record Entry(string Profile, string Name, string Phase, string? Error = null)
     {
@@ -283,7 +283,8 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
             x.ManagedWgcfProfile,
             Proxy = new OutboundProxy
             {
-                Id = x.Id, Name = x.Name, IsEnabled = x.IsEnabled, TestStatus = x.TestStatus, EgressIp = x.EgressIp
+                Id = x.Id, Name = x.Name, IsEnabled = x.IsEnabled, TestStatus = x.TestStatus,
+                EgressIp = x.EgressIp, LastError = x.LastError
             },
             AccountCount = x.Accounts.Count
         }).ToDictionaryAsync(x => x.ManagedWgcfProfile!, ct);
@@ -402,27 +403,35 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
 
     public async Task<WgcfProfileDto> TestAsync(string profile, CancellationToken ct)
     {
-        EnsureAvailable();
-        GetEntry(profile);
-        RejectForeignClaim(profile);
-        using var claim = _claims.ClaimManagedProfile(profile);
-        await _toolLock.WaitAsync(ct);
-        try
-        {
-            await using var scope = _scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var proxy = await db.OutboundProxies.AsNoTracking()
-                .Where(x => x.ManagedWgcfProfile == profile)
-                .Select(x => new { x.Id, x.IsEnabled })
-                .SingleOrDefaultAsync(ct) ?? throw new InvalidOperationException("档案尚未生成代理");
-            if (!proxy.IsEnabled)
-                throw new InvalidOperationException("出口已停止，启动并确认监听后才能检测");
-            if (ToDto(GetEntry(profile), null).Runtime != "listening")
-                throw new InvalidOperationException("出口尚未监听，不能执行检测");
-            await scope.ServiceProvider.GetRequiredService<ProxyManagementService>().TestAsync(proxy.Id, ct);
-        }
-        finally { _toolLock.Release(); }
+        await TestProxyAsync(profile, ct);
         return await ReadProfileAsync(profile, ct);
+    }
+
+    internal async Task<OutboundProxy> TestProxyAsync(string profile, CancellationToken ct)
+    {
+        EnsureAvailable();
+        var entry = GetEntry(profile);
+        RejectForeignClaim(profile);
+        await using var scope = _scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var proxy = await db.OutboundProxies.Include(x => x.Category)
+            .SingleOrDefaultAsync(x => x.ManagedWgcfProfile == profile, ct)
+            ?? throw new InvalidOperationException("档案尚未生成代理");
+        var state = ToDto(entry, proxy);
+        if (!proxy.IsEnabled || !state.Desired)
+            throw new InvalidOperationException("出口已停止，启动并确认监听后才能检测");
+        if (entry.Phase != "ready" || entry.StopRequested || entry.Deleting || state.Runtime != "listening")
+            throw new InvalidOperationException("出口尚未就绪，不能执行检测");
+
+        // 探测期间让运行中断线恢复优先，落库时再检查档案归属和记录版本。
+        var probe = scope.ServiceProvider.GetRequiredService<IProxyEgressProbeService>();
+        var result = await probe.ProbeProxyAsync(proxy, $"telegram_panel_probe_{proxy.Id}", ct);
+        using var claim = _claims.TryClaimManagedProfile(profile)
+            ?? throw new ProxyInUseException("检测期间出口已被占用，请刷新后重试");
+        var service = scope.ServiceProvider.GetRequiredService<ProxyManagementService>();
+        if (!ReferenceEquals(entry, GetEntry(profile)) || !await service.TrySaveProbeAsync(proxy, result, ct))
+            throw new ProxyBindingConflictException("检测期间出口状态已变化，请刷新后重试");
+        return proxy;
     }
 
     public async Task DeleteAsync(string profile, CancellationToken ct)
@@ -751,7 +760,7 @@ public sealed class WgcfWarpService : BackgroundService, IManagedWarpProvisioner
         var claimed = _claims.IsManagedProfileClaimed(entry.Profile) && !_claims.OwnsManagedProfile(entry.Profile, claimToken);
         // 落库后以代理名称为准，档案名称仅用于首次创建，避免恢复覆盖用户重命名。
         return new(entry.Profile, proxy?.Name ?? entry.Name, entry.Phase, registered, generated, desired, runtime,
-            proxy?.Id, boundAccounts, proxy?.TestStatus ?? "unknown", proxy?.EgressIp, entry.Error)
+            proxy?.Id, boundAccounts, proxy?.TestStatus ?? "unknown", proxy?.EgressIp, entry.Error ?? proxy?.LastError)
         {
             IsGlobal = isGlobal,
             UsageCount = boundAccounts,

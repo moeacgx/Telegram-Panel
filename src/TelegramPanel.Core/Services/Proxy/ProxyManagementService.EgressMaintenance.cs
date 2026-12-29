@@ -29,7 +29,7 @@ public sealed partial class ProxyManagementService
         {
             try
             {
-                var proxy = await TestHealthAsync(candidate.Id, cancellationToken);
+                var proxy = await TestStoredProxyAsync(candidate.Id, healthOnly: true, cancellationToken);
                 items.Add(new ProxyEgressMaintenanceItem(
                     proxy.Id,
                     proxy.Name,
@@ -57,71 +57,5 @@ public sealed partial class ProxyManagementService
             items.Count(x => x.Success),
             items.Count(x => !x.Success),
             items);
-    }
-    private async Task<OutboundProxy> TestHealthAsync(
-        int id,
-        CancellationToken cancellationToken)
-    {
-        await MutationLock.WaitAsync(cancellationToken);
-        try
-        {
-            var proxy = await _db.OutboundProxies
-                .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
-                ?? throw new KeyNotFoundException("代理不存在");
-            var probeKey = $"telegram_panel_probe_{proxy.Id}";
-            try
-            {
-                EgressProbeResult result;
-                if (proxy.Kind == OutboundProxyKinds.Resin)
-                {
-                    var controlError = await ValidateResinControlPlaneAsync(proxy, cancellationToken);
-                    result = controlError == null
-                        ? await _probeService.ProbeProxyHealthAsync(
-                            proxy,
-                            probeKey,
-                            cancellationToken)
-                        : new EgressProbeResult(
-                            false,
-                            null,
-                            null,
-                            null,
-                            null,
-                            null,
-                            null,
-                            DateTime.UtcNow,
-                            controlError);
-                }
-                else
-                {
-                    result = await _probeService.ProbeProxyHealthAsync(
-                        proxy,
-                        probeKey,
-                        cancellationToken);
-                }
-
-                proxy.TestStatus = result.Success ? "ok" : "fail";
-                proxy.LastError = result.Error;
-                proxy.LastLatencyMs = result.Success ? result.LatencyMs : null;
-                proxy.LastTestedAtUtc = result.CheckedAtUtc;
-                proxy.UpdatedAtUtc = DateTime.UtcNow;
-                await _db.SaveChangesAsync(cancellationToken);
-                return proxy;
-            }
-            finally
-            {
-                if (proxy.Kind == OutboundProxyKinds.Resin)
-                {
-                    await ReleaseResinLeaseBestEffortAsync(
-                        proxy,
-                        probeKey,
-                        $"巡检身份 {probeKey}",
-                        CancellationToken.None);
-                }
-            }
-        }
-        finally
-        {
-            MutationLock.Release();
-        }
     }
 }

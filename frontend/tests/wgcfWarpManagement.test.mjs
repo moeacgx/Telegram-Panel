@@ -39,6 +39,20 @@ function profile(values = {}) {
     desired: true, runtime: 'listening', proxyId: 17, accountCount: 0, shareEligible: true, usageCount: 0, isGlobal: false, testStatus: 'ok', egressIp: '1.2.3.4', error: null, ...values }
 }
 
+test('批量检测后的主动回读优先于在途轮询，迟到结果不能覆盖新出口', async () => {
+  let finishPoll
+  let calls = 0
+  const state = setup({ wgcfStatus: async () => {
+    if (++calls === 1) return new Promise(resolve => { finishPoll = resolve })
+    return { available: true, profiles: [profile({ egressIp: '203.0.113.12' })] }
+  } })
+  const poll = state.loadStatus(true)
+  await state.loadStatus()
+  finishPoll({ available: true, profiles: [profile({ egressIp: '203.0.113.8' })] })
+  await poll
+  assert.equal(state.profiles.value[0].egressIp, '203.0.113.12')
+})
+
 test('环境不可用时禁止打开创建并且不提交注册', async () => {
   let calls = 0
   const state = setup({ createWgcfProfile: async () => { calls++; return profile() } })

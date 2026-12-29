@@ -335,15 +335,22 @@ class Store:
                     "runtimeFresh": False, "runtimeUpdatedAt": None})
         return result
 
-    def desired(self, name, enabled):
+    def desired(self, name, enabled, *, restart=False):
         if enabled:
             self.resources.validate()
         path = self.profile(name)
         meta = read_json(path / "meta.json", {})
         if enabled and not meta.get("generated"):
             raise Failure("请先生成并验证 WireGuard 配置")
+        if restart and not meta.get("desired"):
+            raise Failure("出口已停止，不能自动重连")
         meta["desired"] = enabled
         meta["revision"] = secrets.token_hex(12)
+        if restart:
+            # 始终保留运行意图，避免两次启停命令之间面板退出导致档案永久停用。
+            meta["restartRevision"] = meta["revision"]
+        else:
+            meta.pop("restartRevision", None)
         if enabled:
             meta["everStarted"] = True
         atomic_write(path / "meta.json", meta)
@@ -539,7 +546,14 @@ def reconcile_profiles(store, children, retries):
                 children.pop(name)
                 retries[name] = time.monotonic() + 30
                 process = None
-            if process and not meta.get("desired"):
+            # 当前修订尚未回执时才替换子进程，普通 start 和下一轮监督不会重复重启。
+            restart = (meta.get("restartRevision")
+                       and meta["restartRevision"] == meta.get("revision")
+                       and read_json(path / "runtime.json", {}).get("revision") != meta["revision"])
+            if restart:
+                # 运行中的故障切换只打断一次退出退避，后续启动失败仍按原间隔重试。
+                retries.pop(name, None)
+            if process and (not meta.get("desired") or restart):
                 stop_process(process)
                 children.pop(name)
                 process = None
@@ -619,7 +633,7 @@ def main():
     commands.add_parser("serve")
     commands.add_parser("list")
     commands.add_parser("check-resources", help="仅校验资源模板和父 hard limit，不创建材料或进程")
-    for verb in ("register", "generate", "start", "status", "stop", "provision", "delete"):
+    for verb in ("register", "generate", "start", "restart", "status", "stop", "provision", "delete"):
         command = commands.add_parser(verb)
         command.add_argument("profile")
         if verb in ("register", "provision"):
@@ -656,8 +670,8 @@ def main():
                 result = store.provision(args.profile, args.accept_tos, args.name)
             elif args.command == "generate":
                 result = store.generate(args.profile, args.port, args.bind_address)
-            elif args.command in ("start", "stop"):
-                result = store.desired(args.profile, args.command == "start")
+            elif args.command in ("start", "restart", "stop"):
+                result = store.desired(args.profile, args.command != "stop", restart=args.command == "restart")
             elif args.command == "status":
                 result = store.status(args.profile)
             elif args.command == "delete":

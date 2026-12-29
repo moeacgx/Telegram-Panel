@@ -64,6 +64,7 @@ const bindDialog = reactive({ visible: false, running: false, searching: false, 
 const selectedAccount = computed(() => bindDialog.accounts.find((account) => account.id === bindDialog.accountId))
 let searchToken = 0
 let profileRevision = 0
+let statusRequest = 0
 let disposed = false
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let lastStatusRead = 0
@@ -104,14 +105,15 @@ function upsert(profile: WgcfProfile) {
 }
 
 async function loadStatus(fromPoll = false) {
-  if (loading.value || disposed) return
+  if ((fromPoll && loading.value) || disposed) return
+  const request = ++statusRequest
   lastStatusRead = Date.now()
   loading.value = true
   const revision = profileRevision
   try {
     const next = await panelApi.wgcfStatus()
     // 轮询开始后的操作响应优先，避免旧快照抹掉刚创建或恢复的出口。
-    if (disposed || revision !== profileRevision) return
+    if (disposed || request !== statusRequest || revision !== profileRevision) return
     const previous = status.value
     const snapshot = JSON.stringify(next.profiles)
     const changed = lastProfiles !== snapshot
@@ -123,12 +125,12 @@ async function loadStatus(fromPoll = false) {
     // 首屏和手动刷新时父页面已在读取代理列表。
     if (fromPoll && changed) emit('changed')
   } catch (error) {
-    if (!disposed) {
+    if (!disposed && request === statusRequest && revision === profileRevision) {
       loadError.value = errorMessage(error)
       emit('state', status.value, loadError.value)
     }
   } finally {
-    if (!disposed) loading.value = false
+    if (!disposed && request === statusRequest) loading.value = false
   }
 }
 
@@ -248,8 +250,8 @@ async function bindAccount() {
 onMounted(() => {
   void loadStatus()
   pollTimer = setInterval(() => {
-    if (document.visibilityState !== 'visible' || loadError.value || createDialog.running || busyProfiles.size || bindDialog.running) return
-    const transitioning = profiles.value.some(profile => profile.phase === 'creating' || profile.phase === 'starting')
+    if (document.visibilityState !== 'visible' || createDialog.running || busyProfiles.size || bindDialog.running) return
+    const transitioning = !loadError.value && profiles.value.some(profile => profile.phase === 'creating' || profile.phase === 'starting')
     if (transitioning || Date.now() - lastStatusRead >= 30_000) void loadStatus(true)
   }, 3000)
 })

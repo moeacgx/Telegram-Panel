@@ -119,13 +119,13 @@ public sealed partial class ProxyManagementService
         if (normalized.Kind == OutboundProxyKinds.Warp)
             throw new ArgumentException("受管 WARP 请使用一键创建入口");
 
-        await MutationLock.WaitAsync(cancellationToken);
-        try
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(cancellationToken))
         {
             await EnsureNoDuplicateAsync(normalized, exceptId: null, cancellationToken);
             var now = DateTime.UtcNow;
             await EnsureCategoryExistsAsync(normalized.CategoryId, cancellationToken);
-            var proxy = new OutboundProxy
+            proxy = new OutboundProxy
             {
                 CategoryId = normalized.CategoryId,
                 Name = normalized.Name!,
@@ -146,15 +146,9 @@ public sealed partial class ProxyManagementService
             };
             _db.OutboundProxies.Add(proxy);
             await _db.SaveChangesAsync(cancellationToken);
+        }
 
-            return normalized.TestAfterSave
-                ? await TestAsyncCore(proxy, cancellationToken)
-                : proxy;
-        }
-        finally
-        {
-            MutationLock.Release();
-        }
+        return normalized.TestAfterSave ? await TestAsyncCore(proxy, cancellationToken) : proxy;
     }
 
     public async Task<OutboundProxy> UpdateAsync(
@@ -162,10 +156,10 @@ public sealed partial class ProxyManagementService
         OutboundProxyInput input,
         CancellationToken cancellationToken = default)
     {
-        await MutationLock.WaitAsync(cancellationToken);
-        try
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(cancellationToken))
         {
-            var proxy = await _db.OutboundProxies
+            proxy = await _db.OutboundProxies
                 .Include(x => x.WarpProfile)
                 .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
                 ?? throw new KeyNotFoundException("代理不存在");
@@ -274,14 +268,10 @@ public sealed partial class ProxyManagementService
             if (isGlobalProxy && connectionChanged)
                 await _clientPool.RemoveAllClientsAsync();
 
-            return normalized.TestAfterSave
-                ? await TestAsyncCore(proxy, cancellationToken)
-                : proxy;
+            if (!normalized.TestAfterSave) return proxy;
         }
-        finally
-        {
-            MutationLock.Release();
-        }
+
+        return await TestAsyncCore(proxy, cancellationToken);
     }
 
     public async Task DeleteAsync(
@@ -311,25 +301,22 @@ public sealed partial class ProxyManagementService
         }
     }
 
-    public async Task<OutboundProxy> TestAsync(
+    public Task<OutboundProxy> TestAsync(
         int id,
-        CancellationToken cancellationToken = default)
-    {
-        await MutationLock.WaitAsync(cancellationToken);
-        try
-        {
-            var proxy = await _db.OutboundProxies
-                .Include(x => x.WarpProfile)
-                .Include(x => x.Category)
-                .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
-                ?? throw new KeyNotFoundException("代理不存在");
+        CancellationToken cancellationToken = default) =>
+        TestStoredProxyAsync(id, healthOnly: false, cancellationToken);
 
-            return await TestAsyncCore(proxy, cancellationToken);
-        }
-        finally
+    private async Task<OutboundProxy> TestStoredProxyAsync(int id, bool healthOnly, CancellationToken ct)
+    {
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(ct))
         {
-            MutationLock.Release();
+            proxy = await GetAsync(id, cancellationToken: ct) ?? throw new KeyNotFoundException("代理不存在");
+            if (healthOnly && (!proxy.IsEnabled || proxy.ManagedWgcfProfile != null || proxy.Protocol == OutboundProxyProtocols.MtProto))
+                throw new InvalidOperationException("当前代理已不参与普通巡检");
         }
+
+        return await TestAsyncCore(proxy, ct, healthOnly);
     }
 
     public Task<EgressProbeResult> ProbePanelAsync(

@@ -2780,7 +2780,7 @@ public partial class AccountTelegramToolsService
 
         try
         {
-            await action().WaitAsync(timeout, cancellationToken);
+            await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -2808,7 +2808,7 @@ public partial class AccountTelegramToolsService
 
         try
         {
-            return await action().WaitAsync(timeout, cancellationToken);
+            return await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {
