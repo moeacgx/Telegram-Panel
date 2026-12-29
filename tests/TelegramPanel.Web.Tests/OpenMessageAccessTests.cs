@@ -82,7 +82,7 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         foreach (var invalid in new object?[] { null, new { accountId = 7 }, new { accountId = 7, groupId = 36, userId = "12345" },
                      new { accountId = 9, userId = "12345" } })
             Assert.Equal(400, (await CreateAsync(read, [invalid])).Status);
-        foreach (var userId in new[] { "", "0", "01", "-1", "1007", "777000", "+7", "@user", "9223372036854775808" })
+        foreach (var userId in new[] { "", "0", "01", "-1", "1007", "777000", "489000", "1271266957", "+7", "@user", "9223372036854775808" })
             Assert.Equal(400, (await CreateAsync(read, [new { accountId = 7, userId }])).Status);
         foreach (var policy in new[] { new OpenReplyPolicy(MaxLength: 0), new OpenReplyPolicy(MinIntervalSeconds: 86401),
                      new OpenReplyPolicy(MaxPerHour: 1001), new OpenReplyPolicy(HumanPauseMinutes: 1441) })

@@ -13,6 +13,10 @@ public partial class AccountTelegramToolsService : IAgentMessageSource
 
     private readonly Dictionary<int, AgentReadSnapshot> _agentReadSnapshots = new();
 
+    // 授权和实际访问使用相同规则，排除自己与 Telegram 系统通知、验证码及回复汇总账号。
+    internal static bool IsAgentDirectTarget(long id, long ownerId) => id > 0 && id != ownerId
+        && id is not (TelegramSystemUserId or 333000 or 42777 or 489000 or 1271266957);
+
     Task<AgentMessagePage> IAgentMessageSource.ReadAsync(AgentPeer peer, AgentMessageQuery query, CancellationToken ct)
         => WithAgentDialogAsync(peer, ct, dialog => dialog.ReadAsync(query), reuseReadSnapshot: true);
 
@@ -22,8 +26,8 @@ public partial class AccountTelegramToolsService : IAgentMessageSource
     Task<AgentPeer> IAgentMessageSource.InspectSendTargetAsync(AgentPeer peer, CancellationToken ct)
         => WithAgentDialogAsync(peer, ct, dialog => dialog.InspectSendTargetAsync());
 
-    Task<int> IAgentMessageSource.SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
-        => WithAgentDialogAsync(peer, ct, dialog => dialog.SendAsync(text, replyTo));
+    Task<SubmitAgentMessage> IAgentMessageSource.PrepareSendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
+        => WithAgentDialogAsync(peer, ct, dialog => dialog.PrepareSendAsync(text, replyTo));
 
     private async Task<T> WithAgentDialogAsync<T>(AgentPeer peer, CancellationToken ct, Func<AgentDialog, Task<T>> action,
         bool reuseReadSnapshot = false)
@@ -152,8 +156,7 @@ public partial class AccountTelegramToolsService : IAgentMessageSource
         private static User ResolveUser(AgentPeer peer, Messages_Dialogs dialogs)
         {
             var id = peer.PeerId;
-            // 系统通知、验证码、回复汇总及官方支持账号都不是普通私聊用户。
-            if (id == peer.OwnerId || id is TelegramSystemUserId or 333000 or 42777 or 489000 or 1271266957
+            if (!IsAgentDirectTarget(id, peer.OwnerId)
                 || !dialogs.users.TryGetValue(id, out var user) || user.id != id || user.access_hash == 0
                 || user.IsBot || !user.IsActive || (user.flags & (User.Flags.self | User.Flags.support | User.Flags.min)) != 0)
                 throw AgentPeerUnavailable();
@@ -254,12 +257,16 @@ public partial class AccountTelegramToolsService : IAgentMessageSource
             return message with { ReplyToMe = parent is { } original && IsMessageFromCurrentAccount(original.Message, _peer.OwnerId) };
         }
 
-        internal async Task<int> SendAsync(string text, int? replyTo)
+        internal async Task<SubmitAgentMessage> PrepareSendAsync(string text, int? replyTo)
         {
             if (string.IsNullOrWhiteSpace(text)) throw new AgentMessageException("invalid_text", "消息正文不能为空");
             await InspectSendTargetAsync();
             if (replyTo is int id && await FindAsync(id) is null) throw AgentReplyUnavailable();
+            return () => SubmitAsync(text, replyTo);
+        }
 
+        private async Task<int> SubmitAsync(string text, int? replyTo)
+        {
             var randomId = WTelegram.Helpers.RandomLong();
             var reply = replyTo is int replyId ? new InputReplyToMessage { reply_to_msg_id = replyId } : null;
             _ct.ThrowIfCancellationRequested();

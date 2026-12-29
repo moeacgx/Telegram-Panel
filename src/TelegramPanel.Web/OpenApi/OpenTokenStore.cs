@@ -221,7 +221,20 @@ internal sealed class OpenTokenStore
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         using (var stream = new FileStream(temporary, options))
             JsonSerializer.Serialize(stream, value);
-        File.Move(temporary, path, overwrite: true);
+        // Windows 短暂占用刚写完的 JSON 时会拒绝替换。只重试同一份已写好的文件，绝不重放业务操作。
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporary, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 3
+                && ex is IOException or UnauthorizedAccessException && (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                Thread.Sleep(25 * (attempt + 1));
+            }
+        }
     }
 
     private static byte[] Hash(string text) => SHA256.HashData(Encoding.UTF8.GetBytes(text));
@@ -260,7 +273,18 @@ internal sealed class OpenTokenStore
             return response;
         // 将业务结果按对外 JSON 合同固化，重放时保持与首次响应相同的字段名。
         var result = JsonSerializer.SerializeToElement(response.Body, ResponseOptions);
-        AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
+        try
+        {
+            // 与重放读取共用锁，避免 Windows 上读取占位文件时拒绝替换。执行外部操作期间仍然释放锁。
+            lock (_gate)
+                AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            call.Get<ILoggerFactory>().CreateLogger("OpenApi").LogError(
+                "开放接口 {Operation} 保存最终回执失败，已保留原占位，异常类型 {Type}", operation.Name, ex.GetType().Name);
+            throw new OpenApiException(409, "outcome_unknown", "最终回执保存失败，请先核对实际结果，并沿用原请求编号");
+        }
         return response;
     }
 

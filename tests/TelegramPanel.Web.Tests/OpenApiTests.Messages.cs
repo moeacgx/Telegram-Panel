@@ -105,6 +105,35 @@ public sealed partial class OpenApiTests
     }
 
     [Fact]
+    public async Task DifferentTokensCannotReplyToTheSameIncomingMessageDuringOrAfterSubmission()
+    {
+        var receipt = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new MessageSource { PendingReceipt = receipt.Task };
+        await using var panel = new TestPanel(messages: source);
+        var first = DirectToken(panel, MessageScopes.Reply);
+        var second = DirectToken(panel, MessageScopes.Reply);
+        var send = panel.Call("POST", AccountApi + "/messages/reply", first,
+            new { user_id = "12345", text = "甲", reply_to = 42, request_id = "first" }, "7");
+        Task<JsonElement> TryReply(string key) => CallTool(panel, second, "telegram_guarded_reply",
+            new { account = 7, user_id = "12345", text = "乙", reply_to = 42, request_id = key });
+        JsonElement during;
+        try
+        {
+            await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            during = await TryReply("while-pending");
+        }
+        finally
+        {
+            receipt.SetResult(43);
+        }
+        Assert.Equal(200, (await send).Status);
+        Assert.Equal("outcome_unknown", during.GetProperty("structuredContent").GetProperty("error").GetString());
+        var after = await TryReply("after-confirmed");
+        Assert.Equal("already_replied", after.GetProperty("structuredContent").GetProperty("error").GetString());
+        Assert.Equal(1, source.Sends);
+    }
+
+    [Fact]
     public async Task PausingAfterPreviewBlocksGuardedReplyAndIsVisibleOnReload()
     {
         var source = new MessageSource();
@@ -143,6 +172,8 @@ public sealed partial class OpenApiTests
         private readonly AgentMessage _original = new(42, DateTimeOffset.UtcNow.AddMinutes(-1), "原文", false,
             12345, "小周", null, null, true, false);
         public bool Limited { get; init; }
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<int>? PendingReceipt { get; init; }
         public int ReadCount { get; private set; }
         public int Sends { get; private set; }
 
@@ -161,10 +192,14 @@ public sealed partial class OpenApiTests
 
         public Task<AgentPeer> InspectSendTargetAsync(AgentPeer peer, CancellationToken ct) => Task.FromResult(peer);
 
-        public Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
+        public Task<SubmitAgentMessage> PrepareSendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
         {
-            Sends++;
-            return Task.FromResult(43);
+            return Task.FromResult<SubmitAgentMessage>(() =>
+            {
+                Sends++;
+                Started.TrySetResult();
+                return Sends == 1 && PendingReceipt != null ? PendingReceipt : Task.FromResult(43);
+            });
         }
     }
 }

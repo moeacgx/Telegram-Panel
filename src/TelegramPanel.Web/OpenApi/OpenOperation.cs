@@ -61,15 +61,21 @@ internal sealed record OpenOperation(string Name, string Method, string Path, st
     public object? OutputSchema { get; init; }
     public bool Allowed(OpenToken token) => Scope.Length == 0 || token.Scopes.Contains(Scope);
 
-    public object Schema(IEnumerable<OpenField> fields) => new
+    public object Schema(IEnumerable<OpenField> fields)
     {
-        type = "object",
-        properties = fields.ToDictionary(f => f.Name, f => f.Type == "array"
-            ? (object)new { type = f.Type, description = f.Description, items = new { type = "integer", minimum = 1 }, minItems = 1, maxItems = 500 }
-            : new { type = f.Type, description = f.Description }),
-        required = fields.Where(f => f.Required).Select(f => f.Name).ToArray(),
-        additionalProperties = false
-    };
+        var schema = new Dictionary<string, object>
+        {
+            ["type"] = "object",
+            ["properties"] = fields.ToDictionary(f => f.Name, f => f.Type == "array"
+                ? (object)new { type = f.Type, description = f.Description, items = new { type = "integer", minimum = 1 }, minItems = 1, maxItems = 500 }
+                : new { type = f.Type, description = f.Description }),
+            ["required"] = fields.Where(f => f.Required).Select(f => f.Name).ToArray(),
+            ["additionalProperties"] = false
+        };
+        if (Scope is MessageScopes.Send or MessageScopes.Reply)
+            schema["oneOf"] = new[] { new { required = new[] { "group" } }, new { required = new[] { "user_id" } } };
+        return schema;
+    }
 
     public object Describe() => new
     {

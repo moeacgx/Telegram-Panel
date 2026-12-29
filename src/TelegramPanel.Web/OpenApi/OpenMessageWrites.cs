@@ -70,20 +70,22 @@ internal static class OpenMessageWrites
                 original = null;
                 denial ??= new OpenApiException(404, "message_not_found", "在目标会话内找不到引用消息");
             }
-            else if (policy != null && denial == null)
-            {
-                denial = await CheckConversationAsync(source, ledger, peer, original, policy, call.CancellationToken);
-            }
         }
 
-        // Telegram 读取期间可能发生换绑、停用或移除目标。名称以预览实际查到的会话为准。
-        if (preview || replyTo.HasValue)
+        SubmitAgentMessage? submit = null;
+        if (!preview)
         {
-            var current = await OpenMessageAccess.ResolveAsync(call, group, userId);
-            if (current.AccountId != peer.AccountId || current.OwnerId != peer.OwnerId ||
-                current.Kind != peer.Kind || current.PeerId != peer.PeerId)
-                throw new OpenApiException(409, "target_changed", "账号或目标会话已变化，请重新确认");
+            if (denial != null) throw denial;
+            submit = await source.PrepareSendAsync(peer, text, replyTo, call.CancellationToken);
         }
+        if (policy != null && original != null && denial == null)
+            denial = await CheckConversationAsync(source, ledger, peer, original, policy, call.CancellationToken);
+
+        // 远端核验发言权限和引用期间可能发生换绑、撤权或暂停。占位后直接提交，避免再次等待网络核验。
+        var current = await OpenMessageAccess.ResolveAsync(call, group, userId);
+        if (current.AccountId != peer.AccountId || current.OwnerId != peer.OwnerId ||
+            current.Kind != peer.Kind || current.PeerId != peer.PeerId)
+            throw new OpenApiException(409, "target_changed", "账号或目标会话已变化，请重新确认");
 
         var account = await call.Get<AppDbContext>().Accounts.AsNoTracking()
             .Where(a => a.Id == peer.AccountId && a.UserId == peer.OwnerId)
@@ -110,11 +112,11 @@ internal static class OpenMessageWrites
         if (denial == null)
             (entryId, denial) = ledger.CheckOrReserve(peer, replyTo, call.TokenId, policy, preview);
 
-        if (preview)
+        if (submit == null)
             return Preview(peer, account, original, replyTo, text, risk, denial);
         if (denial != null) throw denial;
 
-        var sentId = await SendAsync(source, ledger, entryId, peer, text, replyTo, call.CancellationToken);
+        var sentId = await SendAsync(submit, ledger, entryId, call.CancellationToken);
         // 通用写回执会持久化整个响应，只返回定位消息所需的编号。
         return new
         {
@@ -178,13 +180,13 @@ internal static class OpenMessageWrites
         }
     }
 
-    private static async Task<int> SendAsync(IAgentMessageSource source, OpenReplyLedger ledger, long entryId,
-        AgentPeer peer, string text, int? replyTo, CancellationToken ct)
+    private static async Task<int> SendAsync(SubmitAgentMessage submit, OpenReplyLedger ledger, long entryId,
+        CancellationToken ct)
     {
         int sentId;
         try
         {
-            sentId = await source.SendAsync(peer, text, replyTo, ct);
+            sentId = await submit();
         }
         catch (TL.RpcException e) when (e.Code is >= 400 and < 500)
         {
@@ -231,7 +233,8 @@ internal static class OpenMessageWrites
             sender_name = original.SenderName, media_type = original.MediaType
         },
         text, risk = new { is_risky = risk.IsRisky, message = risk.Message },
-        allowed = denial == null, rule = denial?.Code ?? "ok", message = denial?.Message ?? "允许发送"
+        allowed = denial == null, rule = denial?.Code ?? "ok", message = denial?.Message ?? "允许发送",
+        retry_after = denial?.Body.RetryAfter
     };
 
     private static object OutputSchema(bool preview)
@@ -269,6 +272,7 @@ internal static class OpenMessageWrites
             fields["allowed"] = flag;
             fields["rule"] = text;
             fields["message"] = text;
+            fields["retry_after"] = optionalNumber;
         }
         else
         {

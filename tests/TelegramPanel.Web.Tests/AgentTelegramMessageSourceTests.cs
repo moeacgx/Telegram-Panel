@@ -203,7 +203,7 @@ public sealed class AgentTelegramMessageSourceTests
         var dialog = Open(client);
         Assert.Null(await dialog.GetAsync(6));
         Assert.Null(await dialog.GetAsync(7));
-        var error = await Assert.ThrowsAsync<AgentMessageException>(() => dialog.SendAsync("回复", 6));
+        var error = await Assert.ThrowsAsync<AgentMessageException>(() => dialog.PrepareSendAsync("回复", 6));
         Assert.Equal("message_not_found", error.Code);
     }
 
@@ -226,7 +226,7 @@ public sealed class AgentTelegramMessageSourceTests
         var restricted = Open(client, peer, channel, address: address);
         var denied = await Assert.ThrowsAsync<AgentMessageException>(() => restricted.InspectSendTargetAsync());
         Assert.Equal("write_forbidden", denied.Code);
-        await Assert.ThrowsAsync<AgentMessageException>(() => restricted.SendAsync("消息", null));
+        await Assert.ThrowsAsync<AgentMessageException>(() => restricted.PrepareSendAsync("消息", null));
     }
 
     [Fact]
@@ -255,7 +255,9 @@ public sealed class AgentTelegramMessageSourceTests
         });
         var group = new Channel { id = 77, access_hash = 9, flags = Channel.Flags.megagroup, title = "当前群名" };
         var dialog = Open(client, Group with { Kind = AgentPeerKind.Supergroup }, group, address: address);
-        Assert.Equal(21, await dialog.SendAsync("回复", 6));
+        var submit = await dialog.PrepareSendAsync("回复", 6);
+        Assert.Equal(0, submitted);
+        Assert.Equal(21, await submit());
         Assert.Equal(1, submitted);
     }
 
@@ -281,7 +283,8 @@ public sealed class AgentTelegramMessageSourceTests
                 _ => new Updates { updates = [] }
             };
         });
-        var error = await Assert.ThrowsAsync<AgentMessageException>(() => Open(client).SendAsync("消息", null));
+        var submit = await Open(client).PrepareSendAsync("消息", null);
+        var error = await Assert.ThrowsAsync<AgentMessageException>(() => submit());
         Assert.Equal("outcome_unknown", error.Code);
         Assert.Equal(1, submitted);
     }
@@ -291,17 +294,20 @@ public sealed class AgentTelegramMessageSourceTests
     {
         var wait = new RpcException(420, "FLOOD_WAIT_X", 42);
         using var client = new LocalClient(_ => throw wait);
-        Assert.Same(wait, await Assert.ThrowsAsync<RpcException>(() => Open(client).SendAsync("消息", null)));
+        var submit = await Open(client).PrepareSendAsync("消息", null);
+        Assert.Same(wait, await Assert.ThrowsAsync<RpcException>(() => submit()));
     }
 
     [Fact]
     public async Task 明确拒绝与短回执分别返回禁言和实际编号()
     {
         using var rejected = new LocalClient(_ => throw new RpcException(403, "CHAT_WRITE_FORBIDDEN"));
-        var error = await Assert.ThrowsAsync<AgentMessageException>(() => Open(rejected).SendAsync("消息", null));
+        var submitRejected = await Open(rejected).PrepareSendAsync("消息", null);
+        var error = await Assert.ThrowsAsync<AgentMessageException>(() => submitRejected());
         Assert.Equal("write_forbidden", error.Code);
 
         using var accepted = new LocalClient(_ => new UpdateShortSentMessage { id = 31 });
-        Assert.Equal(31, await Open(accepted).SendAsync("消息", null));
+        var submitAccepted = await Open(accepted).PrepareSendAsync("消息", null);
+        Assert.Equal(31, await submitAccepted());
     }
 }

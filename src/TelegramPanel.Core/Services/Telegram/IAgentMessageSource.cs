@@ -17,12 +17,15 @@ internal sealed record AgentMessageQuery(AgentReadMode Mode, int Limit, int Befo
 
 internal sealed record AgentMessagePage(IReadOnlyList<AgentMessage> Messages, bool HasMore);
 
+// 完成 Telegram 侧的网络检查后，调用方复核面板授权并占位，最后才提交本次发送。
+internal delegate Task<int> SubmitAgentMessage();
+
 internal interface IAgentMessageSource
 {
     Task<AgentMessagePage> ReadAsync(AgentPeer peer, AgentMessageQuery query, CancellationToken ct);
     Task<AgentMessage?> GetAsync(AgentPeer peer, int messageId, CancellationToken ct);
     Task<AgentPeer> InspectSendTargetAsync(AgentPeer peer, CancellationToken ct);
-    Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct);
+    Task<SubmitAgentMessage> PrepareSendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct);
 }
 
 internal sealed class AgentMessageException(string code, string message) : Exception(message)

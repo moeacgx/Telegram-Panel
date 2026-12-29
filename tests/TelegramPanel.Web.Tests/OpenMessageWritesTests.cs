@@ -1,12 +1,9 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
-using TelegramPanel.Data.Entities;
 using TelegramPanel.Web.OpenApi;
 using Xunit;
 
@@ -112,6 +109,31 @@ public sealed class OpenMessageWritesTests
     }
 
     [Fact]
+    public async Task PauseDuringTelegramPermissionCheckBlocksSubmissionBeforeReservation()
+    {
+        await using var panel = new Panel();
+        panel.Source.OnPrepare = () => panel.Store.SetReplyPaused(true);
+        var result = await panel.Call("telegram_guarded_reply",
+            new { account = 7, user_id = "12345", text = "回复", reply_to = 10, request_id = "late-pause" });
+        Assert.Equal("reply_globally_paused", result.GetProperty("error").GetString());
+        Assert.Equal(0, panel.Source.Sends);
+        Assert.False(File.Exists(Path.Combine(panel.Root, "reply-ledger.db")));
+    }
+
+    [Fact]
+    public async Task RevokeDuringTargetPreparationBlocksUnquotedSend()
+    {
+        await using var panel = new Panel();
+        var token = panel.Store.ActiveTokens().Single(t => t.Scopes.Contains(MessageScopes.Send));
+        panel.Source.OnPrepare = () => panel.Store.Revoke(token.Id);
+        var result = await panel.Call("telegram_message_send_target",
+            new { account = 7, user_id = "12345", text = "发送", request_id = "late-revoke" });
+        Assert.Equal("unauthorized", result.GetProperty("error").GetString());
+        Assert.Equal(0, panel.Source.Sends);
+        Assert.False(File.Exists(Path.Combine(panel.Root, "reply-ledger.db")));
+    }
+
+    [Fact]
     public async Task TimeoutBlocksTheNextRequestEvenWithADifferentRequestId()
     {
         await using var panel = new Panel();
@@ -123,6 +145,41 @@ public sealed class OpenMessageWritesTests
             Assert.Equal("outcome_unknown", result.GetProperty("error").GetString());
         }
         Assert.Equal(1, panel.Source.Sends);
+    }
+
+    [Fact]
+    public async Task FinalReceiptWriteFailureLeavesTheOriginalReservationInPlace()
+    {
+        await using var panel = new Panel();
+        panel.Source.OnPrepare = () =>
+        {
+            // 模拟已保存占位、提交成功后，最终回执的暂存路径无法写入。
+            var receipt = Directory.GetFiles(Path.Combine(panel.Root, "requests"), "*.json").Single();
+            Directory.CreateDirectory(receipt + ".tmp");
+        };
+        var input = new { account = 7, user_id = "12345", text = "回复", reply_to = 10, request_id = "finalize" };
+        var sent = await panel.Call("telegram_guarded_reply", input);
+        Assert.Equal("outcome_unknown", sent.GetProperty("error").GetString());
+        var replay = await panel.Call("telegram_guarded_reply", input);
+        Assert.Equal("outcome_unknown", replay.GetProperty("error").GetString());
+        Assert.Equal(1, panel.Source.Sends);
+    }
+
+    [Fact]
+    public async Task RateLimitPreviewReturnsSecondsWithoutConsumingAnotherSlot()
+    {
+        await using var panel = new Panel();
+        var token = panel.Store.ActiveTokens().Single(t => t.ReplyPolicy != null);
+        var prior = panel.Ledger.CheckOrReserve(Peer, 9, token.Id, token.ReplyPolicy, false);
+        panel.Ledger.Finish(prior.EntryId, 49);
+        var input = new { account = 7, user_id = "12345", text = "稍后处理", reply_to = 10, request_id = "quota" };
+        var preview = await panel.Call("telegram_reply_preview", input);
+        Assert.Equal("reply_rate_limited", preview.GetProperty("rule").GetString());
+        Assert.InRange(preview.GetProperty("retry_after").GetInt32(), 1, 60);
+        var denied = await panel.Call("telegram_guarded_reply", input);
+        Assert.Equal("reply_rate_limited", denied.GetProperty("error").GetString());
+        Assert.InRange(denied.GetProperty("retry_after").GetInt32(), 1, 60);
+        Assert.Equal(0, panel.Source.Sends);
     }
 
     [Fact]
@@ -186,6 +243,7 @@ public sealed class OpenMessageWritesTests
     {
         public AgentMessage[] Messages { get; set; } = [Incoming(10)];
         public Action? OnRead { get; set; }
+        public Action? OnPrepare { get; set; }
         public bool Timeout { get; set; }
         public int Sends { get; private set; }
         public int Inspections { get; private set; }
@@ -207,44 +265,31 @@ public sealed class OpenMessageWritesTests
             return Task.FromResult(new AgentMessagePage(page.Take(1).ToArray(), page.Length > 1));
         }
 
-        public Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
+        public Task<SubmitAgentMessage> PrepareSendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct)
         {
-            Sends++;
-            if (Timeout) throw new TimeoutException();
-            return Task.FromResult(50);
+            OnPrepare?.Invoke();
+            return Task.FromResult<SubmitAgentMessage>(() =>
+            {
+                Sends++;
+                if (Timeout) throw new TimeoutException();
+                return Task.FromResult(50);
+            });
         }
     }
 
     private sealed class Panel : IAsyncDisposable
     {
-        private readonly string _root = Directory.CreateTempSubdirectory("telegram-reply-tests-").FullName;
-        private readonly AsyncServiceScope _scope;
-        public string Root => Path.Combine(_root, "open-api");
-        public WebApplication App { get; }
-        public AppDbContext Db => _scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        public OpenTokenStore Store => _scope.ServiceProvider.GetRequiredService<OpenTokenStore>();
-        public OpenReplyLedger Ledger => _scope.ServiceProvider.GetRequiredService<OpenReplyLedger>();
+        private readonly OpenApiTests.TestPanel _panel;
+        public string Root => Path.Combine(App.Environment.ContentRootPath, "open-api");
+        public WebApplication App => _panel.App;
+        public AppDbContext Db => _panel.Db;
+        public OpenTokenStore Store => _panel.Store;
+        public OpenReplyLedger Ledger => _panel.Services.GetRequiredService<OpenReplyLedger>();
         public MessageSource Source { get; } = new();
 
         public Panel()
         {
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _root });
-            builder.Configuration["Storage:RootPath"] = _root;
-            builder.Services.AddTelegramPanelData("Data Source=:memory:");
-            builder.Services.AddScoped<AccountRiskService>();
-            builder.Services.AddSingleton<OpenTokenStore>();
-            builder.Services.AddSingleton<OpenReplyLedger>();
-            builder.Services.AddSingleton<IAgentMessageSource>(Source);
-            App = builder.Build();
-            _scope = App.Services.CreateAsyncScope();
-            Db.Database.OpenConnection();
-            Db.Database.EnsureCreated();
-            Db.Accounts.Add(new Account
-            {
-                Id = 7, DisplayNumber = 7, UserId = 1007, Nickname = "账号", Phone = "测试",
-                SessionPath = "测试", ApiHash = "测试", LastLoginAt = DateTime.UtcNow.AddDays(-2)
-            });
-            Db.SaveChanges();
+            _panel = new OpenApiTests.TestPanel(messages: Source);
             foreach (var scope in new[] { MessageScopes.Send, MessageScopes.Reply })
                 Store.Create("测试", new() { [7] = 1007 }, ["accounts:read", MessageScopes.Direct, scope],
                     [new OpenMessageTarget(7, UserId: "12345")]);
@@ -253,18 +298,13 @@ public sealed class OpenMessageWritesTests
         public async Task<JsonElement> Call(string name, object body)
         {
             var op = OpenCatalog.All.Single(o => o.Name == name);
-            var http = new DefaultHttpContext { RequestServices = _scope.ServiceProvider };
+            var http = new DefaultHttpContext { RequestServices = _panel.Services };
             var token = Store.ActiveTokens().Single(t => t.Scopes.Contains(op.Scope));
             var accounts = await OpenTokenStore.ReadAccountsAsync(Db, token.AccountIds, CancellationToken.None);
             var response = await OpenApiEndpoints.InvokeAsync(http, token, accounts, op, JsonSerializer.SerializeToElement(body));
             return JsonSerializer.SerializeToElement(response.Body, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         }
 
-        public async ValueTask DisposeAsync()
-        {
-            await _scope.DisposeAsync();
-            await App.DisposeAsync();
-            Directory.Delete(_root, recursive: true);
-        }
+        public ValueTask DisposeAsync() => _panel.DisposeAsync();
     }
 }

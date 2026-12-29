@@ -43,8 +43,8 @@ internal static class OpenMessageSchema
         var fields = new Dictionary<string, object>
         {
             ["messages"] = new { type = "array", items = Message },
-            ["next_cursor"] = new { type = new[] { "string", "null" } },
-            ["partial"] = new { type = "boolean" },
+            ["next_cursor"] = new { type = new[] { "string", "null" }, description = "本页处理成功后保存，原授权和条件下用 cursor 续读" },
+            ["partial"] = new { type = "boolean", description = "部分授权群读取失败，请核对 errors" },
             ["errors"] = new { type = "array", items = error }
         };
         if (op.Name.EndsWith("_context", StringComparison.Ordinal))
@@ -56,6 +56,7 @@ internal static class OpenMessageSchema
             fields["history_gap"] = new
             {
                 type = new[] { "object", "null" },
+                description = "上次定位的消息已不可见，请核对该消息与本批首条来信之间的记录",
                 properties = new
                 {
                     reason = new { type = "string" },

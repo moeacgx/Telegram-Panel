@@ -70,8 +70,10 @@ internal sealed class OpenReplyLedger(IConfiguration configuration, IWebHostEnvi
             if (count == 1) next = Math.Max(next, at + interval);
             if (count == policy.MaxPerHour) next = Math.Max(next, at + hour);
         }
-        return next == now ? null : new OpenApiException(429, "reply_rate_limited",
-            "已达到回复间隔或每小时上限，请稍后再试", true, (int)Math.Ceiling((next - now) / 1000d));
+        if (next == now) return null;
+        var seconds = (int)Math.Ceiling((next - now) / 1000d);
+        return new OpenApiException(429, "reply_rate_limited",
+            $"已达到回复间隔或每小时上限，请等待 {seconds} 秒后重新预览", true, seconds);
     }
 
     public HashSet<int> SentIds(AgentPeer peer, int first, int last)

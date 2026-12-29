@@ -196,6 +196,7 @@ public sealed class OpenMessageReadsTests
 
         public Task<AgentMessage?> GetAsync(AgentPeer peer, int messageId, CancellationToken ct) => throw new NotSupportedException();
         public Task<AgentPeer> InspectSendTargetAsync(AgentPeer peer, CancellationToken ct) => throw new NotSupportedException();
-        public Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct) => throw new NotSupportedException();
+        public Task<SubmitAgentMessage> PrepareSendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 }

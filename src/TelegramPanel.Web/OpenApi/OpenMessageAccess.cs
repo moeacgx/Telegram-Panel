@@ -134,8 +134,8 @@ internal static class OpenMessageAccess
     private static long ParseUserId(string value, long ownerId)
     {
         if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-            || id <= 0 || id == ownerId || id == 777000 || id.ToString(CultureInfo.InvariantCulture) != value)
-            throw OpenCall.Invalid("私聊用户 ID 必须是正整数字符串，不能是自己或 777000");
+            || !AccountTelegramToolsService.IsAgentDirectTarget(id, ownerId) || id.ToString(CultureInfo.InvariantCulture) != value)
+            throw OpenCall.Invalid("请填写普通私聊用户的数字 ID，排除自己和 Telegram 系统账号");
         return id;
     }
 

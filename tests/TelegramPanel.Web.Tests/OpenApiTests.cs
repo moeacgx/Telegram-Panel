@@ -71,6 +71,13 @@ public sealed partial class OpenApiTests
                 Assert.Equal(output.ToString(), tools[name].GetProperty("outputSchema").ToString());
                 Assert.Equal("array", output.GetProperty("properties").GetProperty("messages").GetProperty("type").GetString());
             }
+            if (op.GetProperty("scope").GetString() is MessageScopes.Send or MessageScopes.Reply)
+            {
+                var options = schema.GetProperty("oneOf");
+                Assert.Equal(new[] { "group", "user_id" }, options.EnumerateArray().Select(o => o.GetProperty("required")[0].GetString()));
+                var request = paths.GetProperty(path).GetProperty(method).GetProperty("requestBody").GetProperty("content");
+                Assert.Equal(options.ToString(), request.GetProperty("application/json").GetProperty("schema").GetProperty("oneOf").ToString());
+            }
             var preview = name is "telegram_message_preview" or "telegram_reply_preview";
             Assert.Equal(method == "get" || preview, tools[name].GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
         }
