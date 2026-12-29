@@ -345,7 +345,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
 
     public Task<BatchTask?> FindActiveTaskAsync(string taskType, CancellationToken cancellationToken) =>
         _dbSet.AsNoTracking()
-            .Where(t => (t.Status == "running" || t.Status == "pending" || t.Status == "paused")
+            .Where(t => (t.Status == "running" || t.Status == "pending" || t.Status == "pausing" || t.Status == "paused")
                 && EF.Functions.Collate(t.TaskType, "NOCASE") == taskType)
             .OrderBy(t => t.Status == "running" ? 0 : t.Status == "pending" ? 1 : 2)
             .ThenBy(t => t.CreatedAt).ThenBy(t => t.Id)

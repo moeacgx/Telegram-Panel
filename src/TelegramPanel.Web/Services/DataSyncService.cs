@@ -32,6 +32,9 @@ public class DataSyncService
     private readonly BatchTaskManagementService _taskManagement;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
+    private readonly BatchTaskExecutionControlService _executionControl;
+    private readonly BatchTaskStartupRecoveryService _startupRecovery;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<DataSyncService> _logger;
 
     public DataSyncService(
@@ -42,7 +45,10 @@ public class DataSyncService
         BatchTaskManagementService taskManagement,
         IServiceScopeFactory scopeFactory,
         IConfiguration configuration,
-        ILogger<DataSyncService> logger)
+        ILogger<DataSyncService> logger,
+        BatchTaskExecutionControlService executionControl,
+        BatchTaskStartupRecoveryService startupRecovery,
+        IHostApplicationLifetime lifetime)
     {
         _accountManagement = accountManagement;
         _channelService = channelService;
@@ -52,64 +58,77 @@ public class DataSyncService
         _scopeFactory = scopeFactory;
         _configuration = configuration;
         _logger = logger;
+        _executionControl = executionControl;
+        _startupRecovery = startupRecovery;
+        _lifetime = lifetime;
     }
 
     public async Task<TrackedSyncResult> RunAllActiveAccountsTrackedAsync(string trigger, CancellationToken cancellationToken)
     {
-        var task = await CreateTrackedTaskIfNoActiveAsync(trigger, throwIfActive: true, cancellationToken);
-        return await ExecuteTrackedSyncAsync(task.Id, trigger, cancellationToken);
+        var (taskId, execution) = await TryClaimSyncAsync(trigger, manual: false, cancellationToken);
+        if (execution == null)
+            throw new InvalidOperationException($"账号数据同步已在运行，请到任务中心查看当前进度 #{taskId}");
+        return await RunClaimedSyncAsync(execution, trigger);
     }
 
     public async Task<int> StartAllActiveAccountsTrackedInBackgroundAsync(string trigger, CancellationToken cancellationToken = default)
     {
-        var task = await CreateTrackedTaskIfNoActiveAsync(trigger, throwIfActive: false, cancellationToken);
-        var taskId = task.Id;
-        if (task.Status != "pending")
-            return taskId;
+        var (taskId, execution) = await TryClaimSyncAsync(trigger, manual: true, cancellationToken);
+        if (execution == null) return taskId;
 
-        var scopeFactory = _scopeFactory;
-        var logger = _logger;
-
+        var executionToken = execution.CancellationToken;
         _ = Task.Run(async () =>
         {
             try
             {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var dataSync = scope.ServiceProvider.GetRequiredService<DataSyncService>();
-                await dataSync.ExecuteTrackedSyncAsync(taskId, trigger, CancellationToken.None);
+                await RunClaimedSyncAsync(execution, trigger);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (executionToken.IsCancellationRequested)
             {
-                throw;
+                _logger.LogInformation("账号同步任务 {TaskId} 已暂停、取消或随宿主停止", taskId);
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Manual account sync background execution failed unexpectedly for task {TaskId}", taskId);
+                _logger.LogWarning(ex, "账号同步任务 {TaskId} 执行失败", taskId);
             }
-        }, CancellationToken.None);
-
+        });
         return taskId;
     }
 
-    private async Task<BatchTask> CreateTrackedTaskIfNoActiveAsync(string trigger, bool throwIfActive, CancellationToken cancellationToken)
+    internal async Task<(int TaskId, BatchTaskExecutionLease? Execution)> TryClaimSyncAsync(
+        string trigger, bool manual, CancellationToken cancellationToken)
     {
+        // 先恢复上次停机的任务，防止启动初期新领取的同步被重新排队。
+        await _startupRecovery.EnsureRecoveredAsync(cancellationToken);
         await SyncTaskCreationGate.WaitAsync(cancellationToken);
         try
         {
-            var activeTask = await _taskManagement.FindActiveTaskAsync(BatchTaskTypes.AccountAutoSync, cancellationToken);
-            if (activeTask != null)
-            {
-                if (throwIfActive)
-                    throw new InvalidOperationException($"账号数据同步已在运行，请到任务中心查看当前进度 #{activeTask.Id}");
-
-                return activeTask;
-            }
-
-            return await CreateTrackedTaskAsync(trigger, cancellationToken);
+            var task = await _taskManagement.FindActiveTaskAsync(BatchTaskTypes.AccountAutoSync, cancellationToken);
+            if (task != null && (!manual || task.Status != "pending")) return (task.Id, null);
+            task ??= await CreateTrackedTaskAsync(trigger, cancellationToken);
+            // 后台轮询也可能已经看到了 pending 记录，只有成功领取的一方可以执行和收尾。
+            var stoppingToken = manual ? _lifetime.ApplicationStopping : cancellationToken;
+            var execution = await _executionControl.TryStartExecutionAsync(task.Id, stoppingToken);
+            return (task.Id, execution);
         }
         finally
         {
             SyncTaskCreationGate.Release();
+        }
+    }
+
+    private async Task<TrackedSyncResult> RunClaimedSyncAsync(BatchTaskExecutionLease execution, string trigger)
+    {
+        using var context = _executionControl.EnterExecutionContext(execution);
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var sync = scope.ServiceProvider.GetRequiredService<DataSyncService>();
+            return await sync.ExecuteTrackedSyncAsync(execution.TaskId, trigger, execution.CancellationToken);
+        }
+        finally
+        {
+            await _executionControl.CompleteExecutionAsync(execution);
         }
     }
 
@@ -162,8 +181,6 @@ public class DataSyncService
                     failures: Array.Empty<SyncFailureItem>(),
                     skippedAccounts: skippedBeforeSync,
                     error: null));
-
-            await _taskManagement.StartTaskAsync(taskId);
 
             var summary = await SyncAccountsAsync(
                 accounts,

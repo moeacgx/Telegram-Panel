@@ -83,7 +83,7 @@ public interface IBatchTaskRepository : IRepository<BatchTask>
     async Task<BatchTask?> FindActiveTaskAsync(string taskType, CancellationToken cancellationToken) =>
         (await GetActiveTasksAsync(cancellationToken))
             .Where(t => string.Equals(t.TaskType, taskType, StringComparison.OrdinalIgnoreCase)
-                && t.Status is "running" or "pending" or "paused")
+                && t.Status is "running" or "pending" or "pausing" or "paused")
             .OrderBy(t => t.Status == "running" ? 0 : t.Status == "pending" ? 1 : 2)
             .ThenBy(t => t.CreatedAt).ThenBy(t => t.Id).FirstOrDefault();
     Task<IReadOnlyList<BatchTask>> GetEligiblePersistentTasksAsync(

@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using TelegramPanel.Core.Models;
@@ -327,6 +329,48 @@ public sealed class PanelListQueryTests
         Assert.DoesNotContain(_commands, sql => sql.Contains("\"Config\""));
         Assert.True(await repository.TryCompleteAsync(running.Id, true, now));
         Assert.Equal(ready.Id, (await repository.FindActiveTaskAsync("sync", default))?.Id);
+    }
+
+    [Fact]
+    public async Task 同一同步任务由手动或后台原子领取且暂停中不会新建任务()
+    {
+        await using var db = await OpenDatabaseAsync();
+        var builder = Host.CreateEmptyApplicationBuilder(null);
+        builder.Services.AddSingleton(db);
+        builder.Services.AddScoped<IBatchTaskRepository, BatchTaskRepository>();
+        builder.Services.AddScoped<BatchTaskManagementService>();
+        builder.Services.AddSingleton<BatchTaskExecutionControlService>();
+        builder.Services.AddSingleton<BatchTaskStartupRecoveryService>();
+        using var host = builder.Build();
+        using var scope = host.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var config = services.GetRequiredService<IConfiguration>();
+        var control = services.GetRequiredService<BatchTaskExecutionControlService>();
+        var accounts = new AccountManagementService(new AccountRepository(db), null!, null!, null!, config,
+            NullLogger<AccountManagementService>.Instance, null!, null!);
+        var sync = new DataSyncService(accounts, null!, null!, null!, services.GetRequiredService<BatchTaskManagementService>(),
+            services.GetRequiredService<IServiceScopeFactory>(), config, NullLogger<DataSyncService>.Instance,
+            control, services.GetRequiredService<BatchTaskStartupRecoveryService>(), services.GetRequiredService<IHostApplicationLifetime>());
+
+        using var request = new CancellationTokenSource();
+        var (id, lease) = await sync.TryClaimSyncAsync("manual", true, request.Token);
+        Assert.NotNull(lease);
+        try
+        {
+            request.Cancel();
+            Assert.False(lease.CancellationToken.IsCancellationRequested);
+            Assert.Null(await control.TryStartExecutionAsync(id, default));
+            Assert.Equal(id, await sync.StartAllActiveAccountsTrackedInBackgroundAsync("another"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sync.RunAllActiveAccountsTrackedAsync("auto", default));
+            Assert.True(await new BatchTaskRepository(db).TryBeginPauseAsync(id));
+            Assert.Equal(id, await sync.StartAllActiveAccountsTrackedInBackgroundAsync("group"));
+            Assert.Equal("pausing", await db.BatchTasks.Select(t => t.Status).SingleAsync());
+        }
+        finally
+        {
+            await control.CompleteExecutionAsync(lease);
+        }
+        Assert.Equal("paused", await db.BatchTasks.Select(t => t.Status).SingleAsync());
     }
 
     [Fact]
