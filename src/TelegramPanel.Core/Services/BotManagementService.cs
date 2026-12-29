@@ -301,6 +301,10 @@ public class BotManagementService
         int botId, IReadOnlyCollection<int> ids, CancellationToken cancellationToken) =>
         _botChannelRepository.GetByIdsAsync(botId, ids, cancellationToken);
 
+    public Task<Dictionary<long, string?>> GetInviteTargetsAsync(
+        int botId, IReadOnlyList<long>? telegramIds, CancellationToken cancellationToken) =>
+        _botChannelRepository.GetInviteTargetsAsync(botId, telegramIds, cancellationToken);
+
     public async Task<BotChannel?> GetChannelByTelegramIdAsync(int botId, long telegramId)
     {
         return await _botChannelRepository.GetByTelegramIdAsync(botId, telegramId);

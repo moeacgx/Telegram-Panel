@@ -1012,7 +1012,7 @@ if (adminAuthEnabled)
 // 下载：导出账号 Zip（用于备份/迁移）
 var accountsZipDownload = app.MapGet("/downloads/accounts.zip", async (
     HttpContext http,
-    AccountManagementService accountManagement,
+    AppDbContext db,
     AccountExportService exporter,
     CancellationToken cancellationToken) =>
 {
@@ -1027,8 +1027,9 @@ var accountsZipDownload = app.MapGet("/downloads/accounts.zip", async (
             .ToHashSet();
     }
 
-    var all = (await accountManagement.GetAllAccountsAsync()).ToList();
-    var accounts = ids == null ? all : all.Where(a => ids.Contains(a.Id)).ToList();
+    var query = db.Accounts.AsNoTracking();
+    if (ids != null) query = query.Where(account => ids.Contains(account.Id));
+    var accounts = await query.OrderBy(account => account.Id).ToListAsync(cancellationToken);
 
     var formatRaw = (http.Request.Query["format"].ToString() ?? string.Empty).Trim();
     var format = string.Equals(formatRaw, "tdata", StringComparison.OrdinalIgnoreCase)
@@ -1059,22 +1060,7 @@ var botInvitesDownload = app.MapGet("/downloads/bots/{botId:int}/invites.txt", a
     var bot = await botManagement.GetBotAsync(botId)
         ?? throw new InvalidOperationException($"机器人不存在：{botId}");
 
-    var idsRaw = http.Request.Query["ids"].ToString();
-    IReadOnlyList<long> telegramIds;
-    if (string.IsNullOrWhiteSpace(idsRaw))
-    {
-        telegramIds = (await botManagement.GetChannelsAsync(botId)).Select(x => x.TelegramId).ToList();
-    }
-    else
-    {
-        telegramIds = idsRaw
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => long.TryParse(s, out var x) ? x : 0)
-            .Where(x => x > 0)
-            .Distinct()
-            .ToList();
-    }
-
+    var telegramIds = ChatInviteExport.ParseIds(http.Request.Query["ids"].ToString(), botApi: true);
     var links = await botTelegram.ExportInviteLinksAsync(botId, telegramIds, cancellationToken);
 
     var lines = new List<string>
@@ -1085,13 +1071,10 @@ var botInvitesDownload = app.MapGet("/downloads/bots/{botId:int}/invites.txt", a
         ""
     };
 
-    foreach (var id in telegramIds)
-    {
-        if (links.TryGetValue(id, out var link))
-            lines.Add($"{id}\t{link}");
-        else
-            lines.Add($"{id}\t(无法生成/不可见/无权限)");
-    }
+    foreach (var (id, link) in links)
+        lines.Add($"{id}\t{link}");
+
+    http.Response.Headers.CacheControl = "no-store";
 
     var text = string.Join(Environment.NewLine, lines);
     var bytes = System.Text.Encoding.UTF8.GetBytes(text);

@@ -77,6 +77,16 @@ public class BotChannelRepository : Repository<BotChannel>, IBotChannelRepositor
             .FirstOrDefaultAsync(x => x.TelegramId == telegramId && x.Members.Any(m => m.BotId == botId));
     }
 
+    public Task<Dictionary<long, string?>> GetInviteTargetsAsync(
+        int botId, IReadOnlyList<long>? telegramIds, CancellationToken cancellationToken)
+    {
+        var query = _dbSet.AsNoTracking().Where(c => c.Members.Any(m => m.BotId == botId));
+        query = telegramIds == null ? query.Where(c => c.IsBroadcast) : query.Where(c => telegramIds.Contains(c.TelegramId));
+        return query.OrderByDescending(c => c.SyncedAt).ThenByDescending(c => c.Id)
+            .Select(c => new { c.TelegramId, c.Username })
+            .ToDictionaryAsync(c => c.TelegramId, c => c.Username, cancellationToken);
+    }
+
     public async Task<IEnumerable<BotChannel>> GetForBotAsync(int botId, int? categoryId = null)
     {
         // 兼容旧模块/旧 UI 约定：categoryId=0 表示“不筛选分类”

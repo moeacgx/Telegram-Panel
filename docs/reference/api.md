@@ -263,6 +263,10 @@ Vue 后台使用 `/api/panel` 下的管理接口。开启后台登录时，除�
 返回全部已存账号的 `id`、`displayNumber`、`displayPhone`、`nickname` 和 `username`，包含已停用和
 排除出业务操作的账号。用户选中后使用账号详情接口读取对应凭据。列表仅限面板登录态访问。
 
+`POST /api/panel/accounts/chat-membership/risk-check` 按 `accountIds` 去重后的顺序返回风险和可用账号。
+旧记录没有登录时间时，用导入时间估算，再回退到最后同步时间。`GET /downloads/accounts.zip?ids=1,2`
+使用面板本地账号 ID，只读取所选账号。省略 `ids` 保留原有的全部导出语义。
+
 - `POST /api/panel/auth/login`：后台登录
 - `GET /api/panel/auth/me`：当前后台登录状态
 - `POST /api/panel/settings/username`：修改后台用户名
@@ -610,6 +614,11 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 查询参数 `ids` 是逗号分隔的 **Telegram ID**，按首次出现顺序去重，留空表示导出全部。`accountId` 可指定执行账号。
 响应为 UTF-8 文本，正文依次列出 Telegram ID、标题和链接或失败原因。`X-Invite-Succeeded` 和 `X-Invite-Skipped`
 分别表示成功和跳过的数量。限流项记录为失败，后续项目标为未执行。需要登录面板并具备相应 Telegram 权限。
+
+`GET /downloads/bots/{botId}/invites.txt` 的 `ids` 使用逗号分隔的 Bot API 聊天 ID，保留负号。
+仅导出指定机器人已绑定的记录。省略 `ids` 时按最近同步顺序导出该机器人的频道。
+公开链接使用已保存的用户名，私密频道需机器人具备创建邀请链接的权限。遇到 Bot API 限流后，
+后续需要远端创建的链接显示未执行，已知的公开链接仍会写入文件。
 
 当前开发版中，频道和 Bot 频道批量邀请的任务详情在 `config.FailureLines` 显示邀请对象和失败阶段。
 `Failures[].ExecutorAccountId` 是系统内发起邀请的账号 ID，`Username` 是向 Telegram 查询的目标用户名。

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services;
+using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Data.Repositories;
@@ -63,6 +64,83 @@ public sealed class PanelListQueryTests
         Assert.DoesNotContain(_commands, sql => sql.Contains("\"Token\""));
         var selected = await service.GetSelectedChatsAsync(first.Id, [other.Id, page.Items[0].Id], default);
         Assert.Equal(page.Items[0].Id, Assert.Single(selected).Id);
+    }
+
+    [Fact]
+    public async Task 机器人导出支持负数编号且只为本机器人绑定的私密频道请求链接()
+    {
+        await using var db = await OpenDatabaseAsync();
+        var bot = new Bot { Name = "本机器人", Token = "test" };
+        var other = new Bot { Name = "其他机器人", Token = "other" };
+        foreach (var id in new long[] { -1000000000001, -2, -3, 4 })
+        {
+            db.BotChannels.Add(new BotChannel
+            {
+                TelegramId = id, Title = $"频道{id}", IsBroadcast = true,
+                Username = id == 4 ? "@public_link" : null,
+                Members = [new() { Bot = id == -3 ? other : bot }]
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var management = new BotManagementService(new BotRepository(db), new BotChannelRepository(db),
+            new BotChannelCategoryRepository(db), new BotChannelMemberRepository(db), NullLogger<BotManagementService>.Instance);
+        var handler = new LimitedBotHandler();
+        using var http = new HttpClient(handler);
+        var api = new TelegramBotApiClient(http, NullLogger<TelegramBotApiClient>.Instance);
+        var service = new BotTelegramService(management, api, null!, null!, NullLogger<BotTelegramService>.Instance, null!);
+        var ids = ChatInviteExport.ParseIds("-3,-1000000000001,0,invalid,-2,4,4", botApi: true);
+        _commands.Clear();
+        var links = await service.ExportInviteLinksAsync(bot.Id, ids, default);
+        Assert.Equal(new long[] { -3, -1000000000001, -2, 4 }, links.Keys);
+        Assert.Contains("未绑定", links[-3]);
+        Assert.Contains("限流", links[-1000000000001]);
+        Assert.Contains("未执行", links[-2]);
+        Assert.Equal("https://t.me/public_link", links[4]);
+        Assert.Contains("-1000000000001", Assert.Single(handler.Queries));
+        Assert.Equal(2, _commands.Count);
+        Assert.DoesNotContain(_commands, sql => sql.Contains("\"About\""));
+        Assert.Empty(ChatInviteExport.ParseIds("0,invalid", botApi: true)!);
+        Assert.Null(ChatInviteExport.ParseIds("", botApi: true));
+    }
+
+    private sealed class LimitedBotHandler : HttpMessageHandler
+    {
+        public List<string> Queries { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Queries.Add(request.RequestUri!.Query);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("""{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 23"}""")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task 风险检查按所选顺序一次读取账号并保留旧账号的同步时间兜底()
+    {
+        await using var db = await OpenDatabaseAsync();
+        var old = Account(1);
+        old.CreatedAt = default;
+        old.LastSyncAt = DateTime.UtcNow.AddDays(-5);
+        var recent = Account(2);
+        recent.LastLoginAt = DateTime.UtcNow;
+        var safe = Account(3);
+        safe.LastLoginAt = DateTime.UtcNow.AddDays(-3);
+        db.Accounts.AddRange(old, recent, safe, Account(4));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        _commands.Clear();
+        var result = await PanelAdminApiEndpoints.CheckChatMembershipRiskAsync(
+            new ChatMembershipRiskRequestDto([3, 2, 3, 1, 99]), db, new AccountRiskService(), default);
+        var check = Assert.IsType<ChatMembershipRiskResultDto>(((IValueHttpResult)result).Value);
+        Assert.Equal(3, check.TotalCount);
+        Assert.Equal(new[] { 3, 1 }, check.SafeAccountIds);
+        Assert.Equal(2, Assert.Single(check.RiskyAccounts).Id);
+        Assert.DoesNotContain("ApiHash", Assert.Single(_commands));
+        Assert.Empty(db.ChangeTracker.Entries());
     }
 
     [Fact]

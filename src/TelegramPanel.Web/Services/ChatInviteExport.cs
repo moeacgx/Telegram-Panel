@@ -31,6 +31,11 @@ internal sealed record ChatOperationTarget(int Id, long TelegramId, string Title
 
 internal static class ChatInviteExport
 {
+    internal static long[]? ParseIds(string raw, bool botApi = false) =>
+        string.IsNullOrWhiteSpace(raw) ? null : raw.Split(',', StringSplitOptions.TrimEntries)
+            .Select(s => long.TryParse(s, out var id) ? id : 0)
+            .Where(id => botApi ? id != 0 : id > 0).Distinct().ToArray();
+
     internal static Task<List<ChatOperationTarget>> LoadTargetsAsync(AppDbContext db, bool groups, long[]? ids,
         int? preferredAccountId, CancellationToken cancellationToken)
     {
@@ -55,9 +60,7 @@ internal static class ChatInviteExport
     public static async Task<IResult> DownloadAsync(HttpContext http, AppDbContext db, bool groups,
         Func<int, long, Task<string>> export, CancellationToken cancellationToken)
     {
-        var raw = http.Request.Query["ids"].ToString();
-        var ids = string.IsNullOrWhiteSpace(raw) ? null : raw.Split(',', StringSplitOptions.TrimEntries)
-            .Select(s => long.TryParse(s, out var id) ? id : 0).Where(id => id > 0).Distinct().ToArray();
+        var ids = ParseIds(http.Request.Query["ids"].ToString());
         int? preferred = int.TryParse(http.Request.Query["accountId"], out var accountId) && accountId > 0 ? accountId : null;
         var targets = await LoadTargetsAsync(db, groups, ids, preferred, cancellationToken);
         var byId = targets.ToDictionary(target => target.TelegramId);

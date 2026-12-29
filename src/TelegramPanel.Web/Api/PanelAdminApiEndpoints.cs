@@ -642,21 +642,33 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(new OperationResultDto(true, $"分类已更新：{ids.Count} 个账号"));
     }
 
+    // 批量结果与风险提示只需展示信息和时间。实际操作按 ID 重新检查账号及代理。
+    internal static Task<Dictionary<int, Account>> LoadAccountSummariesAsync(
+        AppDbContext db, IReadOnlyList<int> ids, CancellationToken cancellationToken) =>
+        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id))
+            .Select(a => new Account
+            {
+                Id = a.Id, DisplayNumber = a.DisplayNumber, Phone = a.Phone,
+                DisplayPhone = PhoneNumberFormatter.FormatWithCountryCode(a.Phone),
+                CreatedAt = a.CreatedAt, LastLoginAt = a.LastLoginAt, LastSyncAt = a.LastSyncAt
+            }).ToDictionaryAsync(a => a.Id, cancellationToken);
+
     private static async Task<IResult> BatchDeleteAccountsAsync(
         BatchAccountIdsRequestDto request,
-        AccountManagementService accountManagement)
+        AccountManagementService accountManagement,
+        AppDbContext db, CancellationToken cancellationToken)
     {
         var ids = NormalizeIds(request.AccountIds);
         if (ids.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请先选择账号"));
 
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
         var results = new List<AccountOperationItemDto>();
         foreach (var id in ids)
         {
             try
             {
-                var account = await accountManagement.GetForOperationAsync(id);
-                var phone = account?.DisplayPhone;
+                var phone = accounts.GetValueOrDefault(id)?.DisplayPhone;
                 await accountManagement.DeleteAccountAsync(id);
                 results.Add(new AccountOperationItemDto(id, phone, true, "已删除", null));
             }
@@ -671,17 +683,19 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> BatchKickAllOtherDevicesAsync(
         BatchAccountIdsRequestDto request,
-        AccountManagementService accountManagement,
-        AccountTelegramToolsService accountTools)
+        AppDbContext db,
+        AccountTelegramToolsService accountTools,
+        CancellationToken cancellationToken)
     {
         var ids = NormalizeIds(request.AccountIds);
         if (ids.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请先选择账号"));
 
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
         var results = new List<AccountOperationItemDto>();
         foreach (var id in ids)
         {
-            var account = await accountManagement.GetForOperationAsync(id);
+            var account = accounts.GetValueOrDefault(id);
             try
             {
                 var ok = await accountTools.KickAllOtherAuthorizationsAsync(id);
@@ -698,6 +712,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> CleanupWasteAccountsAsync(
         CleanupWasteAccountsRequestDto request,
+        AppDbContext db,
         AccountManagementService accountManagement,
         AccountTelegramToolsService accountTools,
         CancellationToken cancellationToken)
@@ -707,12 +722,8 @@ public static class PanelAdminApiEndpoints
         if (scope == "selected")
         {
             var ids = NormalizeIds(request.AccountIds);
-            foreach (var id in ids)
-            {
-                var account = await accountManagement.GetForOperationAsync(id);
-                if (account != null)
-                    targets.Add(account);
-            }
+            var selected = await LoadAccountSummariesAsync(db, ids, cancellationToken);
+            targets.AddRange(ids.Where(selected.ContainsKey).Select(id => selected[id]));
         }
         else if (scope == "filtered")
         {
@@ -902,7 +913,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> ChangeChatMembershipAsync(
         ChatMembershipRequestDto request,
-        AccountManagementService accountManagement,
+        AppDbContext db,
         AccountTelegramToolsService accountTools,
         CancellationToken cancellationToken)
     {
@@ -924,11 +935,12 @@ public static class PanelAdminApiEndpoints
         if (!join && !leave)
             return Results.BadRequest(new OperationResultDto(false, "操作类型无效"));
 
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
         var results = new List<AccountOperationItemDto>();
         var delayMs = Math.Clamp(request.DelayMs ?? 0, 0, 60000);
         foreach (var id in ids)
         {
-            var account = await accountManagement.GetForOperationAsync(id);
+            var account = accounts.GetValueOrDefault(id);
             foreach (var link in links)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -975,7 +987,7 @@ public static class PanelAdminApiEndpoints
                     results.Add(new AccountOperationItemDto(id, account?.DisplayPhone, false, "操作失败", ex.Message));
                 }
 
-                if (delayMs > 0)
+                if (delayMs > 0 && (id != ids[^1] || link != links[^1]))
                     await Task.Delay(TimeSpan.FromMilliseconds(delayMs + Random.Shared.Next(0, 350)), cancellationToken);
             }
         }
@@ -983,9 +995,9 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(new AccountBatchOperationResultDto(results.Count(x => x.Success), results.Count(x => !x.Success), results));
     }
 
-    private static async Task<IResult> CheckChatMembershipRiskAsync(
+    internal static async Task<IResult> CheckChatMembershipRiskAsync(
         ChatMembershipRiskRequestDto request,
-        AccountManagementService accountManagement,
+        AppDbContext db,
         AccountRiskService riskService,
         CancellationToken cancellationToken)
     {
@@ -993,16 +1005,8 @@ public static class PanelAdminApiEndpoints
         if (ids.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请先选择账号"));
 
-        var accounts = new List<Account>();
-        foreach (var id in ids)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var account = await accountManagement.GetForOperationAsync(id);
-            if (account != null)
-                accounts.Add(account);
-        }
-
-        var check = riskService.CheckBatchAccounts(accounts);
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
+        var check = riskService.CheckBatchAccounts(ids.Where(accounts.ContainsKey).Select(id => accounts[id]));
         var risky = check.RiskyAccounts.Select(ToRiskAccountDto).ToList();
         var safeIds = check.SafeAccounts.Select(x => x.Id).ToList();
 
@@ -1202,7 +1206,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> BatchUpdateAvatarAsync(
         HttpRequest httpRequest,
-        AccountManagementService accountManagement,
+        AppDbContext db,
         AccountTelegramToolsService accountTools,
         ImageAssetStorageService assetStorage,
         TemplateRenderingService templateRendering,
@@ -1244,10 +1248,11 @@ public static class PanelAdminApiEndpoints
                 return Results.BadRequest(new OperationResultDto(false, "请选择图片字典"));
         }
 
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
         var results = new List<AccountOperationItemDto>();
         foreach (var id in ids)
         {
-            var account = await accountManagement.GetForOperationAsync(id);
+            var account = accounts.GetValueOrDefault(id);
             try
             {
                 bool ok;
@@ -1320,7 +1325,7 @@ public static class PanelAdminApiEndpoints
 
     private static async Task<IResult> RequestTwoFactorPasswordResetAsync(
         ResetTwoFactorPasswordRequestDto request,
-        AccountManagementService accountManagement,
+        AppDbContext db,
         AccountTelegramToolsService accountTools,
         CancellationToken cancellationToken)
     {
@@ -1328,10 +1333,11 @@ public static class PanelAdminApiEndpoints
         if (ids.Count == 0)
             return Results.BadRequest(new OperationResultDto(false, "请先选择账号"));
 
+        var accounts = await LoadAccountSummariesAsync(db, ids, cancellationToken);
         var results = new List<AccountOperationItemDto>();
         foreach (var id in ids)
         {
-            var account = await accountManagement.GetForOperationAsync(id);
+            var account = accounts.GetValueOrDefault(id);
             try
             {
                 var (ok, message, waitUntilUtc) = await accountTools.RequestTwoFactorPasswordResetAsync(id, cancellationToken);
@@ -4973,7 +4979,7 @@ public static class PanelAdminApiEndpoints
         var channel = (await botManagement.GetSelectedChatsAsync(botId, [id], cancellationToken)).FirstOrDefault();
         if (channel == null)
             return Results.NotFound(new OperationResultDto(false, "Bot 频道不存在"));
-        return Results.Ok(new LinkResultDto(await botTelegram.ExportInviteLinkAsync(botId, channel.TelegramId, cancellationToken)));
+        return Results.Ok(new LinkResultDto(await botTelegram.ExportInviteLinkAsync(botId, channel, cancellationToken)));
     }
 
     private static async Task<IResult> CheckBotChannelStatusAsync(
