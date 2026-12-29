@@ -43,16 +43,16 @@
           <el-button :icon="Refresh" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个频道'" :disabled="loading">
             <li class="menu-group" role="presentation">频道管理</li>
-            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="exportInvites">导出邀请</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">设置分类</el-dropdown-item>
+            <el-dropdown-item :icon="CircleCheck" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态</el-dropdown-item>
+            <el-dropdown-item :icon="Download" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="exportInvites">导出邀请</el-dropdown-item>
+            <el-dropdown-item :icon="CollectionTag" :disabled="selectedIds.length === 0" @click="openBatchCategory">设置分类</el-dropdown-item>
             <li class="menu-group" role="presentation">成员与权限</li>
-            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openInviteDialog(selectedIds)">邀请成员</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByAccountDialog(selectedIds)">设置管理员（账号执行）</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByBotDialog(selectedIds)">设置管理员（机器人/ID）</el-dropdown-item>
+            <el-dropdown-item :icon="User" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openInviteDialog(selectedIds)">邀请成员</el-dropdown-item>
+            <el-dropdown-item :icon="UserFilled" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByAccountDialog(selectedIds)">设置管理员（账号执行）</el-dropdown-item>
+            <el-dropdown-item :icon="UserFilled" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openAdminsByBotDialog(selectedIds)">设置管理员（机器人/ID）</el-dropdown-item>
             <li class="menu-group" role="presentation">移除</li>
-            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openBanDialog(selectedIds)">踢出用户</el-dropdown-item>
-            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchDelete">删除频道</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Remove" :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="openBanDialog(selectedIds)">踢出用户</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Delete" :disabled="selectedIds.length === 0" @click="batchDelete">删除频道</el-dropdown-item>
           </ListActionMenu>
           <ColumnVisibilityMenu
             v-model="visibleColumnKeys"
@@ -105,7 +105,7 @@
         <template #actions="{ row }">
           <ListActionMenu :title="row.title">
             <li class="menu-group" role="presentation">常用</li>
-            <el-dropdown-item :icon="View" @click="openDetail(row)">查看详情</el-dropdown-item>
+            <el-dropdown-item :icon="InfoFilled" @click="openDetail(row)">查看详情</el-dropdown-item>
             <el-dropdown-item :icon="CircleCheck" :disabled="filters.botId <= 0" @click="checkStatus([row.id])">检测状态</el-dropdown-item>
             <el-dropdown-item :icon="Link" :disabled="filters.botId <= 0" @click="copyLink(row)">复制链接</el-dropdown-item>
             <el-dropdown-item :icon="Edit" :disabled="filters.botId <= 0" @click="openEditChannel(row)">编辑频道</el-dropdown-item>
@@ -509,7 +509,22 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile } from 'element-plus'
-import { CircleCheck, Delete, Edit, Link, Plus, Refresh, Select, TopRight, View } from '@element-plus/icons-vue'
+import {
+  CircleCheck,
+  CollectionTag,
+  Delete,
+  Download,
+  Edit,
+  InfoFilled,
+  Link,
+  Plus,
+  Refresh,
+  Remove,
+  Select,
+  TopRight,
+  User,
+  UserFilled,
+} from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import ColumnVisibilityMenu from '@/components/ColumnVisibilityMenu.vue'
 import ListActionMenu from '@/components/ListActionMenu.vue'

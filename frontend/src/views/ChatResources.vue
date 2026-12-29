@@ -38,23 +38,23 @@
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个' + kindName" :disabled="loading">
             <template v-if="kind === 'channel'">
               <li class="menu-group" role="presentation">频道资料与公开设置</li>
-              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'username'">批量设置用户名并公开</el-dropdown-item>
-              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'private'">批量转私密</el-dropdown-item>
-              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'title'">批量修改标题</el-dropdown-item>
-              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'about'">批量修改简介</el-dropdown-item>
-              <el-dropdown-item :disabled="!selectedIds.length" @click="batchProfile = 'avatar'">批量修改头像</el-dropdown-item>
+              <el-dropdown-item :icon="Unlock" :disabled="!selectedIds.length" @click="batchProfile = 'username'">批量设置用户名并公开</el-dropdown-item>
+              <el-dropdown-item :icon="Lock" :disabled="!selectedIds.length" @click="batchProfile = 'private'">批量转私密</el-dropdown-item>
+              <el-dropdown-item :icon="EditPen" :disabled="!selectedIds.length" @click="batchProfile = 'title'">批量修改标题</el-dropdown-item>
+              <el-dropdown-item :icon="Document" :disabled="!selectedIds.length" @click="batchProfile = 'about'">批量修改简介</el-dropdown-item>
+              <el-dropdown-item :icon="Picture" :disabled="!selectedIds.length" @click="batchProfile = 'avatar'">批量修改头像</el-dropdown-item>
             </template>
             <li class="menu-group" role="presentation">成员与分类</li>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatInvite(selectedIds)">批量邀请</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openChatAdmins(selectedIds)">批量设置管理员</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="openBatchCategory">批量修改分类</el-dropdown-item>
+            <el-dropdown-item :icon="User" :disabled="selectedIds.length === 0" @click="openChatInvite(selectedIds)">批量邀请</el-dropdown-item>
+            <el-dropdown-item :icon="UserFilled" :disabled="selectedIds.length === 0" @click="openChatAdmins(selectedIds)">批量设置管理员</el-dropdown-item>
+            <el-dropdown-item :icon="CollectionTag" :disabled="selectedIds.length === 0" @click="openBatchCategory">批量修改分类</el-dropdown-item>
             <li class="menu-group" role="presentation">链接</li>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchCopyLinks">批量复制{{ linkName }}</el-dropdown-item>
-            <el-dropdown-item :disabled="selectedIds.length === 0" @click="batchExportInvites">批量导出{{ linkName }}</el-dropdown-item>
+            <el-dropdown-item :icon="Link" :disabled="selectedIds.length === 0" @click="batchCopyLinks">批量复制{{ linkName }}</el-dropdown-item>
+            <el-dropdown-item :icon="Download" :disabled="selectedIds.length === 0" @click="batchExportInvites">批量导出{{ linkName }}</el-dropdown-item>
             <li class="menu-group" role="presentation">退出与删除</li>
-            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchLeave">批量退出{{ kindName }}</el-dropdown-item>
-            <el-dropdown-item class="danger" :disabled="selectedIds.length === 0" @click="batchDisband">批量解散{{ kindName }}</el-dropdown-item>
-            <el-dropdown-item class="danger" v-if="kind === 'group'" :disabled="selectedIds.length === 0" @click="batchDelete">批量删除</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="SwitchButton" :disabled="selectedIds.length === 0" @click="batchLeave">批量退出{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="CircleClose" :disabled="selectedIds.length === 0" @click="batchDisband">批量解散{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" v-if="kind === 'group'" :icon="Delete" :disabled="selectedIds.length === 0" @click="batchDelete">批量删除</el-dropdown-item>
           </ListActionMenu>
           <ColumnVisibilityMenu
             v-model="visibleColumnKeys"
@@ -96,20 +96,20 @@
         <template #actions="{ row }">
           <ListActionMenu :title="row.title">
             <li class="menu-group" role="presentation">常用</li>
-            <el-dropdown-item :icon="View" @click="showDetails(row)">查看详情</el-dropdown-item>
+            <el-dropdown-item :icon="InfoFilled" @click="showDetails(row)">查看详情</el-dropdown-item>
             <el-dropdown-item :icon="Edit" @click="openEdit(row)">编辑{{ kindName }}</el-dropdown-item>
-            <el-dropdown-item @click="copyLink(row)">复制链接</el-dropdown-item>
-            <el-dropdown-item @click="openSingleCategory(row)">修改分类</el-dropdown-item>
+            <el-dropdown-item :icon="Link" @click="copyLink(row)">复制链接</el-dropdown-item>
+            <el-dropdown-item :icon="CollectionTag" @click="openSingleCategory(row)">修改分类</el-dropdown-item>
             <li class="menu-group" role="presentation">成员管理</li>
-            <el-dropdown-item @click="openChatInvite([row.id])">邀请成员</el-dropdown-item>
-            <el-dropdown-item @click="openChatAdmins([row.id])">设置管理员</el-dropdown-item>
-            <el-dropdown-item @click="showSystemAccounts(row)">本系统账号</el-dropdown-item>
-            <el-dropdown-item class="danger" @click="openChatKick([row.id])">踢人</el-dropdown-item>
+            <el-dropdown-item :icon="User" @click="openChatInvite([row.id])">邀请成员</el-dropdown-item>
+            <el-dropdown-item :icon="UserFilled" @click="openChatAdmins([row.id])">设置管理员</el-dropdown-item>
+            <el-dropdown-item :icon="Avatar" @click="showSystemAccounts(row)">本系统账号</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Remove" @click="openChatKick([row.id])">踢人</el-dropdown-item>
             <li class="menu-group" role="presentation">所有权与退出</li>
-            <el-dropdown-item class="danger" @click="openTransferOwner(row)">转让所有权</el-dropdown-item>
-            <el-dropdown-item class="danger" @click="leaveOne(row)">退出{{ kindName }}</el-dropdown-item>
-            <el-dropdown-item class="danger" @click="disbandOne(row)">解散{{ kindName }}</el-dropdown-item>
-            <el-dropdown-item class="danger" @click="deleteOne(row)">删除{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Switch" @click="openTransferOwner(row)">转让所有权</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="SwitchButton" @click="leaveOne(row)">退出{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="CircleClose" @click="disbandOne(row)">解散{{ kindName }}</el-dropdown-item>
+            <el-dropdown-item class="danger" :icon="Delete" @click="deleteOne(row)">删除{{ kindName }}</el-dropdown-item>
           </ListActionMenu>
         </template>
       </ResponsiveList>
@@ -570,7 +570,30 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadUserFile } from 'element-plus'
-import { Delete, Edit, Folder, Plus, Refresh, Select, View } from '@element-plus/icons-vue'
+import {
+  Avatar,
+  CircleClose,
+  CollectionTag,
+  Delete,
+  Document,
+  Download,
+  Edit,
+  EditPen,
+  Folder,
+  InfoFilled,
+  Link,
+  Lock,
+  Picture,
+  Plus,
+  Refresh,
+  Remove,
+  Select,
+  Switch,
+  SwitchButton,
+  Unlock,
+  User,
+  UserFilled,
+} from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import { isAxiosError } from 'axios'
 import { extractApiErrorMessage } from '@/api/client'

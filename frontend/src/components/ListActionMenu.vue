@@ -75,6 +75,14 @@ const emit = defineEmits<{ command: [value: string] }>()
   border-radius: 4px;
 }
 
+.list-menu :deep(.el-dropdown-menu__item .el-icon) {
+  flex-shrink: 0;
+}
+
+.list-menu :deep(.el-dropdown-menu__item.is-disabled .el-icon) {
+  color: var(--el-text-color-secondary);
+}
+
 .list-menu :deep(.danger:not(.is-disabled)) {
   color: var(--el-color-danger);
 }
