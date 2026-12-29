@@ -80,7 +80,7 @@ internal static partial class OpenMessageReads
             if (!page.HasMore || (!lookAhead && messages.Count == limit))
                 return new(messages, boundary, page.HasMore, missingAnchor);
             if (boundary == previous)
-                throw new OpenApiException(502, "message_page_stalled", "消息源未返回可继续翻页的消息 ID");
+                throw new OpenApiException(502, "message_page_stalled", "消息源未返回可继续翻页的消息 ID", true);
             query = query.OldestFirst ? query with { AfterId = boundary } : query with { BeforeId = boundary };
             if (lookAhead) query = query with { Limit = Math.Min(100, limit - messages.Count + 1) };
         }

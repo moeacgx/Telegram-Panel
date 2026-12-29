@@ -27,7 +27,7 @@ internal static partial class OpenMessageReads
         var before = cursor.Read<int?[]>() ?? Enumerable.Repeat<int?>(0, groups.Length).ToArray();
         var lastIds = new int[groups.Length];
         var candidates = new List<(int Index, AgentPeer Peer, AgentMessage Message)>();
-        var errors = new List<object>();
+        var errors = new List<OpenError>();
         Exception? failure = null;
         var succeeded = false;
         for (var i = 0; i < groups.Length; i++)
@@ -56,11 +56,10 @@ internal static partial class OpenMessageReads
             }
             catch (Exception ex) when (groups.Length > 1 && IsGroupFailure(ex))
             {
-                var flood = TelegramRpcErrorTranslator.IsFloodWait(ex) || ex is OpenApiException { Status: 429 }
-                    or AgentMessageException { Code: "flood_wait" };
-                if (flood) failure = ex.GetBaseException();
-                else failure ??= ex;
-                errors.Add(GroupError(groups[i], ex, flood));
+                var error = ex as OpenApiException ?? OpenApiException.FromTelegram(ex, mutates: false);
+                if (failure == null || error?.Status == 429) failure = ex;
+                var body = error?.Body ?? new OpenError("operation_failed", "读取该群消息失败", true, null);
+                errors.Add(body with { Group = groups[i] });
             }
         }
         if (!succeeded && failure != null) ExceptionDispatchInfo.Throw(failure);
@@ -79,26 +78,6 @@ internal static partial class OpenMessageReads
 
     private static bool IsGroupFailure(Exception ex) => ex is not OperationCanceledException
         and not OpenApiException { Status: 401 }
-        and not OpenApiException { Code: "insufficient_scope" or "account_denied" or "account_unavailable" };
-
-    private static object GroupError(int group, Exception exception, bool flood)
-    {
-        object Error(string error, string message, bool retryable, int? seconds = null) => seconds is > 0
-            ? new { group, error, message, retryable, retry_after = seconds.Value }
-            : new { group, error, message, retryable };
-
-        if (flood && exception.GetBaseException() is TL.RpcException rpc)
-            return Error("flood_wait", TelegramRpcErrorTranslator.FloodWaitMessage("读取群消息", rpc), true,
-                TelegramRpcErrorTranslator.FloodWaitSeconds(rpc));
-        if (exception is OpenApiException api)
-        {
-            var body = api.Body;
-            return Error(flood ? "flood_wait" : api.Code, api.Message, flood || body.Retryable, body.RetryAfter);
-        }
-        return exception switch
-        {
-            AgentMessageException e => Error(e.Code, e.Message, flood),
-            _ => Error("operation_failed", "读取该群消息失败", true)
-        };
-    }
+        and not OpenApiException { Code: "insufficient_scope" or "account_denied" or "account_unavailable" }
+        and not AgentMessageException { Code: "account_changed" or "account_unavailable" };
 }

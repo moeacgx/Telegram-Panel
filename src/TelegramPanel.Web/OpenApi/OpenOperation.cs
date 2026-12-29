@@ -2,11 +2,19 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using TelegramPanel.Core.Services.Telegram;
 
 namespace TelegramPanel.Web.OpenApi;
 
-internal sealed record OpenError(string Error, string Message, bool Retryable,
-    [property: JsonPropertyName("retry_after"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RetryAfter);
+internal sealed record OpenError(
+    [property: JsonPropertyName("error")] string Error,
+    [property: JsonPropertyName("message")] string Message,
+    [property: JsonPropertyName("retryable")] bool Retryable,
+    [property: JsonPropertyName("retry_after"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RetryAfter)
+{
+    [JsonPropertyName("group"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Group { get; init; }
+}
 
 internal sealed class OpenApiException(int status, string code, string message,
     bool? retryable = null, int? retryAfter = null) : Exception(message)
@@ -14,6 +22,31 @@ internal sealed class OpenApiException(int status, string code, string message,
     public int Status { get; } = status;
     public string Code { get; } = code;
     public OpenError Body { get; } = new(code, message, retryable ?? false, retryAfter is > 0 ? retryAfter : null);
+
+    // 单会话失败和多群汇总中的逐群错误使用同一组状态码及等待秒数。
+    public static OpenApiException? FromTelegram(Exception exception, bool mutates)
+    {
+        if (exception.GetBaseException() is TL.RpcException rpc &&
+            (rpc.Code is 420 or 429 || TelegramRpcErrorTranslator.IsFloodWait(rpc) ||
+                rpc.Message.StartsWith("SLOWMODE_WAIT", StringComparison.Ordinal)))
+        {
+            var seconds = TelegramRpcErrorTranslator.FloodWaitSeconds(rpc);
+            if (seconds == 0) TelegramRpcErrorTranslator.TryGetRpcWaitSeconds(rpc.Message, "SLOWMODE_WAIT_", out seconds);
+            var wait = seconds > 0 ? $"等待 {seconds} 秒后再试" : "稍后再试";
+            return new(429, "flood_wait", $"Telegram 限流，请{wait}", !mutates, seconds);
+        }
+        if (exception is not AgentMessageException error) return null;
+        var status = error.Code switch
+        {
+            "message_not_found" or "chat_not_found" => 404,
+            "invalid_arguments" or "invalid_query" or "invalid_text" => 400,
+            "peer_unavailable" or "write_forbidden" or "telegram_forbidden" => 403,
+            "account_changed" or "account_unavailable" or "chat_unavailable" or "outcome_unknown" => 409,
+            "flood_wait" => 429,
+            _ => 502
+        };
+        return new(status, error.Code, error.Message, !mutates && (status >= 500 || status == 429));
+    }
 }
 
 internal sealed record OpenField(string Name, string Type, string Description, bool Required = true);

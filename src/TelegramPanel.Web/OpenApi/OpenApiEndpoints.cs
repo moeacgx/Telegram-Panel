@@ -3,7 +3,6 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
-using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Web.Services;
 
@@ -208,24 +207,9 @@ internal static class OpenApiEndpoints
         {
             return new(e.Status, e.Body);
         }
-        catch (Exception e) when (TelegramRpcErrorTranslator.IsFloodWait(e))
+        catch (Exception e) when (OpenApiException.FromTelegram(e, op.Mutates) is { } error)
         {
-            var rpc = (TL.RpcException)e.GetBaseException();
-            var seconds = TelegramRpcErrorTranslator.FloodWaitSeconds(rpc);
-            var message = TelegramRpcErrorTranslator.FloodWaitMessage("调用 Telegram", rpc);
-            return new(429, new OpenError("flood_wait", message, !op.Mutates, seconds > 0 ? seconds : null));
-        }
-        catch (AgentMessageException e)
-        {
-            var status = e.Code switch
-            {
-                "message_not_found" or "chat_not_found" => 404,
-                "invalid_arguments" or "invalid_query" or "invalid_text" => 400,
-                "peer_unavailable" or "write_forbidden" => 403,
-                "account_changed" or "account_unavailable" or "chat_unavailable" or "outcome_unknown" => 409,
-                _ => 502
-            };
-            return new(status, new OpenError(e.Code, e.Message, status >= 500 && !op.Mutates, null));
+            return new(error.Status, error.Body);
         }
         catch (TelegramPanel.Core.Interfaces.UnsupportedChatOptionException e)
         {
