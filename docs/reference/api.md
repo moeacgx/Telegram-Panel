@@ -489,8 +489,8 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
   "apiHash": "",
   "officialApiEnabled": true,
   "profiles": [
-    { "name": "api-a", "apiId": "123456", "apiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "weight": 1, "notes": "备用配置" },
-    { "name": "api-b", "apiId": "234567", "apiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "enabled": true, "weight": 1 }
+    { "name": "桌面端", "apiId": "123456", "apiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "platform": "desktop", "enabled": true, "weight": 1 },
+    { "name": "手机端", "apiId": "234567", "apiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "platform": "ios", "enabled": true, "weight": 1 }
   ]
 }
 ```
