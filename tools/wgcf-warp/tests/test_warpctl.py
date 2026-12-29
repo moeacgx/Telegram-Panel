@@ -283,6 +283,47 @@ class ToolTests(Fixture):
         self.store.generate("account-1", 18082)
         self.assertNotEqual(original, (path / "wireproxy.conf").read_text())
 
+    def test_restart_replaces_child_once_without_changing_identity_or_starting_stopped_profile(self):
+        initial = self.provision()
+        path = self.store.profile("web-1")
+        config = (path / "wireproxy.conf").read_bytes()
+        children, retries = {}, {}
+        try:
+            ctl.reconcile_profiles(self.store, children, retries)
+            original = children["web-1"]
+            pending = self.store.desired("web-1", True, restart=True)
+            self.assertTrue(pending["desired"])
+            self.assertEqual("pending", pending["runtime"])
+            self.assertNotEqual(initial["revision"], pending["revision"])
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertIsNotNone(original.poll())
+            restarted = children["web-1"]
+            self.assertIsNot(original, restarted)
+            self.assertEqual(pending["revision"], self.store.status("web-1")["runtimeRevision"])
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertIs(restarted, children["web-1"])
+            self.assertEqual(config, (path / "wireproxy.conf").read_bytes())
+            self.assertEqual("1", (path / "registrations.txt").read_text())
+
+            self.store.desired("web-1", True)
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertIs(restarted, children["web-1"])
+            ctl.stop_process(restarted)
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertIn("web-1", retries)
+            self.store.desired("web-1", True, restart=True)
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertIn("web-1", children)
+            self.assertNotIn("web-1", retries)
+            self.store.desired("web-1", False)
+            with self.assertRaises(ctl.Failure):
+                self.store.desired("web-1", True, restart=True)
+            ctl.reconcile_profiles(self.store, children, retries)
+            self.assertFalse(children)
+        finally:
+            for child in children.values():
+                ctl.stop_process(child)
+
     def test_stop_generate_start_replaces_actual_child_after_acknowledgement(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))

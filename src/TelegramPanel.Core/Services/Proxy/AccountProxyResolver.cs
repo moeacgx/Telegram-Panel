@@ -90,7 +90,11 @@ public sealed class AccountProxyResolver : IAccountProxyResolver
             proxy.Port,
             username,
             password,
-            proxy.Secret);
+            proxy.Secret)
+        {
+            ManagedWgcfProfile = proxy.ManagedWgcfProfile,
+            EgressIp = proxy.ManagedWgcfProfile != null ? proxy.EgressIp : null
+        };
     }
 
     private static string NormalizeResinAccount(string value)

@@ -199,20 +199,35 @@ public static class ProxyApiEndpoints
         }
     }
 
-    private static async Task<IResult> TestAsync(
+    internal static async Task<IResult> TestAsync(
         int id,
-        ProxyManagementService service,
+        IServiceScopeFactory scopes,
         CancellationToken cancellationToken)
     {
         try
         {
-            var proxy = await service.TestAsync(id, cancellationToken);
+            var proxy = await TestProxyAsync(id, scopes, batch: false, cancellationToken);
             return Results.Ok(ToDto(proxy));
         }
         catch (Exception ex) when (IsClientError(ex))
         {
             return ToError(ex);
         }
+    }
+
+    // 单项和批量按编号检测都须遵守轻量档案的占用、运行状态与写回检查。
+    private static async Task<OutboundProxy> TestProxyAsync(
+        int id, IServiceScopeFactory scopes, bool batch, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var row = await db.OutboundProxies.Where(x => x.Id == id)
+            .Select(x => new { x.ManagedWgcfProfile, x.IsEnabled })
+            .SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException("代理不存在");
+        if (batch && !row.IsEnabled) throw new InvalidOperationException("代理已停用");
+        if (row.ManagedWgcfProfile is { } profile)
+            return await scope.ServiceProvider.GetRequiredService<WgcfWarpService>().TestProxyAsync(profile, ct);
+        return await scope.ServiceProvider.GetRequiredService<ProxyManagementService>().TestAsync(id, ct);
     }
 
     private static async Task<IResult> ImportAsync(
@@ -378,30 +393,32 @@ public static class ProxyApiEndpoints
 
     internal static async Task<IResult> BatchTestAsync(
         ProxyBatchIdsRequestDto request,
-        ProxyManagementService service,
+        IServiceScopeFactory scopes,
         CancellationToken cancellationToken)
     {
         try
         {
             var ids = ProxyManagementService.NormalizeProxyIds(
                 request.ProxyIds ?? Array.Empty<int>());
-            var items = new List<ProxyBatchItemDto>(ids.Length);
-            foreach (var id in ids)
+            var items = new ProxyBatchItemDto[ids.Length];
+            var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken };
+            await Parallel.ForEachAsync(Enumerable.Range(0, ids.Length), options, async (index, ct) =>
             {
+                var id = ids[index];
                 try
                 {
-                    var proxy = await service.TestAsync(id, cancellationToken);
-                    items.Add(new ProxyBatchItemDto(
-                        id,
-                        proxy.TestStatus == "ok",
-                        "检测完成",
-                        proxy.LastError));
+                    var proxy = await TestProxyAsync(id, scopes, batch: true, ct);
+                    items[index] = new(id, proxy.TestStatus == "ok", "检测完成", proxy.LastError);
                 }
                 catch (Exception ex) when (IsClientError(ex))
                 {
-                    items.Add(new ProxyBatchItemDto(id, false, "检测失败", ex.Message));
+                    items[index] = new(id, false, "检测失败", ex.Message);
                 }
-            }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    items[index] = new(id, false, "检测失败", "未能完成检测，请稍后重试");
+                }
+            });
             return Results.Ok(ToBatchResult(items));
         }
         catch (Exception ex) when (IsClientError(ex))

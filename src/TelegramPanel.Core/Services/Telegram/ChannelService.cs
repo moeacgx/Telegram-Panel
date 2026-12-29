@@ -1004,7 +1004,7 @@ public class ChannelService : IChannelService
 
         try
         {
-            await action().WaitAsync(timeout, cancellationToken);
+            await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -1032,7 +1032,7 @@ public class ChannelService : IChannelService
 
         try
         {
-            return await action().WaitAsync(timeout, cancellationToken);
+            return await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {

@@ -279,23 +279,25 @@
               :value="category.id"
             />
           </el-select>
-          <el-button
-            :icon="CollectionTag"
-            :disabled="selectedProxies.length === 0 || selectedProxies.some((proxy) => proxy.id <= 0)"
-            @click="openBatchCategory"
-          >
-            设置分类<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
-          </el-button>
-          <el-button
-            type="danger"
-            plain
-            :icon="Delete"
-            :loading="batchDeleting"
-            :disabled="selectedProxies.length === 0 || batchDeleting || loading"
-            @click="removeSelectedProxies"
-          >
-            批量删除<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
-          </el-button>
+          <el-dropdown trigger="click" placement="bottom-end" :disabled="batchDisabled">
+            <el-button type="primary" plain :disabled="batchDisabled" :loading="batchDeleting || batchTesting">
+              <template v-if="batchTesting">检测中 {{ testedCount }}/{{ testTotal }}</template>
+              <template v-else-if="batchDeleting">删除中</template>
+              <template v-else>
+                批量操作<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
+                <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </template>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :icon="Connection" @click="testSelectedProxies">批量检测</el-dropdown-item>
+                <el-dropdown-item :icon="CollectionTag" :disabled="selectedProxies.some((proxy) => proxy.id <= 0)" @click="openBatchCategory">
+                  设置分类
+                </el-dropdown-item>
+                <el-dropdown-item divided :icon="Delete" class="batch-delete-item" @click="removeSelectedProxies">批量删除</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button :icon="FolderOpened" @click="openCategoryManager">管理分类</el-button>
         </div>
       </div>
@@ -411,7 +413,7 @@
         <el-table-column label="操作" width="104" align="center" fixed="right" class-name="proxy-actions-column">
           <template #default="{ row }">
             <el-dropdown trigger="click" placement="bottom-end" :teleported="true" :persistent="false">
-              <el-button class="proxy-menu-button" :aria-label="`操作：${row.name}`" :loading="row.wgcfProfile ? wgcfBusy(row.wgcfProfile) || deletingProfiles.has(row.managedWgcfProfile) : testingIds.has(row.id) || deletingIds.has(row.id)">操作<el-icon><ArrowDown /></el-icon></el-button>
+              <el-button class="proxy-menu-button" :aria-label="`操作：${row.name}`" :loading="testingIds.has(row.id) || (row.wgcfProfile ? wgcfBusy(row.wgcfProfile) || deletingProfiles.has(row.managedWgcfProfile) : deletingIds.has(row.id))">操作<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown><el-dropdown-menu>
                 <el-dropdown-item :icon="Edit" :disabled="row.id <= 0 || renameDialog.saving || deletingIds.has(row.id) || deletingProfiles.has(row.managedWgcfProfile)" aria-label="重命名" @click="openRename(row)">重命名</el-dropdown-item>
                 <template v-if="row.wgcfProfile">
@@ -452,6 +454,9 @@
           <el-empty :description="proxyRows.length ? '当前筛选下没有代理' : '暂无代理'" />
         </template>
       </el-table>
+      <el-alert v-if="!batchTesting && testFailures.length" title="以下代理检测失败或已跳过" type="warning" @close="testFailures = []">
+        <ul><li v-for="(failure, index) in testFailures" :key="index">{{ failure }}</li></ul>
+      </el-alert>
       <el-alert v-if="deleteFailures.length" title="以下代理未删除，请处理原因后重试" type="warning" :closable="false">
         <ul><li v-for="failure in deleteFailures" :key="failure">{{ failure }}</li></ul>
       </el-alert>
@@ -796,6 +801,11 @@ const deletingIds = reactive(new Set<number>())
 const deletingProfiles = reactive(new Set<string>())
 const deleteFailures = ref<string[]>([])
 const batchDeleting = ref(false)
+const batchTesting = ref(false)
+const testedCount = ref(0)
+const testTotal = ref(0)
+const testFailures = ref<string[]>([])
+const batchDisabled = computed(() => !selectedProxies.value.length || loading.value || batchDeleting.value || batchTesting.value)
 const AUTO_STATUS_REFRESH_MS = 30_000
 let autoStatusRefreshTimer: ReturnType<typeof setInterval> | null = null
 let panelEgressOperationToken = 0
@@ -1152,6 +1162,73 @@ async function saveBatchCategory() {
     selectedProxies.value = []
   } finally {
     batchCategoryDialog.saving = false
+  }
+}
+
+function testSkipReason(proxy: ProxyTableRow) {
+  if (proxy.kind === 'warp') return '旧出口待迁移'
+  if (proxy.protocol === 'mtproto') return 'MTProto 不支持出口 IP 检测'
+  if (proxy.id <= 0) return '出口尚未创建完成'
+  if (!proxy.isEnabled) return '已停用'
+  if (testingIds.has(proxy.id) || deletingIds.has(proxy.id)) return '正在操作'
+  if (proxy.managedWgcfProfile) {
+    const profile = proxy.wgcfProfile
+    if (!profile || wgcfUnavailable(profile) || profile.phase !== 'ready' || !profile.desired || profile.runtime !== 'listening')
+      return '轻量出口尚未就绪'
+  }
+  return ''
+}
+
+async function testSelectedProxies() {
+  if (batchDisabled.value) return
+  const selected = [...selectedProxies.value]
+  testFailures.value = []
+  batchTesting.value = true
+  testedCount.value = 0
+  testTotal.value = selected.length
+  let passed = 0
+  let skipped = 0
+  try {
+    // 固定本次勾选范围，每批发送前重新读取状态，跳过等待期间已停用或移除的出口。
+    for (let offset = 0; offset < selected.length; offset += 4) {
+      const rows = new Map(proxyRows.value.map(row => [row.rowKey, row]))
+      const targets = new Map<number, string>()
+      for (const item of selected.slice(offset, offset + 4)) {
+        const current = rows.get(item.rowKey)
+        const reason = current ? testSkipReason(current) : '代理已移除'
+        if (!current || reason) {
+          testFailures.value.push(`${current?.name ?? item.name}：跳过，${reason}`)
+          skipped++
+          testedCount.value++
+        } else targets.set(current.id, current.name)
+      }
+      const batch = [...targets.keys()]
+      if (!batch.length) continue
+      batch.forEach(id => testingIds.add(id))
+      try {
+        const result = await panelApi.batchTestProxies(batch)
+        for (const item of result.items) {
+          if (item.success) passed++
+          else testFailures.value.push(`${targets.get(item.proxyId)}：${item.error || item.summary}`)
+        }
+      } catch {
+        for (const id of batch) testFailures.value.push(`${targets.get(id)}：未取得检测结果`)
+      } finally {
+        batch.forEach(id => testingIds.delete(id))
+        testedCount.value += batch.length
+      }
+    }
+    if (skipped === selected.length) {
+      ElMessage.warning('所选代理均已跳过，详情见列表下方')
+      return
+    }
+    const refreshed = await Promise.allSettled([loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
+    if (refreshed.some(result => result.status === 'rejected') || wgcfError.value)
+      ElMessage.warning('检测已完成，列表刷新失败，请刷新页面状态')
+    if (testFailures.value.length) ElMessage.warning(`通过 ${passed} 个，失败 ${selected.length - skipped - passed} 个，跳过 ${skipped} 个，详情见列表下方`)
+    else ElMessage.success(`已检测 ${passed} 个代理，全部通过`)
+  } finally {
+    batchTesting.value = false
   }
 }
 
@@ -1686,6 +1763,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .proxy-menu-button { padding: 6px 10px; min-height: 32px; gap: 6px; }
+.batch-delete-item { color: var(--el-color-danger); }
 .proxy-menu-reason { display: block; max-width: 240px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .proxy-account-count { display: flex; width: 100%; min-width: 0; padding: 4px 0; white-space: normal; }
 .proxy-account-count :deep(span) { white-space: normal; overflow-wrap: anywhere; }

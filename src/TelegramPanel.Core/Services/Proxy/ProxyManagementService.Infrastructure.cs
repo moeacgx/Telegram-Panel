@@ -12,77 +12,75 @@ namespace TelegramPanel.Core.Services.Proxy;
 public sealed partial class ProxyManagementService
 {
     private const int MaxResinControlPlaneResponseBytes = 1024 * 1024;
+    private static readonly SemaphoreSlim ResinProbeLock = new(1, 1);
 
     private async Task<OutboundProxy> TestAsyncCore(
         OutboundProxy proxy,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool healthOnly = false)
     {
         AccountProxyResolver.RejectRetiredWarp(proxy);
         var probeKey = $"telegram_panel_probe_{proxy.Id}";
+        var resin = proxy.Kind == OutboundProxyKinds.Resin;
+        EgressProbeResult result;
+        // Resin 的固定探测身份须串行使用到回收完成，网络等待不占用账号换绑所需的变更锁。
+        if (resin) await ResinProbeLock.WaitAsync(cancellationToken);
         try
         {
-            EgressProbeResult result;
-            if (proxy.Kind == OutboundProxyKinds.Resin)
-            {
-                var controlError = await ValidateResinControlPlaneAsync(proxy, cancellationToken);
-                result = controlError == null
-                    ? await _probeService.ProbeProxyAsync(
-                        proxy,
-                        probeKey,
-                        cancellationToken)
-                    : new EgressProbeResult(
-                        false,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        DateTime.UtcNow,
-                        controlError);
-            }
-            else
-            {
-                result = await _probeService.ProbeProxyAsync(
-                    proxy,
-                    probeKey,
-                    cancellationToken);
-            }
-
-            proxy.TestStatus = result.Success ? "ok" : "fail";
-            proxy.LastError = result.Error;
-            proxy.LastLatencyMs = result.Success ? result.LatencyMs : null;
-            proxy.LastTestedAtUtc = result.CheckedAtUtc;
-            proxy.UpdatedAtUtc = DateTime.UtcNow;
-            if (result.Success)
-            {
-                proxy.EgressIp = result.Ip;
-                proxy.EgressCountry = result.Country;
-                proxy.EgressCity = result.City;
-                proxy.EgressIsp = result.Isp;
-            }
-            else
-            {
-                proxy.EgressIp = null;
-                proxy.EgressCountry = null;
-                proxy.EgressCity = null;
-                proxy.EgressIsp = null;
-            }
-
-            await _db.SaveChangesAsync(cancellationToken);
-            return proxy;
+            var controlError = resin ? await ValidateResinControlPlaneAsync(proxy, cancellationToken) : null;
+            result = controlError == null
+                ? await ProbeExitAsync(proxy, probeKey, healthOnly, cancellationToken)
+                : new EgressProbeResult(false, null, null, null, null, null, null, DateTime.UtcNow, controlError);
         }
         finally
         {
-            if (proxy.Kind == OutboundProxyKinds.Resin)
+            if (resin)
             {
                 await ReleaseResinLeaseBestEffortAsync(
                     proxy,
                     probeKey,
                     $"检测身份 {probeKey}",
                     CancellationToken.None);
+                ResinProbeLock.Release();
             }
         }
+
+        if (!await TrySaveProbeAsync(proxy, result, cancellationToken, healthOnly))
+            throw new ProxyBindingConflictException("检测期间代理已变化，请刷新后重试");
+        return proxy;
+    }
+
+    private Task<EgressProbeResult> ProbeExitAsync(OutboundProxy proxy, string key, bool healthOnly, CancellationToken ct) =>
+        healthOnly ? _probeService.ProbeProxyHealthAsync(proxy, key, ct) : _probeService.ProbeProxyAsync(proxy, key, ct);
+
+    // 联网期间用户可能已手动修改路由，旧探测结果只允许写回同一版记录。
+    internal async Task<bool> TrySaveProbeAsync(OutboundProxy proxy, EgressProbeResult result,
+        CancellationToken ct, bool healthOnly = false)
+    {
+        await using var lease = await AcquireMutationLeaseAsync(ct);
+        if (!await _db.OutboundProxies.AnyAsync(x => x.Id == proxy.Id && x.IsEnabled == proxy.IsEnabled
+                && x.ManagedWgcfProfile == proxy.ManagedWgcfProfile && x.UpdatedAtUtc == proxy.UpdatedAtUtc, ct))
+            return false;
+
+        if (_db.Entry(proxy).State == EntityState.Detached)
+            _db.OutboundProxies.Attach(proxy);
+        ApplyEgressResult(proxy, result, healthOnly);
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private static void ApplyEgressResult(OutboundProxy proxy, EgressProbeResult result, bool healthOnly)
+    {
+        proxy.TestStatus = result.Success ? "ok" : "fail";
+        proxy.LastError = result.Error;
+        proxy.LastLatencyMs = result.Success ? result.LatencyMs : null;
+        proxy.LastTestedAtUtc = result.CheckedAtUtc;
+        proxy.UpdatedAtUtc = DateTime.UtcNow;
+        if (healthOnly) return;
+        proxy.EgressIp = result.Success ? result.Ip : null;
+        proxy.EgressCountry = result.Success ? result.Country : null;
+        proxy.EgressCity = result.Success ? result.City : null;
+        proxy.EgressIsp = result.Success ? result.Isp : null;
     }
 
     private async Task<string?> ValidateResinControlPlaneAsync(

@@ -487,6 +487,7 @@ builder.Services.AddHostedService<AccountLoginProxyCleanupService>();
 builder.Services.AddHostedService<ProxyEgressMaintenanceBackgroundService>();
 builder.Services.AddSingleton<WgcfWarpService>();
 builder.Services.AddSingleton<IManagedWarpProvisioner>(sp => sp.GetRequiredService<WgcfWarpService>());
+builder.Services.AddSingleton<IManagedWarpRecovery>(sp => sp.GetRequiredService<WgcfWarpService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WgcfWarpService>());
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<DataSyncService>();

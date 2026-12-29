@@ -11,12 +11,14 @@ public sealed class TemporaryWarpClaimStore
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _managedClaims = new(StringComparer.Ordinal);
 
-    public ManagedProfileClaim ClaimManagedProfile(string profile)
+    public ManagedProfileClaim ClaimManagedProfile(string profile) =>
+        TryClaimManagedProfile(profile)
+        ?? throw new InvalidOperationException("轻量 WARP 正被其它首次连接或绑定流程占用，请稍后重试");
+
+    internal ManagedProfileClaim? TryClaimManagedProfile(string profile)
     {
         var token = Guid.NewGuid().ToString("N");
-        if (!_managedClaims.TryAdd(profile, token))
-            throw new InvalidOperationException("轻量 WARP 正被其它首次连接或绑定流程占用，请稍后重试");
-        return new ManagedProfileClaim(this, profile, token);
+        return _managedClaims.TryAdd(profile, token) ? new ManagedProfileClaim(this, profile, token) : null;
     }
 
     public bool IsManagedProfileClaimed(string profile) => _managedClaims.ContainsKey(profile);

@@ -41,7 +41,12 @@ public sealed record ProxyConnectionOptions(
     int Port,
     string? Username,
     string? Password,
-    string? Secret);
+    string? Secret)
+{
+    // 客户端持有最后确认的出口，后续检测失败清空展示字段时仍能排除同一个 IP。
+    internal string? ManagedWgcfProfile { get; init; }
+    internal string? EgressIp { get; init; }
+}
 
 /// <summary>
 /// Resin 临时 Lease 创建时的控制面快照，确保并发编辑或删除代理后仍能用原凭据回收。
@@ -137,7 +142,7 @@ public sealed record AccountProxyBatchResult(
     IReadOnlyList<AccountProxyOperationResult> Items);
 
 /// <summary>
-/// 代理出口检测端点配置。定时巡检使用轻量 ProbeUrl；手动检测和 WARP 元数据仍使用 Trace 兼容的 MetadataUrl。
+/// 普通巡检使用 ProbeUrl；手动检测和内置轻量 WARP 巡检使用 Trace 兼容的 MetadataUrl。
 /// </summary>
 public sealed record ProxyEgressProbeOptions(
     string ProbeUrl,
@@ -166,7 +171,7 @@ public sealed record ProxyEgressProbeOptions(
 }
 
 /// <summary>
-/// 普通代理和 Resin 代理的轻量出口健康巡检配置。巡检不重启或修改代理资源。
+/// 普通代理轻量探测与内置 WARP 出口巡检共用的调度配置。
 /// </summary>
 public sealed record ProxyEgressMaintenanceOptions(
     bool Enabled,

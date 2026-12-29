@@ -7,6 +7,43 @@ namespace TelegramPanel.Core.Services.Proxy;
 
 public sealed partial class ProxyManagementService
 {
+    internal async Task ReleaseManagedWgcfClientsAsync(int proxyId, CancellationToken cancellationToken)
+    {
+        var global = IsEnabledGlobalProxy(proxyId);
+        var accountIds = await _db.Accounts
+            .Where(x => x.ProxyId == proxyId || (global && x.ProxyId == null && x.UseGlobalProxy))
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+        await ReleaseClientsAsync(accountIds);
+    }
+
+    // 两份档案均已独占，且候选已实际打通原 Telegram 目标。网络等待不占用路由变更锁。
+    internal async Task<bool> TrySwitchManagedWgcfAsync(int accountId, OutboundProxy failed,
+        OutboundProxy replacement, Action closeOldConnections, CancellationToken ct)
+    {
+        await using var lease = await AcquireMutationLeaseAsync(ct);
+        if (IsEnabledGlobalProxy(failed.Id) || IsEnabledGlobalProxy(replacement.Id)) return false;
+
+        var account = await _db.Accounts.SingleOrDefaultAsync(x => x.Id == accountId, ct);
+        if (account?.ProxyId != failed.Id || !account.IsActive) return false;
+        if (!await _db.OutboundProxies.AnyAsync(x => x.Id == failed.Id && x.IsEnabled
+                && x.ManagedWgcfProfile == failed.ManagedWgcfProfile && x.UpdatedAtUtc == failed.UpdatedAtUtc
+                && x.Accounts.Count == 1, ct)) return false;
+        if (!await _db.OutboundProxies.AnyAsync(x => x.Id == replacement.Id && x.IsEnabled
+                && x.ManagedWgcfProfile == replacement.ManagedWgcfProfile && x.UpdatedAtUtc == replacement.UpdatedAtUtc
+                && x.TestStatus == "ok" && x.EgressIp == replacement.EgressIp && !x.Accounts.Any(), ct)) return false;
+
+        // 回收这个客户端在所有数据中心的旧连接，然后一次提交新绑定，保留账号登录状态。
+        ct.ThrowIfCancellationRequested();
+        closeOldConnections();
+        account.ProxyId = replacement.Id;
+        account.UseGlobalProxy = false;
+        replacement.FirstBoundAtUtc ??= DateTime.UtcNow;
+        replacement.UpdatedAtUtc = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
     public Task ValidateUnmanagedEndpointAsync(
         string host, int port, CancellationToken cancellationToken = default) =>
         ManagedWgcfProxyPolicy.EnsureUnmanagedEndpointAsync(_db, host, port, cancellationToken);

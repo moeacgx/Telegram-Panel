@@ -24,6 +24,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
     private readonly ILogger<TelegramClientPool> _logger;
     private readonly TelegramAccountUpdateHub _updateHub;
     private readonly IAccountProxyResolver _proxyResolver;
+    private readonly IManagedWarpRecovery? _warpRecovery;
     private readonly ISessionPathResolver _sessionPathResolver;
     private readonly object _lifecycleGate = new();
     private readonly SemaphoreSlim _removeAllLock = new(1, 1);
@@ -38,13 +39,15 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         ILogger<TelegramClientPool> logger,
         TelegramAccountUpdateHub updateHub,
         IAccountProxyResolver proxyResolver,
-        ISessionPathResolver sessionPathResolver)
+        ISessionPathResolver sessionPathResolver,
+        IManagedWarpRecovery? warpRecovery = null)
     {
         TelegramLayerCompatibility.EnsureRegistered();
         _configuration = configuration;
         _logger = logger;
         _updateHub = updateHub;
         _proxyResolver = proxyResolver;
+        _warpRecovery = warpRecovery;
         _sessionPathResolver = sessionPathResolver;
         ConfigureWTelegramLoggingOnce();
     }
@@ -232,7 +235,16 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
 
             // SDK 默认会在短期限流时等待并重发请求。让调用方收到原始等待时间，按业务暂停或提示。
             var client = new Client(Config) { FloodRetryThreshold = 0 };
-            TelegramClientProxyConfigurator.Apply(client, accountProxy);
+            if (proxyOverride == null && _warpRecovery != null
+                && accountProxy is { Kind: OutboundProxyKinds.WireGuardWarp, ManagedWgcfProfile: not null })
+            {
+                var connection = new ManagedWarpConnection(accountId, accountProxy, _warpRecovery, _logger);
+                client.TcpHandler = connection.ConnectAsync;
+            }
+            else
+            {
+                TelegramClientProxyConfigurator.Apply(client, accountProxy);
+            }
             if (accountProxy is { Protocol: OutboundProxyProtocols.Http or OutboundProxyProtocols.Socks5 })
             {
                 _logger.LogInformation(
@@ -258,7 +270,8 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
             client.OnOther += (update) =>
             {
                 _logger.LogDebug("Account {AccountId} received update: {Update}", accountId, update.GetType().Name);
-                return Task.CompletedTask;
+                return client.TcpHandler.Target is ManagedWarpConnection connection
+                    ? connection.OnOtherAsync(update) : Task.CompletedTask;
             };
 
             var accepted = false;
@@ -422,6 +435,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
 
         try
         {
+            (client.TcpHandler.Target as ManagedWarpConnection)?.Stop();
             await client.DisposeAsync();
             lock (_lifecycleGate)
             {
@@ -470,6 +484,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         {
             try
             {
+                (client.TcpHandler.Target as ManagedWarpConnection)?.Stop();
                 client.Dispose();
             }
             catch
