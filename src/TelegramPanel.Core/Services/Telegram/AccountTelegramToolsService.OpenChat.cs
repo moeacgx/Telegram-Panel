@@ -128,7 +128,7 @@ public partial class AccountTelegramToolsService
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TelegramRpcErrorTranslator.IsFloodWait(ex))
         {
             var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "GetPrivateUserChatsAsync failed for account {AccountId}", accountId);
@@ -224,7 +224,7 @@ public partial class AccountTelegramToolsService
         {
             return (PrivateChatErrorKind.ChatNotFound, "找不到该 Telegram 用户名对应的用户", null);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TelegramRpcErrorTranslator.IsFloodWait(ex))
         {
             var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "ResolvePrivateUserChatByUsernameAsync failed for account {AccountId}", accountId);
@@ -289,7 +289,7 @@ public partial class AccountTelegramToolsService
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TelegramRpcErrorTranslator.IsFloodWait(ex))
         {
             var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "ResolvePrivateUserChatByIdAsync failed for account {AccountId}", accountId);
@@ -356,7 +356,7 @@ public partial class AccountTelegramToolsService
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TelegramRpcErrorTranslator.IsFloodWait(ex))
         {
             var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "GetPrivateUserChatMessagesAsync failed for account {AccountId}", accountId);
@@ -405,7 +405,7 @@ public partial class AccountTelegramToolsService
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TelegramRpcErrorTranslator.IsFloodWait(ex))
         {
             var (summary, details) = MapTelegramException(ex);
             _logger.LogWarning(ex, "SendPrivateUserChatMessageAsync failed for account {AccountId}", accountId);

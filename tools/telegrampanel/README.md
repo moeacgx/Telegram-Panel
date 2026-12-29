@@ -59,7 +59,7 @@ telegrampanel panel-query --action 'GET /channel-groups'
 
 ## 动态驱动
 
-每次执行命令都会先请求 `GET /api/v1/context`，读取：
+普通命令先请求 `GET /api/v1/context` 获取授权目录。`context --compact --json` 直接查询精简摘要，适合只需要账号和权限的助手。完整摘要示例如下。
 
 ```json
 {
@@ -100,7 +100,7 @@ telegrampanel panel-query --action 'GET /channel-groups'
 ## 命令
 
 ```text
-telegrampanel context [--json]
+telegrampanel context [--compact] [--json]
 telegrampanel accounts [--json]
 telegrampanel me [--account <ID>] [--json]
 telegrampanel chats [-u|--unread-only] [--account <ID>] [--json]
@@ -137,10 +137,48 @@ telegrampanel send --help
 
 定时创建频道或群组返回 `task_id`，执行结果在面板任务中心查看。CLI 与 API、MCP 共享业务目录。代理、设备、系统设置、备份、模块、重启和任务管理仅在后台操作。
 
+## 指定群和私聊的消息助手
+
+适用于基于 v1.31.91 的消息助手开发版。先在面板为执行账号单独授权目标群或已有私聊。
+用 `context --json` 核对 `message_targets`，群使用面板主键，私聊使用 Telegram 数字用户 ID。示例 ID 需替换成授权范围内的实际值。
+
+```bash
+telegrampanel context --compact --json
+telegrampanel group-mentions --account 128 --limit 10 --json
+telegrampanel group-message-context --account 128 --group 36 --message-id 4242 --around 2 --json
+telegrampanel group-messages-search --account 128 --group 36 --query 安装包 --sender-id 12345 --since 2026-10-01T09:00:00+08:00 --json
+telegrampanel direct-messages-search --account 128 --user-id 12345 --query 订单 --json
+telegrampanel direct-message-context --account 128 --user-id 12345 --message-id 42 --around 0 --json
+```
+
+未读汇总部分失败时，先处理成功结果，检查 `errors` 和 `next_cursor`。翻页时保留搜索条件并追加 `--cursor`。
+要持续接收来信，为每个会话指定固定的 `--subscription`。首次带 `--since` 补读历史，省略它从当前末尾开始。
+
+```bash
+telegrampanel messages-wait-new --account 128 --group 36 --subscription support --timeout 0 --json
+telegrampanel messages-wait-new --account 128 --group 36 --subscription support --cursor '<上页的 next_cursor>' --json
+telegrampanel direct-messages-wait-new --account 128 --user-id 12345 --subscription inbox --timeout 15 --json
+```
+
+每页处理成功后再保存 `next_cursor`。若 `has_more=true`，继续取下一页。若 `timed_out=true`，沿用返回的进度再次等待。
+若 `history_gap` 有值，上页的定位消息已不可见，先核对从 `anchor_message_id` 到 `first_returned_message_id` 的记录。
+`TGPANEL_TIMEOUT` 应大于 `--timeout` 并留出查询 Telegram 的时间。遇到 `invalid_cursor` 时核对令牌、账号、目标和订阅。
+
+指定发送和受限回复用各自的令牌。以下命令仅预览，检查 `allowed`、`rule`、`target`、`original` 和 `text`。
+
+```bash
+telegrampanel message-preview --account 128 --user-id 12345 --text '已收到' --json
+telegrampanel reply-preview --account 128 --group 36 --reply-to 4242 --text '请查看群公告' --json
+```
+
+确认发送时，将 `message-preview` 改为 `message-send-target`，或将 `reply-preview` 改为 `guarded-reply`，附上便于重试的 `--request-id`。
+前者需要 `messages:target:send`，后者需要 `messages:reply`，且必须指定 `--reply-to`。普通私聊的 `reply` 仍使用 `messages:send`。
+成功后核对 `message_id`。回滚时先暂停助手、撤销新令牌，再恢复配套版本的服务端与命令行工具。
+
 ## 输出与退出码
 
 - 成功结果写 stdout；默认是缩进的 JSON，加 `--json` 输出 JSON。
-- 错误写 stderr。`--json` 模式返回 `error`、服务端错误码 `error_code`、HTTP 状态 `status` 和请求编号 `request_id`。
+- 错误写 stderr。`--json` 模式返回 `error`、服务端错误码 `error_code`、HTTP 状态 `status` 和请求编号 `request_id`。服务端给出 `retryable`、`retry_after`（秒）或 `rule` 时一并返回。受限回复的预览被规则拦截时，读取成功响应中的 `allowed=false` 和 `rule`。
 - 退出码：`0` 成功；`1` 接口/HTTP/内部错误；`2` 用法或配置错误；`3` 网络失败；`130` 用户中断。
 - 网络中断、HTTP 5xx 或 `outcome_unknown` 时先核对结果。再次查询须保留原参数和 `--request-id <编号>`。
 - 收到 `request_id_conflict` 先核对原请求。修正参数或补充 `confirm_risk=true` 后使用新编号，可省略 `--request-id` 让 CLI 自动生成。

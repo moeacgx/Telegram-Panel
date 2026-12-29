@@ -15,7 +15,7 @@
 若返回 403，检查后台认证和登录状态。前后端需配套升级或回滚。
 
 管理员通过 `POST /api/panel/access-tokens` 创建令牌，提交 `name`、`accountIds` 和 `scopes`。
-选择 **全部账号** 时提交概览中所有可选账号的 ID，**全选常规权限** 排除单独授予的 `panel:admin`。
+选择 **全部账号** 时提交概览中所有可选账号的 ID。面板业务管理和下列四项消息助手权限均需单独授权。
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
 
 `GET /api/v1/context`、MCP 的 `telegram_context` 和 `telegrampanel context` 返回同一份授权摘要。
@@ -46,6 +46,90 @@ MCP 客户端向 `/mcp` 发送 JSON-RPC 2.0 请求，先初始化，再调用 `t
 `account` 填面板账号的整数 `id`。`display_number` 是可复用的显示编号。`chat` 填明确的个人用户名或当前账号已有私聊会话的用户 ID 字符串。
 会话列表支持 `query`、`unread_only` 和 `limit`，历史消息支持 `limit`，范围均为 1 至 100。
 私聊文本长度为 1 至 4096 个字符，可传正整数 `reply_to` 回复指定消息。历史中的媒体以类型表示。
+
+### 指定会话的消息助手
+
+适用于基于 v1.31.91 的消息助手开发版。先确认账号已登录并同步群组。已有令牌继续使用原权限。
+`GET /context?compact=true` 和 `telegram_context` 的 `compact=true` 只返回 `accounts`、`account_ids` 和 `scopes`。
+完整摘要另含 `tools`、`operations` 和 `message_targets`。每个目标含面板账号 `account` 和群组主键 `group` 或私聊用户 `user_id`。
+Telegram 用户 ID 用十进制字符串传输。每个群和私聊分别绑定到执行账号，后来加入的会话需另行授权。
+
+管理员登录后通过带防伪凭据的 `POST /api/panel/access-tokens` 创建令牌。以下示例允许账号 128 查询群 36，并按规则回复该群来信。
+
+```json
+{
+  "name": "售后群助手",
+  "accountIds": [128],
+  "scopes": ["accounts:read", "groups:messages:read", "messages:reply"],
+  "messageTargets": [{"accountId":128,"groupId":36}],
+  "replyPolicy": {
+    "maxLength": 500, "minIntervalSeconds": 60, "maxPerHour": 20,
+    "humanPauseMinutes": 30, "mentionsOnly": true, "paused": false
+  }
+}
+```
+
+- `groups:messages:read` 需要至少一个授权群。只读群资料的 `groups:read` 单独控制群资料接口。
+- `messages:direct:read` 需要至少一个私聊目标，例如 `{"accountId":128,"userId":"12345"}`。限已有普通用户私聊，与 `messages:read`、`chats:read` 互斥。
+- 每个目标都需要对应读取权限。按需额外授予 `messages:target:send` 或 `messages:reply`，两者互斥。
+- 消息助手权限与 `panel:admin`、`messages:send`、`groups:send`、`channels:post` 互斥。账号至少需要 `accounts:read`。
+
+下表路径相对 `/api/v1/accounts/{account}`。HTTP 的路径参数放在 URL 中，MCP 将它们和其他参数一起放入 `arguments`。
+
+| 方法和路径 | MCP 工具 | 用途 |
+| --- | --- | --- |
+| GET /group-mentions | `telegram_group_mentions` | 按时间倒序汇总未读提及和回复，可用 `group` 限定一个群 |
+| GET /groups/{group}/messages/{message_id}/context | `telegram_group_message_context` | 群消息原文与前后文 |
+| GET /groups/{group}/messages/search | `telegram_group_messages_search` | 单群搜索 |
+| GET /direct/{user_id}/messages/{message_id}/context | `telegram_direct_message_context` | 私聊原文与前后文 |
+| GET /direct/{user_id}/messages/search | `telegram_direct_messages_search` | 单个私聊搜索 |
+| GET /groups/{group}/messages/wait-new | `telegram_messages_wait_new` | 按进度读取群内新来信 |
+| GET /direct/{user_id}/messages/wait-new | `telegram_direct_messages_wait_new` | 按进度读取私聊新来信 |
+| POST /messages/preview | `telegram_message_preview` | 检查指定目标与草稿 |
+| POST /messages/send-target | `telegram_message_send_target` | 指定目标发送 |
+| POST /messages/reply-preview | `telegram_reply_preview` | 受限回复试运行 |
+| POST /messages/reply | `telegram_guarded_reply` | 正式回复来信 |
+
+#### 查询、翻页与断线补读
+
+未读提醒和搜索可传 `since`、`until`、`limit`（默认 50，1 至 100）、`cursor`。搜索还支持 `query` 和 `sender_id`。
+时间须带时区，起点包含、终点排除，例如 `2026-10-01T09:00:00+08:00`。URL 中的加号编码为 `%2B`。
+上下文的 `around` 为前后各取几条，默认 5，范围 0 至 20。结果按时间正序排列，`target_message_id` 标出原文，0 条前后文时只返回原文。
+原文已删除或无法核实时返回 `message_not_found`。读取保留 Telegram 未读状态。
+
+`messages` 中每条消息含账号、目标、`message_id`、UTC 时间 `date`、`text`、`outgoing`、`sender_user_id`、`sender_name`、
+`reply_to_message_id`、`media_type` 和 `reason`。群消息另有 `group_name`。同一条提醒只出现一次，回复自己的消息优先标记为 `reply`，提及为 `mention`。
+多个群部分失败时，`partial=true` 且 `errors` 逐群列出原因。处理成功的结果后用 `next_cursor` 续查，失败群保留进度。
+查询翻页需沿用原条件，`next_cursor=null` 表示结束。单群失败或全部失败返回错误。
+
+增量查询需要 `subscription`（1 至 128 个字符）。首次省略 `since` 从当前末尾开始，指定它则按时间从早到晚补读。
+`timeout` 默认 15 秒，范围 0 至 20 秒，0 表示立即返回。`limit` 默认 100，范围 1 至 100。等待超时看 `timed_out`，积压看 `has_more`。
+处理完一页后，按令牌、账号、会话和订阅保存 `next_cursor`。即使本页为空，也要保存服务端返回的进度。
+下次同时传原 `subscription` 和 `cursor`。处理失败时重用上一游标，按会话和消息 ID 去重。
+遇到 `invalid_cursor` 先核对授权和查询条件，换令牌或丢失密钥后从最后确认的时间重新补读。可恢复范围以 Telegram 当前可见历史为准。
+若上次见过的进度消息已不可见，`history_gap` 给出 `anchor_message_id` 和这批首条来信 `first_returned_message_id`（无来信时为 null）。
+此时应核对该段历史。普通群和私聊的消息编号可以交错，单纯跳号会继续正常读取。
+
+#### 预览、发送与暂停
+
+四个 POST 均提交 `request_id`、`text` 和二选一的 `group` 或 `user_id`。指定发送可选 `reply_to`，受限回复必填原消息 ID。
+预览返回账号、目标、引用原文、拟发文本以及 `allowed`、`rule` 和 `message`。预览每次重新计算，发送额度、已答记录和写回执仅由正式操作占用。
+正式请求再次检查目标、登录风险、授权和原文。确认登录风险后可传 `confirm_risk=true`。发送成功返回 `message_id`。
+
+只有 `messages:reply` 使用 `replyPolicy`。上例为默认值，依次限制长度（1 至 4096）、同令牌发送间隔（1 至 86400 秒）、
+每小时次数（1 至 1000）、人工发言后暂停时间（1 至 1440 分钟）、群内仅回复提及或回复自己的来信、单枚暂停。
+私聊要求最新消息来自对方，允许引用该会话中较早的来信。两种发送方式都按引用的原消息防重，包括使用不同令牌的请求。
+已有回复返回 `already_replied`，结果待核对返回 `outcome_unknown`。
+人工介入时返回 `human_takeover`，等待冷却结束后重新预览。面板只执行外部程序提交的草稿。
+达到令牌的回复频率上限时，预览的 `rule` 和正式请求的 `error` 都会给出 `reply_rate_limited`。
+等 `retry_after` 指示的秒数后重新预览。确定上次已被拒绝时，使用新的 `request_id` 提交下一次操作。
+
+管理员向 `/api/panel/access-tokens/{id}/reply-pause` 或 `/api/panel/access-tokens/reply-pause` 发送 POST，正文为 `{"paused":true}`，
+分别暂停这枚令牌或全局受限回复。传 `false` 恢复对应开关。通过令牌概览的 `replyPaused` 和各令牌 `replyPolicy.paused` 核对，两处都关闭暂停才能正式回复。
+
+新工具的成功响应可查看 OpenAPI 的响应定义或 MCP 的 `outputSchema`。错误看 `error`、`message` 和 `retryable`。
+Telegram 限流返回 HTTP 429、`flood_wait`，已知时附 `retry_after` 秒。MCP 在 `structuredContent` 中返回相同字段。
+收到 `outcome_unknown` 时保留原参数和请求编号核对回执。回滚前先暂停助手并撤销相关令牌，保留令牌文件、回复台账、回执与数据保护密钥，配套切回服务端、面板和命令行版本。
 
 ### 账号和资源管理
 

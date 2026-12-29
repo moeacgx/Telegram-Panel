@@ -845,7 +845,7 @@ public static class PersistentStorageBootstrapper
         }
     }
 
-    private static void CreateValidatedSqliteSnapshot(string sourcePath, string temporaryPath)
+    internal static void CreateValidatedSqliteSnapshot(string sourcePath, string temporaryPath)
     {
         var sourceInspection = InspectSqliteDatabase(sourcePath);
         if (!sourceInspection.Exists || sourceInspection.IsRetryableFailure)

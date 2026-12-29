@@ -11,12 +11,14 @@ namespace TelegramPanel.Web.OpenApi;
 
 internal sealed record OpenAccountIdentity(int Id, long UserId, string? Nickname, string? Username)
 {
+    public bool CanOperate { get; init; }
     public string DisplayName => !string.IsNullOrWhiteSpace(Nickname) ? Nickname.Trim()
         : !string.IsNullOrWhiteSpace(Username) ? "@" + Username.Trim().TrimStart('@') : "未命名账号";
 }
 
 internal sealed record OpenToken(string Id, string Name, string Prefix, byte[] Digest, Dictionary<int, long>? Bindings,
-    string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null)
+    string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null,
+    OpenMessageTarget[]? MessageTargets = null, OpenReplyPolicy? ReplyPolicy = null)
 {
     [JsonIgnore]
     public int[] AccountIds => Bindings?.Keys.ToArray() ?? [];
@@ -31,11 +33,18 @@ internal sealed class OpenTokenStore
 {
     private readonly object _gate = new();
     private readonly string _path;
+    private readonly string _replyPausePath;
     private readonly string _requests;
     private OpenToken[] _tokens;
+    private bool _replyPaused;
     private readonly Queue<OpenLog> _logs = new();
     private readonly Dictionary<string, DateTime> _lastUsed = new();
     private DateTime _nextSweep;
+
+    public bool ReplyPaused
+    {
+        get { lock (_gate) return _replyPaused; }
+    }
 
     internal static string ResolveRoot(IConfiguration configuration, IWebHostEnvironment environment) =>
         StoragePathResolver.ResolveWritablePath(configuration, environment, null, "open-api");
@@ -51,11 +60,18 @@ internal sealed class OpenTokenStore
                 StoragePathResolver.ResolvePhysicalPath(web)))
             throw new InvalidOperationException("开放接口数据目录不能位于公开静态目录中");
         _path = Path.Combine(root, "tokens.json");
+        _replyPausePath = Path.Combine(root, "reply-pause.json");
         _requests = Path.Combine(root, "requests");
+        // 全局暂停单独保存，以便旧版本仍能直接读取令牌数组。
+        _replyPaused = File.Exists(_replyPausePath) && JsonSerializer.Deserialize<bool>(File.ReadAllBytes(_replyPausePath));
         _tokens = File.Exists(_path) ? JsonSerializer.Deserialize<OpenToken[]>(File.ReadAllBytes(_path))
             ?? throw new InvalidDataException("令牌文件格式无效") : [];
         // 旧版令牌仍可使用已授权的业务操作，已下线的权限不再出现在授权摘要里。
-        _tokens = _tokens.Select(t => t with { Scopes = t.Scopes.Where(OpenCatalog.Scopes.ContainsKey).ToArray() }).ToArray();
+        _tokens = _tokens.Where(t => t != null).Select(t => t with
+        {
+            Scopes = (t.Scopes ?? []).Where(s => s != null && OpenCatalog.Scopes.ContainsKey(s)).ToArray(),
+            MessageTargets = t.MessageTargets?.Where(target => target != null).ToArray()
+        }).ToArray();
     }
 
     public object Overview(object accounts, OpenPanelCatalog catalog)
@@ -64,9 +80,12 @@ internal sealed class OpenTokenStore
         {
             return new
             {
+                replyPaused = _replyPaused,
                 tokens = _tokens.Select(t => new
                 {
                     t.Id, t.Name, t.Prefix, t.AccountIds, t.Scopes, t.CreatedAtUtc, t.RevokedAtUtc,
+                    messageTargets = t.MessageTargets?.Select(m => new OpenMessageTargetDto(m.AccountId, m.GroupId, m.UserId)).ToArray() ?? [],
+                    t.ReplyPolicy,
                     lastUsedAtUtc = _lastUsed.TryGetValue(t.Id, out var time) ? time : (DateTime?)null
                 }).ToArray(),
                 accounts,
@@ -78,11 +97,13 @@ internal sealed class OpenTokenStore
         }
     }
 
-    public string Create(string name, Dictionary<int, long> bindings, string[] scopes)
+    public string Create(string name, Dictionary<int, long> bindings, string[] scopes,
+        OpenMessageTarget[]? messageTargets = null, OpenReplyPolicy? replyPolicy = null)
     {
         var secret = "tp_" + WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var token = new OpenToken(Guid.NewGuid().ToString("N"), name, secret[..11], Hash(secret),
-            new(bindings), scopes, DateTime.UtcNow);
+            new(bindings), scopes, DateTime.UtcNow, MessageTargets: messageTargets,
+            ReplyPolicy: scopes.Contains(MessageScopes.Reply) ? replyPolicy ?? new OpenReplyPolicy() : null);
         lock (_gate)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -98,8 +119,31 @@ internal sealed class OpenTokenStore
             var token = _tokens.FirstOrDefault(t => t.Id == id);
             if (token == null) return false;
             if (token.RevokedAtUtc == null)
-                SaveTokens(_tokens.Select(t => t == token ? t with { RevokedAtUtc = DateTime.UtcNow } : t).ToArray());
+                ReplaceToken(token with { RevokedAtUtc = DateTime.UtcNow });
             return true;
+        }
+    }
+
+    public bool SetReplyPaused(string id, bool paused)
+    {
+        lock (_gate)
+        {
+            var token = _tokens.FirstOrDefault(t => t.Id == id && t.RevokedAtUtc == null);
+            if (token?.ReplyPolicy is not { } policy || !token.Scopes.Contains(MessageScopes.Reply)) return false;
+            if (policy.Paused != paused)
+                ReplaceToken(token with { ReplyPolicy = policy with { Paused = paused } });
+            return true;
+        }
+    }
+
+    public void SetReplyPaused(bool paused)
+    {
+        lock (_gate)
+        {
+            if (_replyPaused == paused) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(_replyPausePath)!);
+            AtomicWrite(_replyPausePath, paused);
+            _replyPaused = paused;
         }
     }
 
@@ -117,14 +161,18 @@ internal sealed class OpenTokenStore
             return _tokens.FirstOrDefault(t => t.Id == id && t.RevokedAtUtc == null);
     }
 
+    internal static Task<Dictionary<int, OpenAccountIdentity>> ReadAccountsAsync(AppDbContext db, int[] ids, CancellationToken ct) =>
+        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id) && a.UserId > 0)
+            .Select(a => new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username)
+            {
+                CanOperate = a.IsActive && (a.Category == null || !a.Category.ExcludeFromOperations)
+            }).ToDictionaryAsync(a => a.Id, ct);
+
     // 手机号重新注册后面板会复用主键。旧令牌缺少身份快照时同样要求重新授权。
     public async Task<Dictionary<int, OpenAccountIdentity>?> GetAuthorizedAccountsAsync(
         OpenToken token, AppDbContext db, CancellationToken ct)
     {
-        var ids = token.AccountIds;
-        var current = await db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id))
-            .Select(a => new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username))
-            .ToDictionaryAsync(a => a.Id, ct);
+        var current = await ReadAccountsAsync(db, token.AccountIds, ct);
         if (token.Matches(current)) return Active(token.Id) != null ? current : null;
         await RevokeAsync(token.Id, db);
         return null;
@@ -156,6 +204,9 @@ internal sealed class OpenTokenStore
         }
     }
 
+    private void ReplaceToken(OpenToken updated) =>
+        SaveTokens(_tokens.Select(t => t.Id == updated.Id ? updated : t).ToArray());
+
     private void SaveTokens(OpenToken[] tokens)
     {
         AtomicWrite(_path, tokens);
@@ -170,7 +221,20 @@ internal sealed class OpenTokenStore
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         using (var stream = new FileStream(temporary, options))
             JsonSerializer.Serialize(stream, value);
-        File.Move(temporary, path, overwrite: true);
+        // Windows 短暂占用刚写完的 JSON 时会拒绝替换。只重试同一份已写好的文件，绝不重放业务操作。
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporary, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 3
+                && ex is IOException or UnauthorizedAccessException && (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                Thread.Sleep(25 * (attempt + 1));
+            }
+        }
     }
 
     private static byte[] Hash(string text) => SHA256.HashData(Encoding.UTF8.GetBytes(text));
@@ -209,7 +273,18 @@ internal sealed class OpenTokenStore
             return response;
         // 将业务结果按对外 JSON 合同固化，重放时保持与首次响应相同的字段名。
         var result = JsonSerializer.SerializeToElement(response.Body, ResponseOptions);
-        AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
+        try
+        {
+            // 与重放读取共用锁，避免 Windows 上读取占位文件时拒绝替换。执行外部操作期间仍然释放锁。
+            lock (_gate)
+                AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            call.Get<ILoggerFactory>().CreateLogger("OpenApi").LogError(
+                "开放接口 {Operation} 保存最终回执失败，已保留原占位，异常类型 {Type}", operation.Name, ex.GetType().Name);
+            throw new OpenApiException(409, "outcome_unknown", "最终回执保存失败，请先核对实际结果，并沿用原请求编号");
+        }
         return response;
     }
 
