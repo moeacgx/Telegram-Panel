@@ -610,6 +610,10 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 每项包含 `id`、`title`、`username`、`syncedAt`、`creatorAccountId`、`creatorDisplayPhone`、`categoryId` 和 `categoryName`。
 绑定接口的 `scopeIds` 和 `selectedIds` 都使用本地记录 ID。
 
+当前开发版的 `POST /api/panel/channels/sync` 和 `POST /api/panel/groups/sync` 共用账号同步结果。
+传入正整数 `accountId` 时，读取 `failures[].error` 获取限流等失败原因。若会话不可用，
+`skippedAccounts` 返回跳过数，`message` 说明原因。未指定账号时提交后台任务，凭 `taskId` 查看进度。
+
 批量复制和导出邀请链接使用 `GET /downloads/channels/invites.txt` 或 `GET /downloads/groups/invites.txt`。
 查询参数 `ids` 是逗号分隔的 **Telegram ID**，按首次出现顺序去重，留空表示导出全部。`accountId` 可指定执行账号。
 响应为 UTF-8 文本，正文依次列出 Telegram ID、标题和链接或失败原因。`X-Invite-Succeeded` 和 `X-Invite-Skipped`

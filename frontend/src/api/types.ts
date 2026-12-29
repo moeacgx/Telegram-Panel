@@ -1117,6 +1117,7 @@ export interface SyncResult {
   totalChannelsSynced: number
   totalGroupsSynced: number
   failures: SyncFailure[]
+  skippedAccounts: number
   message: string
 }
 

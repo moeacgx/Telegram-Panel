@@ -31,8 +31,8 @@
         </div>
         <div class="toolbar list-actions">
           <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
-          <el-button :icon="Refresh" :disabled="loading || filters.accountId <= 0" @click="syncCurrent">同步当前</el-button>
-          <el-button :icon="Refresh" :disabled="loading" @click="syncAll">同步全部</el-button>
+          <el-button :icon="Refresh" :loading="syncing === 'current'" :disabled="loading || !!syncing || filters.accountId <= 0" @click="syncChats('current')">同步当前</el-button>
+          <el-button :icon="Refresh" :loading="syncing === 'all'" :disabled="loading || !!syncing" @click="syncChats('all')">同步全部</el-button>
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个' + kindName" :disabled="loading">
             <template v-if="kind === 'channel'">
               <li class="menu-group" role="presentation">频道资料与公开设置</li>
@@ -589,6 +589,7 @@ const kindName = computed(() => (props.kind === 'channel' ? '频道' : '群组')
 const linkName = computed(() => (props.kind === 'channel' ? '邀请链接' : '加入链接'))
 
 const batchRunning = ref(false)
+const syncing = ref<'current' | 'all'>()
 const rows = shallowRef<Row[]>([])
 const accounts = shallowRef<OperationAccount[]>([])
 const categories = ref<SimpleCategory[]>([])
@@ -861,20 +862,25 @@ function toggleSelection() {
   if (tableRef.value) selectionMode.value = tableRef.value.cycleSelection(rows.value, selectionMode.value)
 }
 
-async function syncCurrent() {
-  if (filters.accountId <= 0) {
+async function syncChats(scope: 'current' | 'all') {
+  if (syncing.value) return
+  if (scope === 'current' && filters.accountId <= 0) {
     ElMessage.info('请先选择一个账号')
     return
   }
-  const result = props.kind === 'channel' ? await panelApi.syncChannels(filters.accountId) : await panelApi.syncGroups(filters.accountId)
-  ElMessage.success(result.message)
-  await load()
-}
-
-async function syncAll() {
-  const result = props.kind === 'channel' ? await panelApi.syncChannels(null) : await panelApi.syncGroups(null)
-  ElMessage.success(result.message)
-  await load()
+  const accountId = scope === 'current' ? filters.accountId : null
+  syncing.value = scope
+  try {
+    const result = props.kind === 'channel' ? await panelApi.syncChannels(accountId) : await panelApi.syncGroups(accountId)
+    if (result.failures.length || result.skippedAccounts) {
+      ElMessage.warning(result.failures[0]?.error || result.message)
+      return
+    }
+    ElMessage.success(result.message)
+    if (accountId && filters.accountId === accountId) await load()
+  } finally {
+    syncing.value = undefined
+  }
 }
 
 async function copyLink(row: Row) {
@@ -908,19 +914,20 @@ async function batchCopyLinks() {
 }
 
 async function batchExportInvites() {
-  if (selectedRows.value.length === 0) {
+  // 下载接口的空范围代表全部，确认期间列表刷新也必须使用弹窗打开时的选择。
+  const ids = selectedRows.value.map(row => row.telegramId)
+  if (ids.length === 0) {
     ElMessage.info(`请先选择${kindName.value}`)
     return
   }
-  await ElMessageBox.confirm(`将为 ${selectedRows.value.length} 个${kindName.value}生成${linkName.value}并导出。是否继续？`, '确认导出', {
+  const accountId = filters.accountId > 0 ? `&accountId=${filters.accountId}` : ''
+  const path = props.kind === 'channel' ? '/downloads/channels/invites.txt' : '/downloads/groups/invites.txt'
+  await ElMessageBox.confirm(`将为 ${ids.length} 个${kindName.value}生成${linkName.value}并导出。是否继续？`, '确认导出', {
     type: 'warning',
     confirmButtonText: '继续',
     cancelButtonText: '取消',
   })
-  const ids = selectedRows.value.map((x) => x.telegramId).join(',')
-  const accountId = filters.accountId > 0 ? `&accountId=${filters.accountId}` : ''
-  const path = props.kind === 'channel' ? '/downloads/channels/invites.txt' : '/downloads/groups/invites.txt'
-  window.location.href = `${path}?ids=${encodeURIComponent(ids)}${accountId}`
+  window.location.href = `${path}?ids=${encodeURIComponent(ids.join(','))}${accountId}`
 }
 
 async function showDetails(row: Row) {

@@ -40,7 +40,7 @@
         <div class="toolbar list-actions">
           <el-button :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
           <el-button :icon="Select" :disabled="loading || rows.length === 0" @click="toggleSelection">{{ selectionText }}</el-button>
-          <el-button :icon="Refresh" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
+          <el-button :icon="Refresh" :loading="syncing" :disabled="loading || filters.botId <= 0" @click="sync">同步</el-button>
           <ListActionMenu label="批量操作" :title="'已选 ' + selectedIds.length + ' 个频道'" :disabled="loading">
             <li class="menu-group" role="presentation">频道管理</li>
             <el-dropdown-item :disabled="selectedIds.length === 0 || filters.botId <= 0" @click="checkSelectedStatus">检测状态</el-dropdown-item>
@@ -724,6 +724,7 @@ const { loading: listLoading, page, pageSize, total, load, reloadFirst, debounce
     selectionMode.value = 'select'
   },
 )
+const syncing = ref(false)
 const loading = computed(() => listLoading.value || checking.value)
 
 function onBotFilterChanged() {
@@ -784,9 +785,16 @@ function hiddenBoundBotsTitle(row: BotChannelListItem) {
 }
 
 async function sync() {
-  await panelApi.syncBotChannels(filters.botId)
-  ElMessage.success('同步完成')
-  await load()
+  const botId = filters.botId
+  if (syncing.value || botId <= 0) return
+  syncing.value = true
+  try {
+    await panelApi.syncBotChannels(botId)
+    ElMessage.success('同步完成')
+    if (botId === filters.botId) await load()
+  } finally {
+    syncing.value = false
+  }
 }
 
 async function copyLink(row: BotChannelListItem) {
@@ -796,21 +804,22 @@ async function copyLink(row: BotChannelListItem) {
 }
 
 async function exportInvites() {
-  if (selectedRows.value.length === 0) {
+  const botId = filters.botId
+  const ids = selectedRows.value.map(row => row.telegramId)
+  if (ids.length === 0) {
     ElMessage.info('请先选择频道')
     return
   }
-  if (filters.botId <= 0) {
+  if (botId <= 0) {
     ElMessage.info('请先选择机器人')
     return
   }
   await ElMessageBox.confirm(
-    `将为 ${selectedRows.value.length} 个频道生成邀请链接并导出（需要机器人具备管理权限）。是否继续？`,
+    `将为 ${ids.length} 个频道生成邀请链接并导出（需要机器人具备管理权限）。是否继续？`,
     '确认导出',
     { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
   )
-  const ids = selectedRows.value.map((row) => row.telegramId).join(',')
-  window.location.href = `/downloads/bots/${filters.botId}/invites.txt?ids=${encodeURIComponent(ids)}`
+  window.location.href = `/downloads/bots/${botId}/invites.txt?ids=${encodeURIComponent(ids.join(','))}`
 }
 
 async function checkStatus(ids: number[]) {

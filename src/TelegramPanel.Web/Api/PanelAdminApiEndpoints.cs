@@ -6901,7 +6901,9 @@ public static class PanelAdminApiEndpoints
             summary.AccountFailures
                 .Select(x => new SyncFailureDto(x.AccountId, x.Phone, x.Error))
                 .ToList(),
-            summary.AccountFailures.Count == 0 ? "同步完成" : $"同步完成，失败 {summary.AccountFailures.Count} 个账号");
+            summary.AccountFailures.Count > 0 ? $"同步完成，失败 {summary.AccountFailures.Count} 个账号"
+                : summary.SkippedAccounts.Count > 0 ? $"已跳过同步，{summary.SkippedAccounts[0].Reason}" : "同步完成",
+            summary.SkippedAccounts.Count);
 
     private static ExternalApiDefinition FromDto(SaveExternalApiRequestDto request)
     {
@@ -9155,7 +9157,8 @@ public sealed record SyncResultDto(
     int TotalChannelsSynced,
     int TotalGroupsSynced,
     IReadOnlyList<SyncFailureDto> Failures,
-    string Message);
+    string Message,
+    int SkippedAccounts = 0);
 
 public sealed record LinkResultDto(string Link);
 

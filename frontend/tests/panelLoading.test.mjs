@@ -113,6 +113,62 @@ test('重置二级密码后保留勾选，旧请求不能覆盖提醒，正常�
   scope.stop()
 })
 
+function chatListDependencies() {
+  return {
+    useRoute: () => ({ query: { accountId: '7', botId: '9' } }), useRouter: () => ({}),
+    defineProps: () => ({ kind: 'channel' }), defineAsyncComponent: () => ({}), onMounted() {},
+    useChannelCooldown: () => ({}), usePersistentColumnVisibility: () => ({}),
+    useLazyOptions: () => ({ items: ref([]) }), usePagedList: () => ({ loading: ref(false) }),
+  }
+}
+
+test('同步过程中不能重复提交，限流和跳过都提示原因，成功后刷新当前列表', async () => {
+  const pending = deferred()
+  const requests = []
+  const warnings = []
+  const successes = []
+  let loads = 0
+  const results = [pending.promise, { failures: [], skippedAccounts: 1, message: '已跳过同步' }, { failures: [], message: '同步完成' }]
+  const state = await script('views/ChatResources.vue', 'syncChats, syncing', {
+    ...chatListDependencies(),
+    panelApi: { syncChannels(id) { requests.push(id); return results.shift() } },
+    usePagedList: () => ({ load: () => { loads++ } }),
+    ElMessage: { warning: value => warnings.push(value), success: value => successes.push(value) },
+  })
+  const first = state.syncChats('current')
+  await state.syncChats('all')
+  assert.deepEqual(requests, [7])
+  pending.resolve({ failures: [{ error: 'FLOOD_WAIT，请等待 30 秒' }] })
+  await first
+  await state.syncChats('current')
+  assert.deepEqual(warnings, ['FLOOD_WAIT，请等待 30 秒', '已跳过同步'])
+  assert.equal(loads, 0)
+  await state.syncChats('current')
+  assert.deepEqual(successes, ['同步完成'])
+  assert.equal(loads, 1)
+  assert.equal(state.syncing.value, undefined)
+})
+
+test('确认导出期间刷新列表或切换账号仍然只导出原先勾选的资源', async () => {
+  for (const [view, action, ids, expected] of [
+    ['ChatResources', 'batchExportInvites', [8, 4], '/downloads/channels/invites.txt?ids=8%2C4&accountId=7'],
+    ['BotChannels', 'exportInvites', [-8, -4], '/downloads/bots/9/invites.txt?ids=-8%2C-4'],
+  ]) {
+    const confirm = deferred()
+    const window = { location: { href: '' } }
+    const state = await script('views/' + view + '.vue', 'selectedRows, filters, ' + action, {
+      ...chatListDependencies(), panelApi: {}, window, ElMessageBox: { confirm: () => confirm.promise },
+    })
+    state.selectedRows.value = ids.map(telegramId => ({ telegramId }))
+    const download = state[action]()
+    state.selectedRows.value = []
+    Object.assign(state.filters, { accountId: 10, botId: 11 })
+    confirm.resolve()
+    await download
+    assert.equal(window.location.href, expected)
+  }
+})
+
 test('频道批量预览按模板读取字典，跳过公开频道且重用队列快照', async () => {
   const calls = []
   const city = { id: 5, name: 'city', type: 'text', readMode: 'queue', nextIndex: 1, isEnabled: true }
