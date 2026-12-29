@@ -4,10 +4,10 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Services.Telegram;
@@ -601,7 +601,7 @@ public sealed partial class OpenApiTests
         Assert.Equal("AQID", profile.Body.GetProperty("data").GetProperty("base64").GetString());
     }
 
-    private sealed class TestPanel : IAsyncDisposable
+    internal sealed class TestPanel : IAsyncDisposable
     {
         private readonly string _root = Directory.CreateTempSubdirectory("tgpanel-open-api-").FullName;
         private readonly AsyncServiceScope _scope;
@@ -635,7 +635,7 @@ public sealed partial class OpenApiTests
             builder.Services.AddScoped<IGroupService, GroupAdminKickPersistenceTests.StubGroupService>();
             builder.Services.AddScoped<BatchTaskManagementService>();
             builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
-            builder.Services.AddAntiforgery();
+            builder.Services.AddAntiforgery(options => options.HeaderName = AdminAuthSecurity.CsrfHeader);
             builder.Services.AddSingleton<OpenTokenStore>();
             builder.Services.AddSingleton<OpenReplyLedger>();
             builder.Services.AddSingleton<TelegramAccountUpdateHub>();
@@ -675,6 +675,11 @@ public sealed partial class OpenApiTests
             }
         }
 
+        private sealed class BodyPresent : IHttpRequestBodyDetectionFeature
+        {
+            public bool CanHaveBody => true;
+        }
+
         public async Task<(int Status, JsonElement Body)> Call(string method, string path, string token,
             object? body = null, string? account = null, bool admin = false, string? query = null, string? group = null,
             string? channel = null, string? id = null, string? messageId = null, string? userId = null, bool csrf = false)
@@ -685,13 +690,12 @@ public sealed partial class OpenApiTests
             var http = new DefaultHttpContext { RequestServices = Services };
             if (admin) http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "admin")], "测试管理员"));
             http.Request.Method = method;
-            if (csrf)
+            if (csrf && admin && body != null)
             {
-                var options = Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
                 var form = new DefaultHttpContext { RequestServices = Services, User = http.User };
-                var pair = Services.GetRequiredService<IAntiforgery>().GetTokens(form);
-                http.Request.Headers.Cookie = $"{options.Cookie.Name}={pair.CookieToken}";
-                http.Request.Headers[pair.HeaderName!] = pair.RequestToken;
+                var pair = Services.GetRequiredService<IAntiforgery>().GetAndStoreTokens(form);
+                http.Request.Headers.Cookie = form.Response.Headers.SetCookie.Single()!.Split(';')[0];
+                http.Request.Headers[AdminAuthSecurity.CsrfHeader] = pair.RequestToken;
             }
             if (query != null) http.Request.QueryString = new QueryString(query);
             http.Request.Headers.Authorization = "Bearer " + token;
@@ -705,6 +709,7 @@ public sealed partial class OpenApiTests
             {
                 http.Request.ContentType = "application/json";
                 http.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(body));
+                http.Features.Set<IHttpRequestBodyDetectionFeature>(new BodyPresent());
             }
             http.Response.Body = new MemoryStream();
             await endpoint.RequestDelegate!(http);

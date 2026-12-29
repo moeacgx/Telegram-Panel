@@ -1,54 +1,22 @@
-using System.Security.Claims;
 using System.Text.Json;
-using Microsoft.AspNetCore.Antiforgery;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Web.OpenApi;
-using TelegramPanel.Web.Services;
 using Xunit;
 
 namespace TelegramPanel.Web.Tests;
 
 public sealed class OpenMessageAccessTests : IAsyncLifetime
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("tgpanel-message-access-").FullName;
-    private readonly WebApplication _app;
-    private readonly AsyncServiceScope _scope;
-    private AppDbContext Db => _scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    private OpenTokenStore Store => _app.Services.GetRequiredService<OpenTokenStore>();
-    private OpenTokenStore Reload() => new(_app.Configuration, _app.Environment);
-
-    public OpenMessageAccessTests()
-    {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _root });
-        builder.Configuration["Storage:RootPath"] = _root;
-        builder.Services.AddTelegramPanelData("Data Source=:memory:");
-        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
-        builder.Services.AddAntiforgery(options => options.HeaderName = AdminAuthSecurity.CsrfHeader);
-        builder.Services.AddSingleton<OpenTokenStore>();
-        builder.Services.AddSingleton(new OpenPanelCatalog(new DefaultEndpointDataSource(Array.Empty<Endpoint>())));
-        _app = builder.Build();
-        _app.MapGroup("/api/panel").MapAccessTokens();
-        _scope = _app.Services.CreateAsyncScope();
-    }
+    private readonly OpenApiTests.TestPanel _panel = new();
+    private AppDbContext Db => _panel.Db;
+    private OpenTokenStore Store => _panel.Store;
 
     public async Task InitializeAsync()
     {
-        await Db.Database.OpenConnectionAsync();
-        await Db.Database.EnsureCreatedAsync();
-        foreach (var id in new[] { 7, 8 })
-            Db.Accounts.Add(new Account
-            {
-                Id = id, DisplayNumber = id, UserId = id + 1000, Phone = $"测试{id}", SessionPath = "测试", ApiHash = "测试"
-            });
+        Db.Accounts.Add(OpenApiTests.TestPanel.NewAccount(8));
         Db.Groups.AddRange(new Group { Id = 36, TelegramId = 6001, Title = "成员群", AccessHash = 998877 },
             new Group { Id = 37, TelegramId = 6002, Title = "自建群", CreatorAccountId = 8 });
         Db.AccountGroups.Add(new AccountGroup { AccountId = 7, GroupId = 36 });
@@ -62,7 +30,7 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
             [new { accountId = 7, groupId = 36, groupTelegramId = 111, supergroup = false },
              new { accountId = 8, groupId = 37 }, new { accountId = 7, userId = "9007199254740993" }]);
         Assert.Equal(200, created.Status);
-        var token = Reload().Authenticate(created.Body.GetProperty("token").GetString()!)!;
+        var token = _panel.ReloadStore().Authenticate(created.Body.GetProperty("token").GetString()!)!;
         Assert.Equal(new OpenReplyPolicy(), token.ReplyPolicy);
         Assert.Equal(new OpenMessageTarget(7, 36, GroupTelegramId: 6001, Supergroup: true), token.MessageTargets![0]);
         var overview = await RequestAsync();
@@ -165,7 +133,7 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         await DeniedAsync(call, null, "12345", 409);
         await Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2008L));
         await DeniedAsync(call, null, "12345", 401);
-        Assert.Null(Reload().Authenticate(secret));
+        Assert.Null(_panel.ReloadStore().Authenticate(secret));
     }
 
     [Fact]
@@ -179,7 +147,8 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         Assert.Equal(400, (await RequestAsync(global, new { })).Status);
         Assert.False(Store.ReplyPaused);
         Assert.Equal(200, (await RequestAsync(global, pause)).Status);
-        Assert.True(JsonSerializer.Deserialize<bool>(File.ReadAllBytes(Path.Combine(_root, "open-api", "reply-pause.json"))));
+        var directory = Path.Combine(_panel.App.Environment.ContentRootPath, "open-api");
+        Assert.True(JsonSerializer.Deserialize<bool>(File.ReadAllBytes(Path.Combine(directory, "reply-pause.json"))));
 
         string[] scopes = ["accounts:read", MessageScopes.Direct, MessageScopes.Reply];
         var first = Store.Create("回复一", new() { [7] = 1007 }, scopes, [new(7, UserId: "12345")]);
@@ -194,24 +163,24 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         Assert.True(Store.Revoke(secondId));
         Assert.Equal(404, (await RequestAsync(single, pause, secondId)).Status);
         Assert.True((await RequestAsync()).Body.GetProperty("replyPaused").GetBoolean());
-        var reloaded = Reload();
+        var reloaded = _panel.ReloadStore();
         Assert.True(reloaded.ReplyPaused);
         Assert.True(reloaded.Authenticate(first)!.ReplyPolicy!.Paused);
         Assert.Null(reloaded.Authenticate(second));
         Assert.Null(reloaded.Authenticate(normal)!.ReplyPolicy);
 
-        var tokenFile = Path.Combine(_root, "open-api", "tokens.json");
+        var tokenFile = Path.Combine(directory, "tokens.json");
         var bytes = File.ReadAllBytes(tokenFile);
         var original = JsonSerializer.Deserialize<LegacyToken[]>(bytes)!;
         Assert.Equal(3, original.Length);
         Assert.NotNull(original.Single(t => t.Id == secondId).RevokedAtUtc);
         Assert.Equal(200, (await RequestAsync(global, new { paused = false })).Status);
         Assert.Equal(bytes, File.ReadAllBytes(tokenFile));
-        reloaded = Reload();
+        reloaded = _panel.ReloadStore();
         Assert.False(reloaded.ReplyPaused);
         Assert.True(reloaded.Active(firstId)!.ReplyPolicy!.Paused);
         Assert.Equal(200, (await RequestAsync(single, new { paused = false }, firstId)).Status);
-        reloaded = Reload();
+        reloaded = _panel.ReloadStore();
         Assert.False(reloaded.Active(firstId)!.ReplyPolicy!.Paused);
         Assert.Null(reloaded.Active(secondId));
     }
@@ -219,7 +188,7 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
     private sealed record LegacyToken(string Id, string Name, string Prefix, byte[] Digest, Dictionary<int, long>? Bindings,
         string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null);
 
-    private OpenCall Call(OpenToken token, int account) => new(_scope.ServiceProvider, token,
+    private OpenCall Call(OpenToken token, int account) => new(_panel.Services, token,
         token.Bindings!.ToDictionary(b => b.Key, b => new OpenAccountIdentity(b.Key, b.Value, null, null)),
         new Dictionary<string, object> { ["account"] = account }, default);
 
@@ -233,45 +202,10 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         RequestAsync("", new { name = "消息授权", accountIds = new[] { 7, 8 }, scopes, messageTargets, replyPolicy,
             panelAdmin = scopes.Contains("panel:admin") });
 
-    private sealed class BodyPresent : IHttpRequestBodyDetectionFeature
-    {
-        public bool CanHaveBody => true;
-    }
+    private Task<(int Status, JsonElement Body)> RequestAsync(string suffix = "", object? body = null,
+        string? id = null, bool admin = true, bool csrf = true) =>
+        _panel.Call(body == null ? "GET" : "POST", "/api/panel/access-tokens" + suffix, "", body,
+            id: id, admin: admin, csrf: csrf);
 
-    private async Task<(int Status, JsonElement Body)> RequestAsync(string suffix = "", object? body = null,
-        string? id = null, bool admin = true, bool csrf = true)
-    {
-        var method = body == null ? "GET" : "POST";
-        var endpoint = ((IEndpointRouteBuilder)_app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>()
-            .Single(e => e.RoutePattern.RawText?.TrimEnd('/') == "/api/panel/access-tokens" + suffix
-                && e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains(method));
-        var http = new DefaultHttpContext { RequestServices = _scope.ServiceProvider };
-        if (admin) http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "管理员")], "测试"));
-        http.Request.Method = method;
-        if (id != null) http.Request.RouteValues["id"] = id;
-        if (body != null)
-        {
-            http.Request.ContentType = "application/json";
-            http.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(body));
-            http.Features.Set<IHttpRequestBodyDetectionFeature>(new BodyPresent());
-            if (csrf && admin)
-            {
-                var source = new DefaultHttpContext { RequestServices = _scope.ServiceProvider, User = http.User };
-                var tokens = source.RequestServices.GetRequiredService<IAntiforgery>().GetAndStoreTokens(source);
-                http.Request.Headers.Cookie = source.Response.Headers.SetCookie.Single()!.Split(';')[0];
-                http.Request.Headers[AdminAuthSecurity.CsrfHeader] = tokens.RequestToken;
-            }
-        }
-        http.Response.Body = new MemoryStream();
-        await endpoint.RequestDelegate!(http);
-        http.Response.Body.Position = 0;
-        return (http.Response.StatusCode, await JsonSerializer.DeserializeAsync<JsonElement>(http.Response.Body));
-    }
-
-    public async Task DisposeAsync()
-    {
-        await _scope.DisposeAsync();
-        await _app.DisposeAsync();
-        Directory.Delete(_root, recursive: true);
-    }
+    public Task DisposeAsync() => _panel.DisposeAsync().AsTask();
 }
