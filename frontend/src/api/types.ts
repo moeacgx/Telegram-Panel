@@ -194,16 +194,20 @@ export interface AccountProxyEgress extends NetworkEgress {
   proxyName?: string | null
 }
 
-export interface AccountProxySummary {
+export interface AccountProxyStatus {
   id: number
+  protocol: ProxyProtocol
+  isEnabled: boolean
+  testStatus: string
+  lastTestedAtUtc?: string | null
+}
+
+export interface AccountProxySummary extends AccountProxyStatus {
   name: string
   kind: ProxyKind
-  protocol: ProxyProtocol
   host: string
   port: number
   resinPlatform?: string | null
-  isEnabled: boolean
-  testStatus: string
   egressIp?: string | null
 }
 
@@ -250,6 +254,7 @@ export interface AccountListItem {
   twoFactorResetReady?: boolean
   useGlobalProxy: boolean
   proxy?: AccountProxySummary | null
+  globalProxyStatus?: AccountProxyStatus | null
 }
 
 export interface AccountDetail {

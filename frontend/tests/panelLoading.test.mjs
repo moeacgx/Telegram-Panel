@@ -68,6 +68,8 @@ test('页码与每页条数同时变化只取一次，回车会取消未触发�
   await nextTick()
   list.debouncedLoad()
   list.debouncedLoad()
+  await list.load(true, 'poll')
+  assert.equal(callbacks.size, 1, '后台更新代理状态不能取消待执行的搜索')
   list.reloadFirst()
   await nextTick()
   assert.equal(callbacks.size, 0)
@@ -114,7 +116,8 @@ test('重置二级密码后保留勾选，旧请求不能覆盖提醒，正常�
   await old
   list.page.value = 2
   await nextTick()
-  assert.deepEqual(applied, [[true, true], [false, false]])
+  await list.load(true, 'poll')
+  assert.deepEqual(applied, [[true, true], [false, false], [false, true]])
   scope.stop()
 })
 

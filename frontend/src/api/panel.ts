@@ -169,7 +169,10 @@ export const panelApi = {
     categoryId?: number | null
     search?: string
     onlyWaste?: boolean
-  }, signal?: AbortSignal) => api.get<PagedResult<AccountListItem>>('/accounts', { params, signal }).then((r) => r.data),
+  }, signal?: AbortSignal, silent = false) => {
+    const config = { params, signal, silent }
+    return api.get<PagedResult<AccountListItem>>('/accounts', config).then((r) => r.data)
+  },
   proxyAccounts: (id: number, page = 1) =>
     api.get<PagedResult<import('./types').ProxyBoundAccount>>(`/proxies/${id}/accounts`, { params: { page, pageSize: 20 } }).then((r) => r.data),
   setAccountProxy: (id: number, payload: AccountProxyBindingRequest) =>

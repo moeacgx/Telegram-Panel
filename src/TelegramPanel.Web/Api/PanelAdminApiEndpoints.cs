@@ -510,13 +510,15 @@ public static class PanelAdminApiEndpoints
         return Results.Ok(new OperationResultDto(true, "分类绑定已保存"));
     }
 
-    private static async Task<IResult> GetAccountsAsync(
+    internal static async Task<IResult> GetAccountsAsync(
         int? categoryId,
         string? search,
         bool? onlyWaste,
         int? page,
         int? pageSize,
         AccountManagementService accountManagement,
+        AppDbContext db,
+        IConfiguration configuration,
         CancellationToken cancellationToken)
     {
         var pageIndex = Math.Max(0, (page ?? 1) - 1);
@@ -530,8 +532,19 @@ public static class PanelAdminApiEndpoints
             onlyWaste == true,
             cancellationToken);
 
+        // 全局引用只读一次检测快照，不能把继承的路由当成账号直接绑定。
+        AccountProxyStatusDto? globalProxyStatus = null;
+        if (items.Any(a => a.ProxyId == null && a.UseGlobalProxy)
+            && GlobalTelegramProxyConfiguration.GetSelectedProxyId(configuration) is int proxyId)
+        {
+            globalProxyStatus = await db.OutboundProxies.AsNoTracking()
+                .Where(p => p.Id == proxyId)
+                .Select(p => new AccountProxyStatusDto(p.Id, p.Protocol, p.IsEnabled, p.TestStatus, p.LastTestedAtUtc))
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
         return Results.Ok(new PagedResultDto<AccountListItemDto>(
-            items.Select(ToDto).ToList(),
+            items.Select(account => ToDto(account, globalProxyStatus)).ToList(),
             total,
             pageIndex + 1,
             size));
@@ -6431,7 +6444,7 @@ public static class PanelAdminApiEndpoints
             account.LastSyncAt,
             account.LastLoginAt);
 
-    private static AccountListItemDto ToDto(Account account) =>
+    private static AccountListItemDto ToDto(Account account, AccountProxyStatusDto? globalProxyStatus = null) =>
         new(
             account.Id,
             account.DisplayNumber,
@@ -6463,9 +6476,11 @@ public static class PanelAdminApiEndpoints
                     account.Proxy.ResinPlatform,
                     account.Proxy.IsEnabled,
                     account.Proxy.TestStatus,
-                    account.Proxy.EgressIp),
+                    account.Proxy.EgressIp,
+                    account.Proxy.LastTestedAtUtc),
             account.TwoFactorResetUntilUtc,
-            account.TwoFactorResetReady);
+            account.TwoFactorResetReady,
+            account.ProxyId == null && account.UseGlobalProxy ? globalProxyStatus : null);
 
     private static RiskAccountDto ToRiskAccountDto(Account account)
     {
@@ -8456,7 +8471,15 @@ public sealed record AccountListItemDto(
     bool UseGlobalProxy,
     AccountProxySummaryDto? Proxy,
     DateTimeOffset? TwoFactorResetUntilUtc,
-    bool TwoFactorResetReady);
+    bool TwoFactorResetReady,
+    AccountProxyStatusDto? GlobalProxyStatus = null);
+
+public sealed record AccountProxyStatusDto(
+    int Id,
+    string Protocol,
+    bool IsEnabled,
+    string TestStatus,
+    DateTime? LastTestedAtUtc);
 
 public sealed record AccountProxySummaryDto(
     int Id,
@@ -8468,7 +8491,8 @@ public sealed record AccountProxySummaryDto(
     string? ResinPlatform,
     bool IsEnabled,
     string TestStatus,
-    string? EgressIp);
+    string? EgressIp,
+    DateTime? LastTestedAtUtc = null);
 
 public sealed record AccountDetailDto(
     int Id,

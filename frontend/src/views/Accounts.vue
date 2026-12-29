@@ -101,7 +101,7 @@
                   <span class="proxy-name">#{{ row.proxy.id }}</span>
                 </el-tooltip>
               </div>
-              <div class="cell-sub">{{ row.proxy.egressIp || '出口未检测' }}</div>
+              <div class="cell-sub">{{ row.proxy.egressIp || (failedAccountProxy(row) ? '出口不可用' : '出口未检测') }}</div>
             </div>
             <el-tag v-else type="info" size="small">{{ row.useGlobalProxy ? '全局代理设置' : '直连' }}</el-tag>
           </template>
@@ -703,7 +703,7 @@
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
 import { loginEmailDisplay } from '@/utils/loginEmailDisplay'
-import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
 import {
   ChatDotRound,
@@ -758,7 +758,7 @@ import type {
   TelegramSystemMessage,
 } from '@/api/types'
 import { formatTime } from '@/utils/format'
-import { isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
+import { failedAccountProxy, isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
 import { usePersistentColumnVisibility } from '@/utils/columnVisibility'
 import { usePagedList } from '@/utils/usePagedList'
@@ -1013,7 +1013,7 @@ function onBatchRecoveryEmailCompleted() {
 }
 
 const { loading: listLoading, page, pageSize, total, load, reloadFirst, debouncedLoad } = usePagedList(
-  (pagination, signal) => panelApi.accounts({ ...pagination, ...filters }, signal),
+  (pagination, signal, mode) => panelApi.accounts({ ...pagination, ...filters }, signal, mode === 'poll'),
   (items, keepSelection) => {
     // 保留逐行检测状态。二级密码操作只刷新行内提醒，沿用当前勾选。
     rows.value = items.map(mergeLatestStatus)
@@ -1136,6 +1136,13 @@ function buildStatusTitle(row: Row) {
     const lastStatus = row.telegramStatusSummary ? `；上次 Telegram 检测：${row.telegramStatusSummary}` : ''
     return `面板已停用：该账号不会参与任务和批量操作${lastStatus}`
   }
+  const proxy = failedAccountProxy(row)
+  if (proxy) {
+    const label = `${row.proxy ? '代理' : '全局代理'} #${proxy.id}`
+    if (!proxy.isEnabled) return `${label} 已停用，请启用或切换代理`
+    const time = proxy.lastTestedAtUtc ? `（${formatTime(proxy.lastTestedAtUtc)}）` : ''
+    return `${label} 出口检测失败${time}，可在代理管理中重新检测或切换代理`
+  }
   const detailsText = row.telegramStatusDetails || row.telegramStatusSummary || ''
   const checkedAt = formatTime(row.telegramStatusCheckedAtUtc, '-')
   if (!detailsText) return '尚未检测 Telegram 状态'
@@ -1145,6 +1152,7 @@ function buildStatusTitle(row: Row) {
 function telegramStatusText(row: Row) {
   if (isStatusRefreshing(row.id)) return '刷新中…'
   if (!row.isActive) return '停用'
+  if (failedAccountProxy(row)) return '代理失效'
   if (!row.telegramStatusSummary) return '未检测'
   if (!row.telegramStatusOk && isTransientTelegramStatus(row.telegramStatusSummary)) return '连接异常'
   if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return '检测异常'
@@ -1154,6 +1162,7 @@ function telegramStatusText(row: Row) {
 function telegramStatusTagType(row: Row) {
   if (isStatusRefreshing(row.id)) return 'warning'
   if (!row.isActive) return 'info'
+  if (failedAccountProxy(row)) return 'danger'
   if (!row.telegramStatusSummary) return 'info'
   if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return 'warning'
   return row.telegramStatusOk ? 'success' : 'danger'
@@ -1371,6 +1380,19 @@ async function refreshStatusRows(accountIds: number[], probeCreateChannel: boole
   } finally {
     // 即使出现未预期的运行时异常，也不能让剩余账号永久停留在“刷新中”。
     reservedIds.forEach((id) => releaseStatusRefreshing(id, owner))
+  }
+
+  // 刷新 Telegram 时可能已自动换绑，整批结束后只回读一次当前页。
+  if (reservedIds.length) {
+    await refreshProxyStatuses()
+    const currentRows = new Map(rows.value.map(row => [row.id, row]))
+    for (const item of items) {
+      const row = currentRows.get(item.accountId)
+      if (!item.success && isTransientTelegramStatus(item.summary) && row && failedAccountProxy(row)) {
+        item.summary = '代理失效'
+        item.error = buildStatusTitle(row)
+      }
+    }
   }
 
   return {
@@ -2249,9 +2271,17 @@ function showBatchResult(title: string, result: AccountBatchOperationResult) {
 watch(() => filters.search, debouncedLoad)
 watch(() => [filters.categoryId, filters.onlyWaste], reloadFirst)
 
+function refreshProxyStatuses() {
+  if (document.visibilityState !== 'visible' || !rows.value.some(row => row.proxy || row.useGlobalProxy)) return
+  return load(true, 'poll').catch(() => undefined)
+}
+
+let proxyStatusTimer: number
 onMounted(async () => {
+  proxyStatusTimer = window.setInterval(refreshProxyStatuses, 30_000)
   await Promise.all([loadCategories(), load()])
 })
+onBeforeUnmount(() => window.clearInterval(proxyStatusTimer))
 </script>
 
 <style scoped>
