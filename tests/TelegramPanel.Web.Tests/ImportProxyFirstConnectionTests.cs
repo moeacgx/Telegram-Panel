@@ -771,6 +771,7 @@ public sealed class ImportProxyFirstConnectionTests
         device.Bind(account);
         fixture.Db.Accounts.Add(account);
         await fixture.Db.SaveChangesAsync();
+        var previous = await WasteAccountFixture.ConfirmBannedAsync(fixture.Db, account);
         var direct = new AccountProxyBindingInput("direct");
         await using var stream = new MemoryStream(new byte[] { 1 });
         var result = fromString
@@ -786,6 +787,12 @@ public sealed class ImportProxyFirstConnectionTests
         Assert.Equal(device.Profile, TelegramDeviceBinding.ReadSnapshot(stored.DeviceProfileSnapshot));
         Assert.Equal(device.Key, stored.DeviceProfileKey);
         Assert.Equal(account.ApiHash, stored.ApiHash);
+        Assert.Equal("待复查", stored.TelegramStatusSummary);
+        Assert.Null(stored.TelegramStatusOk);
+        Assert.False(DataSyncService.HasUnusableSession(stored));
+        Assert.False(await new AccountRepository(fixture.Db).TrySaveConfirmedWasteAsync(
+            account, previous.CheckedAtUtc, previous.Summary, previous.Details, CancellationToken.None));
+        Assert.Empty(await AccountRepository.FilterWaste(fixture.Db.Accounts).ToListAsync());
     }
 
     [Fact]

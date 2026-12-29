@@ -2982,6 +2982,12 @@ public partial class AccountTelegramToolsService
         if (msg.Contains("USER_RESTRICTED", StringComparison.OrdinalIgnoreCase))
             return ("账号受限，无法创建频道/群组", "Telegram 限制了该账号的操作权限，请在官方客户端确认账号状态，或更换正常账号后重试。" + Environment.NewLine + msg);
 
+        if (msg.Contains("Telegram API 配置无效", StringComparison.Ordinal))
+            return ("Telegram API 配置无效", msg);
+
+        if (msg.Contains("设备参数快照损坏", StringComparison.Ordinal))
+            return ("设备参数快照损坏", msg);
+
         if (msg.Contains("API_ID_INVALID", StringComparison.OrdinalIgnoreCase)
             || msg.Contains("API_ID_PUBLISHED_FLOOD", StringComparison.OrdinalIgnoreCase))
             return ("Telegram API 配置无效", "请在系统设置中核对 ApiId/ApiHash，并使用与 Session 匹配的 API 配置后重试。" + Environment.NewLine + msg);

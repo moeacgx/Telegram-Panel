@@ -658,11 +658,7 @@ public class AccountImportService
                         existing.UserId = userId.Value;
                     existing.Username = username ?? existing.Username;
                     existing.Nickname = nickname ?? existing.Nickname;
-                    existing.SessionPath = targetSessionPath;
-                    device.Bind(existing);
-                    // 代理绑定完成前保持停用，避免后台任务在短暂窗口使用旧路由。
-                    existing.IsActive = false;
-                    existing.LastSyncAt = DateTime.UtcNow;
+                    ReplaceAccountSession(existing, targetSessionPath, device);
 
                     // 仅在提供了二级密码时更新，避免覆盖已有密码
                     if (!string.IsNullOrWhiteSpace(effectiveTwoFactorPassword))
@@ -1564,6 +1560,19 @@ public class AccountImportService
         }
     }
 
+    private static void ReplaceAccountSession(Account account, string sessionPath, TelegramDeviceBinding device)
+    {
+        device.Bind(account);
+        account.SessionPath = sessionPath;
+        account.IsActive = false; // 代理绑定成功后再启用。
+        account.LastSyncAt = DateTime.UtcNow;
+        // 新会话待复查，旧会话的失效或封禁结论不能继续阻止连接，也不能授权清理。
+        account.TelegramStatusOk = null;
+        account.TelegramStatusSummary = "待复查";
+        account.TelegramStatusDetails = null;
+        account.TelegramStatusCheckedAtUtc = account.LastSyncAt;
+    }
+
     private async Task<ImportResult> PersistImportedSessionAsync(
         ImportResult result,
         int? categoryId,
@@ -1626,12 +1635,8 @@ public class AccountImportService
             {
                 existing.UserId = result.UserId.Value;
                 existing.Username = result.Username;
-                existing.SessionPath = result.SessionPath!;
-                login.Device.Bind(existing);
-                // 路由绑定完成前禁止后台任务选择该账号。
-                existing.IsActive = false;
+                ReplaceAccountSession(existing, result.SessionPath!, login.Device);
                 existing.CategoryId = categoryId ?? existing.CategoryId;
-                existing.LastSyncAt = DateTime.UtcNow;
                 if (!string.IsNullOrWhiteSpace(twoFactorPassword))
                     existing.TwoFactorPassword = twoFactorPassword.Trim();
                 await _accountManagement.UpdateAccountAsync(existing);

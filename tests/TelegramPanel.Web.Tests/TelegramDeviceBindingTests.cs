@@ -118,7 +118,8 @@ public sealed class TelegramDeviceBindingTests
         await TelegramDeviceBinding.PinExistingAccountsAsync(db, config, paths, NullLogger.Instance);
         Assert.Empty(account.ApiHash);
         Assert.Null(account.DeviceProfileSnapshot);
-        Assert.Throws<InvalidOperationException>(() => TelegramLoginParameters.ForExisting(account, config));
+        var error = Assert.Throws<InvalidOperationException>(() => TelegramLoginParameters.ForExisting(account, config));
+        Assert.Equal("Telegram API 配置无效", AccountTelegramToolsService.MapTelegramException(error).summary);
 
         config["Telegram:ApiId"] = "8001";
         await TelegramDeviceBinding.PinExistingAccountsAsync(db, config, paths, NullLogger.Instance);
@@ -188,7 +189,8 @@ public sealed class TelegramDeviceBindingTests
         Assert.Throws<InvalidOperationException>(() => other.Bind(account));
         Assert.Equal(original, TelegramDeviceBinding.ForAccount(account, config));
         account.DeviceProfileSnapshot = "{}";
-        Assert.Throws<InvalidOperationException>(() => TelegramDeviceBinding.ForAccount(account, config));
+        var error = Assert.Throws<InvalidOperationException>(() => TelegramDeviceBinding.ForAccount(account, config));
+        Assert.Equal("设备参数快照损坏", AccountTelegramToolsService.MapTelegramException(error).summary);
         account.DeviceProfileSnapshot = "invalid";
         Assert.Throws<InvalidOperationException>(() => new TelegramApiProfilePool(config).PrepareLogin(account, "random"));
     }

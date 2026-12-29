@@ -45,9 +45,18 @@ public sealed class BatchProxyAccountImportTests
             var account = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
             Assert.Equal(original.Key, account.DeviceProfileKey);
             Assert.Equal(original.Profile, TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot));
+            if (device == original)
+            {
+                var tracked = await fixture.Db.Accounts.SingleAsync();
+                tracked.TelegramStatusSummary = "Session 已被撤销";
+                tracked.TelegramStatusOk = false;
+                await fixture.Db.SaveChangesAsync();
+            }
         }
 
         var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal("待复查", stored.TelegramStatusSummary);
+        Assert.False(DataSyncService.HasUnusableSession(stored));
         var mismatched = System.Text.Json.JsonSerializer.Serialize(new { api_id = 54321, api_hash = ApiHash, phone, user_id = 108 });
         await using var badZip = CreateAccountZip(new ZipAccount("wrong/account.json", mismatched));
         var failure = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync("other.zip", badZip, proxyBinding: direct));
