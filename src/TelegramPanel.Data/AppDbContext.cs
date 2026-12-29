@@ -135,6 +135,8 @@ public class AppDbContext : DbContext
             entity.Property(e => e.TelegramStatusSummary).HasMaxLength(200);
             entity.Property(e => e.TelegramStatusDetails).HasMaxLength(2000);
             entity.Property(e => e.UseGlobalProxy).HasDefaultValue(true);
+            // 新库与迁移后的默认值一致。对早期已建表且缺少默认值的库，插入时仍显式写入标记。
+            entity.Property(e => e.TwoFactorResetReady).HasDefaultValue(false).ValueGeneratedNever();
 
             entity.HasIndex(e => e.Phone).IsUnique();
             entity.HasIndex(e => e.DisplayNumber).IsUnique();

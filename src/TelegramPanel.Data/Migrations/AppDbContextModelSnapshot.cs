@@ -107,7 +107,9 @@ namespace TelegramPanel.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("TwoFactorResetReady")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .ValueGeneratedNever();
 
                     b.Property<DateTimeOffset?>("TwoFactorResetUntilUtc")
                         .HasColumnType("TEXT");

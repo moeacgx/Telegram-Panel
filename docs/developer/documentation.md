@@ -257,6 +257,11 @@ WTelegram 的 `FloodRetryThreshold` 设为 `0`，池内所有账号客户端收�
 
 适用于包含迁移 `20261229000000_AddAccountTwoFactorReset` 的版本。启动时为 `Accounts` 添加可空截止时间 `TwoFactorResetUntilUtc` 和默认关闭的 `TwoFactorResetReady`。旧记录默认无提醒。管理端列表读取本地状态，加载和倒计时过程中无需连接 Telegram。
 
+当前开发版通过 `EnsureCreated` 建表时也将 `TwoFactorResetReady` 默认设为假。账号插入时显式写入该字段，
+兼容已有这一列但没有数据库默认值的库。迁移测试用旧版列集合写入升级前账号，升级后核对手机号、空截止时间、
+关闭的就绪标记及登录邮箱的级联删除。若升级报缺列，先检查 `20261229000000_AddAccountTwoFactorReset` 是否已执行。
+这项兼容修正沿用该迁移，回退时使用包含同一迁移的上一版应用。
+
 - `Account_ResetPasswordRequestedWait` 保存 `until_date` 的 UTC 时间。到期只切换为蓝色，用户确认后沿用重置接口完成请求。
 - `Account_ResetPasswordOk` 清空截止时间，开启绿色提醒。修改二级密码成功时清空两项，即使用户选择不保存新密码也应生效。
 - `Account_ResetPasswordFailedWait` 表示之前的申请已取消，清除旧提醒。`retry_date` 仅用于提示重新申请时间。连接失败保留上次已确认状态。
