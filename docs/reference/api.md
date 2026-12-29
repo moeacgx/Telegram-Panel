@@ -118,7 +118,8 @@ Telegram 用户 ID 用十进制字符串传输。每个群和私聊分别绑定�
 
 只有 `messages:reply` 使用 `replyPolicy`。上例为默认值，依次限制长度（1 至 4096）、同令牌发送间隔（1 至 86400 秒）、
 每小时次数（1 至 1000）、人工发言后暂停时间（1 至 1440 分钟）、群内仅回复提及或回复自己的来信、单枚暂停。
-私聊只回复对方最新来信。多枚令牌同时回复同一条来信时，已有回复返回 `already_replied`，结果待核对返回 `outcome_unknown`。
+私聊要求最新消息来自对方，允许引用该会话中较早的来信。两种发送方式都按引用的原消息防重，包括使用不同令牌的请求。
+已有回复返回 `already_replied`，结果待核对返回 `outcome_unknown`。
 人工介入时返回 `human_takeover`，等待冷却结束后重新预览。面板只执行外部程序提交的草稿。
 
 管理员向 `/api/panel/access-tokens/{id}/reply-pause` 或 `/api/panel/access-tokens/reply-pause` 发送 POST，正文为 `{"paused":true}`，

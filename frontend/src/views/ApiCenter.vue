@@ -145,7 +145,7 @@ const sampleScopes = computed(() => {
 const sampleCode = computed(() => operation.value ? requestCode(sample.value, operation.value, format.value) : '')
 const resumeCode = computed(() => operation.value && 'subscription' in sample.value.args
   ? requestCode(sample.value, operation.value, format.value, true) : '')
-const resumeHint = '处理完一页后，按账号、会话和 subscription 保存 next_cursor。重连时用保存的值替换 CURSOR，处理失败则沿用原游标。'
+const resumeHint = '处理完一页后，按令牌、账号、会话和 subscription 保存 next_cursor。重连时替换 CURSOR，处理失败则沿用原游标。若 history_gap 有值，先核对缺失的进度消息。'
 const sampleTitle = computed(() => {
   if (format.value === 'cli') return 'telegrampanel · Bash'
   if (format.value === 'mcp') return sample.value.name

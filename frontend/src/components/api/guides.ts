@@ -208,7 +208,7 @@ export const examples: RequestExample[] = [
     name: 'telegram_reply_preview', title: '预览受限回复',
     args: { account: 128, group: 36, reply_to: 4242, text: '收到，我来核对。', request_id: 'reply-preview-01' },
     cli: 'telegrampanel reply-preview --account 128 --group 36 --reply-to 4242 --text "收到，我来核对。" --json',
-    result: '只检查回复能否通过策略。reply_to 必须是原来信的消息 ID。回复私聊时用 user_id 替换 group。',
+    result: '用 reply_to 指定来信 ID。检查原文和草稿，若 allowed 为 false，查看 rule 和 message。回复私聊时用 user_id 替换 group。',
   },
   {
     name: 'telegram_guarded_reply', title: '发送受限回复',
