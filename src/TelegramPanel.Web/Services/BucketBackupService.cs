@@ -145,10 +145,30 @@ public sealed class BucketBackupService
         var root = new DirectoryInfo(OpenTokenStore.ResolveRoot(_configuration, _environment));
         if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 0;
 
-        var tokens = new FileInfo(Path.Combine(root.FullName, "tokens.json"));
         var count = 0;
-        if (tokens.Exists && !tokens.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            count += await AddFileIfExistsAsync(zip, tokens.FullName, "open-api/tokens.json", cancellationToken);
+        foreach (var name in new[] { "tokens.json", "reply-pause.json" })
+        {
+            var file = new FileInfo(Path.Combine(root.FullName, name));
+            if (file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                count += await AddFileIfExistsAsync(zip, file.FullName, $"open-api/{name}", cancellationToken);
+        }
+
+        // 从在线数据库取一致快照，恢复后仍能识别已答和结果待核对的消息。
+        var ledger = new FileInfo(Path.Combine(root.FullName, "reply-ledger.db"));
+        if (ledger.Exists && !ledger.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = Path.GetTempFileName();
+            try
+            {
+                PersistentStorageBootstrapper.CreateValidatedSqliteSnapshot(ledger.FullName, snapshot);
+                count += await AddFileIfExistsAsync(zip, snapshot, $"open-api/{ledger.Name}", cancellationToken);
+            }
+            finally
+            {
+                File.Delete(snapshot);
+            }
+        }
 
         var requests = new DirectoryInfo(Path.Combine(root.FullName, "requests"));
         if (!requests.Exists || requests.Attributes.HasFlag(FileAttributes.ReparsePoint)) return count;

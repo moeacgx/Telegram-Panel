@@ -15,12 +15,13 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 class CliError(Exception):
-    def __init__(self, message, code=2, status=None, error_code=None):
+    def __init__(self, message, code=2, status=None, error_code=None, details=None):
         super().__init__(message)
         self.code = code
         self.status = status
         self.error_code = error_code
         self.request_id = None
+        self.details = details or {}
 
     def retry_hint(self):
         if not self.request_id:
@@ -81,9 +82,11 @@ class Panel:
                     payload = json.load(exc)
                 except (ValueError, OSError, HTTPException):
                     payload = {}
-            reason = payload.get('message') if isinstance(payload, dict) else None
-            error_code = payload.get('error') if isinstance(payload, dict) else None
-            raise CliError(reason or '请检查面板地址和授权', 1, exc.code, error_code) from exc
+            if not isinstance(payload, dict):
+                payload = {}
+            details = {key: payload[key] for key in ('retryable', 'retry_after', 'rule') if key in payload}
+            raise CliError(payload.get('message') or '请检查面板地址和授权', 1, exc.code,
+                           payload.get('error'), details) from exc
         except (URLError, OSError, HTTPException) as exc:
             raise CliError('连接面板失败，请检查地址和网络', 3) from exc
         except ValueError as exc:
@@ -185,6 +188,11 @@ def run(argv):
                   '设置 TGPANEL_URL 和 TGPANEL_TOKEN 后使用 --help 查看已授权命令和参数。')
             return
     panel = Panel()
+    # 明确查询精简摘要时无需为生成子命令下载整个操作目录。
+    if [arg for arg in argv if arg != '--json'] == ['context', '--compact']:
+        result = panel.request('GET', '/context', {'compact': True})
+        print_result(result, panel.token, '--json' in argv)
+        return
     context = panel.request('GET', '/context', {})
     operations = context['operations']
     options = vars(make_parser(operations).parse_args(argv or ['--help']))
@@ -207,11 +215,15 @@ def run(argv):
         else:
             options.pop('text', None)
     fields.update({key: value for key, value in options.items() if value is not None})
-    if command == 'context':
+    if command == 'context' and not fields:
         result = context
     else:
         result = panel.invoke(operation, fields, context['account_ids'])
-    print(json.dumps(result, ensure_ascii=False, indent=None if as_json else 2).replace(panel.token, '***'))
+    print_result(result, panel.token, as_json)
+
+
+def print_result(result, token, as_json):
+    print(json.dumps(result, ensure_ascii=False, indent=None if as_json else 2).replace(token, '***'))
 
 
 def main(argv=None):
@@ -234,7 +246,7 @@ def main(argv=None):
             message += '  ' + hint
         if '--json' in argv:
             message = json.dumps({'error': message, 'error_code': error.error_code, 'status': error.status,
-                                  'request_id': error.request_id}, ensure_ascii=False)
+                                  'request_id': error.request_id, **error.details}, ensure_ascii=False)
         token = os.getenv('TGPANEL_TOKEN', '').strip()
         print(message.replace(token, '***') if token else message, file=sys.stderr)
         return error.code

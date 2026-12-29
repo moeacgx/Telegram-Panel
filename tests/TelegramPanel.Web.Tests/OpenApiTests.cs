@@ -1,11 +1,13 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Services;
 using TelegramPanel.Core.Services.Telegram;
@@ -20,7 +22,7 @@ using Xunit;
 
 namespace TelegramPanel.Web.Tests;
 
-public sealed class OpenApiTests
+public sealed partial class OpenApiTests
 {
     [Fact]
     public async Task ManagingAccessTokensRequiresPanelLoginAndCsrf()
@@ -62,6 +64,15 @@ public sealed class OpenApiTests
             var schema = op.GetProperty("inputSchema");
             Assert.Equal(schema.ToString(), tools[name].GetProperty("inputSchema").ToString());
             if (method == "post") Assert.Contains(schema.GetProperty("required").EnumerateArray(), f => f.GetString() == "request_id");
+            if (op.GetProperty("scope").GetString() is MessageScopes.Groups or MessageScopes.Direct)
+            {
+                var response = paths.GetProperty(path).GetProperty(method).GetProperty("responses").GetProperty("200");
+                var output = response.GetProperty("content").GetProperty("application/json").GetProperty("schema");
+                Assert.Equal(output.ToString(), tools[name].GetProperty("outputSchema").ToString());
+                Assert.Equal("array", output.GetProperty("properties").GetProperty("messages").GetProperty("type").GetString());
+            }
+            var preview = name is "telegram_message_preview" or "telegram_reply_preview";
+            Assert.Equal(method == "get" || preview, tools[name].GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
         }
     }
 
@@ -610,7 +621,7 @@ public sealed class OpenApiTests
             LastLoginAt = DateTime.UtcNow.AddDays(-2), CreatedAt = DateTime.UtcNow.AddDays(-2)
         };
 
-        public TestPanel(bool includePanel = false)
+        public TestPanel(bool includePanel = false, IAgentMessageSource? messages = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _root });
             builder.Configuration["Storage:RootPath"] = _root;
@@ -626,6 +637,9 @@ public sealed class OpenApiTests
             builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
             builder.Services.AddAntiforgery();
             builder.Services.AddSingleton<OpenTokenStore>();
+            builder.Services.AddSingleton<OpenReplyLedger>();
+            builder.Services.AddSingleton<TelegramAccountUpdateHub>();
+            if (messages != null) builder.Services.AddSingleton(messages);
             builder.Services.Configure<AdminAuthOptions>(options => options.Enabled = true);
             builder.Services.AddSingleton<AdminCredentialStore>();
             if (includePanel) RegisterPanelDependencies(builder.Services);
@@ -663,20 +677,30 @@ public sealed class OpenApiTests
 
         public async Task<(int Status, JsonElement Body)> Call(string method, string path, string token,
             object? body = null, string? account = null, bool admin = false, string? query = null, string? group = null,
-            string? channel = null, string? id = null)
+            string? channel = null, string? id = null, string? messageId = null, string? userId = null, bool csrf = false)
         {
             var endpoint = ((IEndpointRouteBuilder)App).DataSources.SelectMany(s => s.Endpoints)
                 .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText?.TrimEnd('/') == path
                     && e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains(method));
             var http = new DefaultHttpContext { RequestServices = Services };
-            if (admin) http.User = new ClaimsPrincipal(new ClaimsIdentity("测试管理员"));
+            if (admin) http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "admin")], "测试管理员"));
             http.Request.Method = method;
+            if (csrf)
+            {
+                var options = Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+                var form = new DefaultHttpContext { RequestServices = Services, User = http.User };
+                var pair = Services.GetRequiredService<IAntiforgery>().GetTokens(form);
+                http.Request.Headers.Cookie = $"{options.Cookie.Name}={pair.CookieToken}";
+                http.Request.Headers[pair.HeaderName!] = pair.RequestToken;
+            }
             if (query != null) http.Request.QueryString = new QueryString(query);
             http.Request.Headers.Authorization = "Bearer " + token;
             if (account != null) http.Request.RouteValues["account"] = account;
             if (group != null) http.Request.RouteValues["group"] = group;
             if (channel != null) http.Request.RouteValues["channel"] = channel;
             if (id != null) http.Request.RouteValues["id"] = id;
+            if (messageId != null) http.Request.RouteValues["message_id"] = messageId;
+            if (userId != null) http.Request.RouteValues["user_id"] = userId;
             if (body != null)
             {
                 http.Request.ContentType = "application/json";

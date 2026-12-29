@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,6 +23,16 @@ public sealed class BucketBackupServiceTests
             var receipt = new string('A', 64) + ".json";
             await File.WriteAllTextAsync(Path.Combine(api, "tokens.json"), "[]");
             await File.WriteAllTextAsync(Path.Combine(api, "tokens.json.tmp"), "[]");
+            await File.WriteAllTextAsync(Path.Combine(api, "reply-pause.json"), "true");
+            await File.WriteAllTextAsync(Path.Combine(api, "reply-pause.json.tmp"), "false");
+            using var ledger = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(api, "reply-ledger.db"), Pooling = false
+            }.ToString());
+            ledger.Open();
+            using var create = ledger.CreateCommand();
+            create.CommandText = "PRAGMA journal_mode=WAL; CREATE TABLE sends (id INTEGER); INSERT INTO sends VALUES (42);";
+            create.ExecuteNonQuery();
             await File.WriteAllTextAsync(Path.Combine(receipts, receipt), "{}");
             await File.WriteAllTextAsync(Path.Combine(receipts, receipt + ".tmp"), "{}");
             await File.WriteAllTextAsync(Path.Combine(receipts, new string('Z', 64) + ".json"), "{}");
@@ -30,7 +41,8 @@ public sealed class BucketBackupServiceTests
                 new BucketBackupOptions { Enabled = true, UploadUrl = "https://example.r2.cloudflarestorage.com/test.zip" });
             var result = await service.RunAsync();
             Assert.True(result.Success, result.Message);
-            Assert.Equal(new[] { "open-api/tokens.json", "open-api/requests/" + receipt }, handler.Files);
+            Assert.Equal(new[] { "open-api/tokens.json", "open-api/reply-pause.json", "open-api/reply-ledger.db",
+                "open-api/requests/" + receipt }, handler.Files);
         }
         finally
         {

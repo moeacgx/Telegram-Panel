@@ -21,6 +21,7 @@ internal interface IAgentMessageSource
 {
     Task<AgentMessagePage> ReadAsync(AgentPeer peer, AgentMessageQuery query, CancellationToken ct);
     Task<AgentMessage?> GetAsync(AgentPeer peer, int messageId, CancellationToken ct);
+    Task<AgentPeer> InspectSendTargetAsync(AgentPeer peer, CancellationToken ct);
     Task<int> SendAsync(AgentPeer peer, string text, int? replyTo, CancellationToken ct);
 }
 

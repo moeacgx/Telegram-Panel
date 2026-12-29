@@ -523,6 +523,7 @@ builder.Services.AddScoped<IModuleTaskHandler, GroupInviteUsersTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPrivateCreateTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, OpenCreationHandler>();
 builder.Services.AddSingleton<OpenTokenStore>();
+builder.Services.AddSingleton<OpenReplyLedger>();
 builder.Services.AddSingleton<OpenPanelCatalog>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPublicizeTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, AutoChangeLoginEmailTaskHandler>();

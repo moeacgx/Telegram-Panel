@@ -30,6 +30,12 @@ internal static class OpenSpecification
                 : new { type = f.Type }
         });
         var accepted = op.Name is "telegram_new_channel" or "telegram_new_group";
+        var success = new Dictionary<string, object>
+        {
+            ["description"] = accepted ? "任务已加入队列" : "操作成功"
+        };
+        if (op.OutputSchema != null)
+            success["content"] = new Dictionary<string, object> { ["application/json"] = new { schema = op.OutputSchema } };
         var description = new Dictionary<string, object>
         {
             ["operationId"] = op.Name,
@@ -38,8 +44,8 @@ internal static class OpenSpecification
             ["parameters"] = parameters,
             ["responses"] = new Dictionary<string, object>
             {
-                [accepted ? "202" : "200"] = new { description = accepted ? "任务已加入队列" : "操作成功" },
-                ["default"] = new { description = "失败时返回 error 和 message" }
+                [accepted ? "202" : "200"] = success,
+                ["default"] = new { description = "失败时返回 error 和 message，retryable 表示可重试，已知限流时长时附 retry_after（秒）" }
             }
         };
         if (op.Write)

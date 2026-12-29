@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
+using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Web.Services;
 
@@ -82,6 +83,8 @@ internal static class OpenApiEndpoints
                     ? await ReadBodyAsync(http, token)
                     : (default(JsonElement), await ValidateIdentityAsync(http, token));
                 var response = await InvokeAsync(http, token, accounts, op, body, route);
+                if (response.Body is OpenError { RetryAfter: int seconds })
+                    http.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return Results.Json(response.Body, statusCode: response.Status);
             }));
         }
@@ -98,7 +101,7 @@ internal static class OpenApiEndpoints
             store.Authenticate(auth.Parameter ?? "") is not { } token)
         {
             http.Response.Headers.WWWAuthenticate = "Bearer";
-            return Results.Json(new { error = "unauthorized", message = "请提供有效的访问令牌" }, statusCode: 401);
+            return Results.Json(new OpenError("unauthorized", "请提供有效的访问令牌", false, null), statusCode: 401);
         }
         try
         {
@@ -110,7 +113,7 @@ internal static class OpenApiEndpoints
         }
         catch (JsonException)
         {
-            return Results.BadRequest(new { error = "invalid_json", message = "请求体必须是有效的 JSON" });
+            return Results.BadRequest(new OpenError("invalid_json", "请求体必须是有效的 JSON", false, null));
         }
     }
 
@@ -160,7 +163,7 @@ internal static class OpenApiEndpoints
             }
             if (args.ContainsKey("account") && !token.AccountIds.Contains(call.AccountId))
                 throw new OpenApiException(403, "account_denied", "账号未授权");
-            response = op.Write
+            response = op.Mutates
                 ? await store.ExecuteOnceAsync(call, op, args, () => ExecuteAsync(op, call))
                 : await ExecuteAsync(op, call);
         }
@@ -183,6 +186,25 @@ internal static class OpenApiEndpoints
         {
             return new(e.Status, e.Body);
         }
+        catch (Exception e) when (TelegramRpcErrorTranslator.IsFloodWait(e))
+        {
+            var rpc = (TL.RpcException)e.GetBaseException();
+            var seconds = TelegramRpcErrorTranslator.FloodWaitSeconds(rpc);
+            var message = TelegramRpcErrorTranslator.FloodWaitMessage("调用 Telegram", rpc);
+            return new(429, new OpenError("flood_wait", message, !op.Mutates, seconds > 0 ? seconds : null));
+        }
+        catch (AgentMessageException e)
+        {
+            var status = e.Code switch
+            {
+                "message_not_found" or "chat_not_found" => 404,
+                "invalid_arguments" or "invalid_query" or "invalid_text" => 400,
+                "peer_unavailable" or "write_forbidden" => 403,
+                "account_changed" or "account_unavailable" or "chat_unavailable" or "outcome_unknown" => 409,
+                _ => 502
+            };
+            return new(status, new OpenError(e.Code, e.Message, status >= 500 && !op.Mutates, null));
+        }
         catch (TelegramPanel.Core.Interfaces.UnsupportedChatOptionException e)
         {
             return new(400, OpenCall.Invalid(e.Message).Body);
@@ -195,7 +217,7 @@ internal static class OpenApiEndpoints
         {
             call.Get<ILoggerFactory>().CreateLogger("OpenApi").LogError(
                 "开放接口 {Operation} 调用失败，异常类型 {Type}", op.Name, e.GetType().Name);
-            return new(502, new { error = "operation_failed", message = "调用失败，请核对面板中的实际执行结果" });
+            return new(502, new OpenError("operation_failed", "调用失败，请核对面板中的实际执行结果", !op.Mutates, null));
         }
     }
 }
