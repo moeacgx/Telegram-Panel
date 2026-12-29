@@ -709,6 +709,15 @@ v1.31.83 起，内置轻量出口允许显式已有代理绑定、批量绑定�
 公开链接使用已保存的用户名，私密频道需机器人具备创建邀请链接的权限。遇到 Bot API 限流后，
 后续需要远端创建的链接显示未执行，已知的公开链接仍会写入文件。
 
+当前开发版（基于 v1.31.91）的 Bot 频道管理员接口使用面板登录态。调用前确认机器人已启用并绑定所选频道。
+
+- `POST /api/panel/bot-channels/tasks/admin-permissions` 仅供面板预览管理员任务的可授予权限。提交 `botId`、面板频道记录 `ids`、`mode`（`account` 或 `bot`）和 `selectedAccountId`（0 表示自动）。账号模式可附 `usernames` 核对目标类型。返回 `hasBotTarget` 和按请求顺序去重的 `items`，每项包括 `id`、`title`、`executorId`、`executorName`、`rights`、`canManageChat` 和 `error`。机器人模式的 `executorId` 为空。逐项失败时查看 `error`，排查绑定和授权后重新获取。
+- `POST /api/panel/bot-channels/tasks/admins-by-account` 提交 `botId`、`ids`、`selectedAccountId`、`usernames` 和整数 `rights`。面板同时传 `executors` 对象，以频道记录 ID 为键、预览返回的执行账号 ID 为值。可选 `adminTitle` 和 `delayMs` 沿用原格式。
+- `POST /api/panel/bot-channels/tasks/admins-by-bot` 提交 `botId`、`ids`、正整数数组 `userIds` 和布尔对象 `rights`。机器人选项为 `manageChat`、`changeInfo`、`postMessages`、`editMessages`、`deleteMessages`、`inviteUsers`、`restrictMembers`、`pinMessages` 和 `promoteMembers`。广播频道的 `pinMessages` 须为 `false`。
+
+预览结果和账号任务的权限位为修改信息 1、发布消息 2、编辑消息 4、删除消息 8、封禁成员 16、邀请用户 32、语音或直播 128、添加管理员 256。机器人模式仅使用支持的权限位，并通过 `canManageChat` 单独表示管理频道。
+创建成功返回任务记录，在任务中心检查实际结果。空权限返回 `400`，重新核对时发现频道不可用、权限越界或执行账号变化则返回 `409`，请重新读取并确认。升级及回退应配套更新前后端，详见[授权规则与回退](../developer/documentation.md#bot-channel-admin-permissions)。
+
 当前开发版中，频道和 Bot 频道批量邀请的任务详情在 `config.FailureLines` 显示邀请对象和失败阶段。
 `Failures[].ExecutorAccountId` 是系统内发起邀请的账号 ID，`Username` 是向 Telegram 查询的目标用户名。
 执行账号连接超时时，提示包含当时绑定的代理编号或全局代理、直连提示。旧任务的会话加载错误

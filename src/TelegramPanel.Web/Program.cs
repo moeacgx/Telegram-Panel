@@ -494,6 +494,7 @@ builder.Services.AddScoped<PanelAvatarService>();
 builder.Services.AddScoped<UiPreferencesService>();
 builder.Services.AddScoped<BotAdminPresetsService>();
 builder.Services.AddScoped<BotChannelAdminDefaultsService>();
+builder.Services.AddScoped<BotChannelAdminPermissionService>();
 builder.Services.AddScoped<ChannelAdminDefaultsService>();
 builder.Services.AddScoped<ChannelAdminPresetsService>();
 builder.Services.AddScoped<ChannelInvitePresetsService>();

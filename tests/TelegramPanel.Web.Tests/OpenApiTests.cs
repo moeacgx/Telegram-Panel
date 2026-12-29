@@ -515,6 +515,12 @@ public sealed partial class OpenApiTests
         var normal = panel.Store.Create("常规", new() { [7] = 1007 }, ["accounts:read", "channels:read"]);
         var admin = panel.Store.Create("面板", new() { [7] = 1007 }, ["accounts:read", "panel:admin"]);
         Assert.Equal(403, (await panel.Call("GET", "/api/v1/panel/actions", normal)).Status);
+        var profile = await panel.Call("POST", "/api/v1/panel/execute", normal, new
+        {
+            action = "PATCH /channels/{id}/profile", route = new { id = 7 },
+            body = new { operation = "title", original = "原标题", value = "新标题" }, request_id = "profile"
+        });
+        Assert.Equal(403, profile.Status);
         var device = await panel.Call("POST", "/api/v1/panel/execute", admin, new
         {
             action = "PUT /accounts/{id}", route = new { id = 7 }, body = new { deviceProfileKey = "test" }, request_id = "device"
@@ -526,7 +532,8 @@ public sealed partial class OpenApiTests
         });
         Assert.Equal(400, proxy.Status);
         Assert.DoesNotContain("telegram_panel_execute", (await panel.Call("GET", "/api/v1/context", normal)).Body.ToString());
-        foreach (var action in new[] { "PATCH /channels/{id}/profile", "POST /access-tokens", "POST /auth/login", "POST /../anything", "POST https://example.org",
+        foreach (var action in new[] { "PATCH /channels/{id}/profile", "POST /bot-channels/tasks/admin-permissions",
+            "POST /access-tokens", "POST /auth/login", "POST /../anything", "POST https://example.org",
             "POST /system/restart", "POST /modules/install", "POST /settings/bucket-backup/run", "POST /accounts/{id}/proxy",
             "POST /scheduled-tasks", "POST /tasks/{id}/pause", "POST /proxies", "POST /settings/ai" })
         {
