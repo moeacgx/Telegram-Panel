@@ -119,6 +119,10 @@ public static class PanelAdminApiEndpoints
         secured.MapGet("/accounts/{id:int}/login-email", GetLoginEmailAsync);
         secured.MapPost("/accounts/{id:int}/login-email", SetLoginEmailAsync);
         secured.MapPost("/accounts/{id:int}/login-email/confirm", ConfirmLoginEmailAsync);
+        secured.MapPost("/accounts/{id:int}/change-phone/send-code", SendChangePhoneCodeAsync);
+        secured.MapPost("/accounts/{id:int}/change-phone/resend", ResendChangePhoneCodeAsync);
+        secured.MapPost("/accounts/{id:int}/change-phone/confirm", ConfirmChangePhoneAsync);
+        secured.MapPost("/accounts/{id:int}/change-phone/cancel", CancelChangePhoneAsync);
         secured.MapPost("/accounts/batch/recovery-email", BatchChangeTwoFactorRecoveryEmailAsync);
         ConfigureAccountImportZipLimits(
             secured.MapPost("/accounts/import/zip", ImportAccountsZipAsync)
@@ -1454,6 +1458,28 @@ public static class PanelAdminApiEndpoints
         return success
             ? Results.Ok(new OperationResultDto(true, "登录邮箱已确认"))
             : Results.BadRequest(new OperationResultDto(false, error));
+    }
+
+    private static IResult ChangePhoneResponse(ChangePhoneResult result) =>
+        result.Success ? Results.Ok(result) : Results.BadRequest(result);
+
+    private static async Task<IResult> SendChangePhoneCodeAsync(int id, ChangePhoneRequestDto request,
+        AccountTelegramToolsService tools, CancellationToken token) =>
+        ChangePhoneResponse(await tools.SendChangePhoneCodeAsync(id, request.Phone, token));
+
+    private static async Task<IResult> ResendChangePhoneCodeAsync(int id,
+        AccountTelegramToolsService tools, CancellationToken token) =>
+        ChangePhoneResponse(await tools.ResendChangePhoneCodeAsync(id, token));
+
+    private static async Task<IResult> ConfirmChangePhoneAsync(int id, ConfirmChangePhoneRequestDto request,
+        AccountTelegramToolsService tools, CancellationToken token) =>
+        ChangePhoneResponse(await tools.ConfirmChangePhoneAsync(id, request.Code, token));
+
+    private static async Task<IResult> CancelChangePhoneAsync(int id,
+        AccountTelegramToolsService tools, CancellationToken token)
+    {
+        await tools.CancelChangePhoneAsync(id, token);
+        return Results.Ok(new OperationResultDto(true, "已取消换号验证"));
     }
 
     private static async Task<IResult> BatchChangeTwoFactorRecoveryEmailAsync(
@@ -8624,6 +8650,8 @@ public sealed record ChangeTwoFactorPasswordRequestDto(
 public sealed record ResetTwoFactorPasswordRequestDto(IReadOnlyList<int> AccountIds);
 public sealed record SetTwoFactorRecoveryEmailRequestDto(string? CurrentPassword, string? Email);
 public sealed record SetLoginEmailRequestDto(string? Email);
+public sealed record ChangePhoneRequestDto(string? Phone);
+public sealed record ConfirmChangePhoneRequestDto(string? Code);
 public sealed record ConfirmEmailCodeRequestDto(string? Code);
 public sealed record BatchChangeRecoveryEmailRequestDto(
     IReadOnlyList<int> AccountIds,

@@ -698,6 +698,15 @@ export interface CleanupWasteResult {
   items: AccountOperationItem[]
 }
 
+export interface ChangePhoneResult extends OperationResult {
+  phone: string
+  displayPhone: string
+  changed: boolean
+  codeDeliverySummary?: string | null
+  nextCodeDeliverySummary?: string | null
+  timeoutSeconds: number
+}
+
 export interface EmailOperationResult {
   success: boolean
   error?: string | null

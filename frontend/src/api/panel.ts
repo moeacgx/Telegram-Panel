@@ -30,6 +30,7 @@ import type {
   DashboardSummary,
   DataDictionary,
   DataDictionarySummary,
+  ChangePhoneResult,
   EmailOperationResult,
   ImportAccountsResponse,
   LoginEmailStatus,
@@ -294,6 +295,14 @@ export const panelApi = {
     api.post<EmailOperationResult>(`/accounts/${id}/login-email`, { email }, { timeout: 120_000 }).then((r) => r.data),
   confirmLoginEmail: (id: number, code: string) =>
     api.post<OperationResult>(`/accounts/${id}/login-email/confirm`, { code }).then((r) => r.data),
+  sendChangePhoneCode: (id: number, phone: string) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/send-code`, { phone }, { timeout: 120_000 }).then((r) => r.data),
+  resendChangePhoneCode: (id: number) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/resend`, {}, { timeout: 120_000 }).then((r) => r.data),
+  confirmChangePhone: (id: number, code: string) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/confirm`, { code }, { timeout: 120_000 }).then((r) => r.data),
+  cancelChangePhone: (id: number) =>
+    api.post<OperationResult>(`/accounts/${id}/change-phone/cancel`, {}).then((r) => r.data),
   batchChangeRecoveryEmail: (payload: BatchChangeRecoveryEmailRequest) =>
     api.post<AccountBatchOperationResult>('/accounts/batch/recovery-email', payload, { timeout: 900_000 }).then((r) => r.data),
   importAccountsZip: (form: FormData, signal?: AbortSignal) =>
