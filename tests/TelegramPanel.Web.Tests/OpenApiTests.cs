@@ -61,7 +61,7 @@ public sealed partial class OpenApiTests
         Assert.Equal(original.CreatedAtUtc, updated.CreatedAtUtc);
         Assert.Equal(change.expiresAtUtc, updated.ExpiresAtUtc);
         Assert.Equal(change.scopes, updated.Scopes);
-        Assert.False(await panel.Store.ValidateAsync(original, panel.Db, default));
+        Assert.Null(await panel.Store.AuthorizeAsync(original, panel.Db, default));
         Assert.Equal(409, (await panel.Call("POST", edit, "", change, id: original.Id, admin: true, csrf: true)).Status);
         var mcp = await panel.Call("POST", "/mcp", secret, new { jsonrpc = "2.0", id = 1, method = "tools/list" });
         Assert.Contains("telegram_accounts", mcp.Body.ToString());
@@ -97,15 +97,58 @@ public sealed partial class OpenApiTests
     }
 
     [Fact]
-    public async Task MissingAccountRevocationIdentifiesTheAffectedAccountAndSurvivesReload()
+    public async Task OverviewKeepsTheSecretAndRecordsOnlyRemovedAccountsAcrossReloads()
     {
         await using var panel = new TestPanel();
-        var secret = panel.Store.Create("多个账号", new() { [7] = 1007, [720] = 1720 }, ["accounts:read"]);
+        var noIdentity = TestPanel.NewAccount(8);
+        noIdentity.UserId = 0;
+        panel.Db.Accounts.Add(noIdentity);
+        await panel.Db.SaveChangesAsync();
+        var expiry = DateTime.UtcNow.AddDays(2);
+        var secret = panel.Store.Create("多个账号", new() { [7] = 1007, [720] = 1720, [8] = 1008 },
+            ["accounts:read"], expiresAtUtc: expiry);
+        var original = panel.Store.Authenticate(secret)!;
         var list = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
         var row = list.Body.GetProperty("tokens")[0];
-        Assert.Contains("ID 720", row.GetProperty("revocationReason").GetString());
-        Assert.DoesNotContain("1720", row.GetProperty("revocationReason").GetString());
-        Assert.Null(panel.ReloadStore().Authenticate(secret));
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("revokedAtUtc").ValueKind);
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("revocationReason").ValueKind);
+        Assert.Contains("ID 720 已删除", row.GetProperty("lastBindingChange").GetString());
+        Assert.Contains("ID 8 缺少", row.GetProperty("lastBindingChange").GetString());
+        Assert.DoesNotContain("1720", row.GetProperty("lastBindingChange").GetString());
+        Assert.Single(list.Body.GetProperty("accounts").EnumerateArray());
+        var saved = panel.ReloadStore().Authenticate(secret)!;
+        Assert.Equal(new[] { 7 }, saved.AccountIds);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(original.CreatedAtUtc, saved.CreatedAtUtc);
+        Assert.Equal(expiry, saved.ExpiresAtUtc);
+        Assert.Equal(1, saved.Revision);
+        Assert.Equal(row.GetProperty("lastBindingChange").GetString(), saved.LastBindingChange!.Reason);
+        // 另一请求已经取得相同的旧快照，仍可按收窄后的范围继续调用。
+        var concurrent = await panel.Store.AuthorizeAsync(original, panel.Db, default);
+        Assert.Equal(saved.Revision, concurrent!.Token.Revision);
+        Assert.Equal(7, Assert.Single(concurrent.Accounts).Key);
+        Assert.Equal(200, (await panel.Call("GET", "/api/v1/context", secret)).Status);
+        Assert.Equal(saved.Revision, panel.Store.Authenticate(secret)!.Revision);
+    }
+
+    [Fact]
+    public async Task StaleEditCannotAuthorizeReplacementIdentityAndHttpUsesOnlyRemainingAccounts()
+    {
+        await using var panel = new TestPanel();
+        panel.Db.Accounts.Add(TestPanel.NewAccount(8));
+        await panel.Db.SaveChangesAsync();
+        var secret = panel.Store.Create("双账号", new() { [7] = 1007, [8] = 1008 }, ["accounts:read"]);
+        var original = panel.Store.Authenticate(secret)!;
+        await panel.Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2008L));
+        var changed = new { name = "编辑", accountIds = new[] { 7, 8 }, scopes = original.Scopes, revision = 0 };
+        var edit = await panel.Call("POST", "/api/panel/access-tokens/{id}/edit", "", changed,
+            id: original.Id, admin: true, csrf: true);
+        Assert.Equal(409, edit.Status);
+        Assert.Equal(new[] { 7 }, panel.Store.Authenticate(secret)!.AccountIds);
+        var stale = await panel.Store.ReconcileAsync(original, new Dictionary<int, OpenAccountIdentity>(), panel.Db);
+        Assert.Null(stale);
+        Assert.Equal(403, (await panel.Call("GET", "/api/v1/accounts/{account}", secret, account: "8")).Status);
+        Assert.Equal(200, (await panel.Call("GET", "/api/v1/accounts/{account}", secret, account: "7")).Status);
     }
 
     [Fact]
@@ -283,21 +326,40 @@ public sealed partial class OpenApiTests
     }
 
     [Fact]
-    public async Task IdentityChangeRevokesTheWholeTokenAndCancelsScheduledTasks()
+    public async Task FirstMcpCallAfterDeletionKeepsOtherAccountsAndTheirScheduledTasks()
     {
         await using var panel = new TestPanel();
-        panel.Db.Accounts.Add(TestPanel.NewAccount(8));
+        panel.Db.Accounts.Add(TestPanel.NewAccount(720));
         await panel.Db.SaveChangesAsync();
-        var secret = panel.Store.Create("双账号", new() { [7] = 1007, [8] = 1008 }, ["accounts:read", "channels:create"]);
-        var scheduled = await panel.Call("POST", "/api/v1/accounts/{account}/channels", secret,
-            new { title = "定时创建", at = DateTimeOffset.UtcNow.AddDays(1), request_id = "once" }, "7");
-        Assert.Equal(202, scheduled.Status);
-        await panel.Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2008L));
-        Assert.Equal(401, (await panel.Call("POST", "/mcp", secret, new { jsonrpc = "2.0", id = 1, method = "tools/list" })).Status);
-        Assert.Equal("canceled", (await panel.Db.BatchTasks.AsNoTracking().SingleAsync()).Status);
-        await panel.Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 1008L));
+        var secret = panel.Store.Create("双账号", new() { [720] = 1720, [7] = 1007 }, ["accounts:read", "channels:create"]);
+        var tasks = panel.Services.GetRequiredService<BatchTaskManagementService>();
+        async Task<int> Schedule(string account)
+        {
+            var scheduled = await panel.Call("POST", "/api/v1/accounts/{account}/channels", secret,
+                new { title = "定时创建", at = DateTimeOffset.UtcNow.AddDays(1), request_id = "schedule-" + account }, account);
+            Assert.Equal(202, scheduled.Status);
+            return int.Parse(scheduled.Body.GetProperty("task_id").GetString()!);
+        }
+        var retained = await Schedule("7");
+        var removed = await Schedule("720");
+        Assert.True(await tasks.TryPauseTaskAsync(removed));
+        await panel.Db.Accounts.Where(a => a.Id == 720).ExecuteDeleteAsync();
+        var mcp = await panel.Call("POST", "/mcp", secret, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "telegram_context" }
+        });
+        Assert.Equal(200, mcp.Status);
+        var context = mcp.Body.GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal(new[] { 7 }, context.GetProperty("account_ids").Deserialize<int[]>());
+        Assert.Equal("pending", (await tasks.GetTaskAsync(retained))!.Status);
+        Assert.Equal("canceled", (await tasks.GetTaskAsync(removed))!.Status);
+        Assert.Equal(new[] { 7 }, panel.ReloadStore().Authenticate(secret)!.AccountIds);
+        await panel.Db.Accounts.Where(a => a.Id == 7).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2007L));
         Assert.Equal(401, (await panel.Call("GET", "/api/v1/context", secret)).Status);
+        Assert.Equal("canceled", (await tasks.GetTaskAsync(retained))!.Status);
         Assert.Null(panel.ReloadStore().Authenticate(secret));
+        var overview = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
+        Assert.Contains("ID 7", overview.Body.GetProperty("tokens")[0].GetProperty("revocationReason").GetString());
     }
 
     [Fact]
@@ -322,10 +384,10 @@ public sealed partial class OpenApiTests
         var secret = panel.Store.Create("旧开发版", new() { [7] = 1007 }, ["accounts:read"]);
         var token = panel.Store.Authenticate(secret)!;
         await panel.Db.Accounts.ExecuteUpdateAsync(s => s.SetProperty(a => a.LastLoginAt, DateTime.UtcNow));
-        Assert.True(await panel.ReloadStore().ValidateAsync(token, panel.Db, default));
+        Assert.NotNull(await panel.ReloadStore().AuthorizeAsync(token, panel.Db, default));
         await panel.WriteLegacyTokenAsync(token);
         var store = panel.ReloadStore();
-        Assert.False(await store.ValidateAsync(store.Authenticate(secret)!, panel.Db, default));
+        Assert.Null(await store.AuthorizeAsync(store.Authenticate(secret)!, panel.Db, default));
         Assert.Null(panel.ReloadStore().Authenticate(secret));
     }
 
@@ -348,12 +410,17 @@ public sealed partial class OpenApiTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ScheduledHandlerRechecksIdentityAndOnlyCreatesOnce(bool replaced)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ScheduledHandlerRechecksIdentityAndOnlyCreatesOnce(bool replaced, bool multiple)
     {
         await using var panel = new TestPanel();
-        var secret = panel.Store.Create("创建群", new() { [7] = 1007 }, ["groups:create"]);
+        panel.Db.Accounts.Add(TestPanel.NewAccount(8));
+        await panel.Db.SaveChangesAsync();
+        var bindings = new Dictionary<int, long> { [7] = 1007 };
+        if (multiple) bindings.Add(8, 1008);
+        var secret = panel.Store.Create("创建群", bindings, ["groups:create"]);
         var created = await panel.Call("POST", "/api/v1/accounts/{account}/groups", secret,
             new { title = "测试群", at = DateTimeOffset.UtcNow.AddHours(1), request_id = "create" }, "7");
         Assert.Equal(202, created.Status);
@@ -362,7 +429,8 @@ public sealed partial class OpenApiTests
         Assert.False(await tasks.TryStartTaskAsync(id));
         await panel.Db.BatchTasks.ExecuteUpdateAsync(s => s.SetProperty(t => t.NextEligibleAtUtc, DateTime.UtcNow.AddMinutes(-1)));
         Assert.True(await tasks.TryStartTaskAsync(id));
-        if (replaced) await panel.Db.Accounts.ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 9007L));
+        var replacedId = replaced ? 7 : 8;
+        await panel.Db.Accounts.Where(a => a.Id == replacedId).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 9007L));
         var handler = new OpenCreationHandler();
         await handler.ExecuteAsync(new TaskHost((await tasks.GetTaskAsync(id))!, panel.Services), default);
         var task = (await tasks.GetTaskAsync(id))!;
@@ -370,9 +438,11 @@ public sealed partial class OpenApiTests
         {
             Assert.Equal("canceled", task.Status);
             Assert.Equal(0, panel.Groups.CreatedGroups);
-            Assert.Null(panel.Store.Authenticate(secret));
+            if (multiple) Assert.Equal(new[] { 8 }, panel.Store.Authenticate(secret)!.AccountIds);
+            else Assert.Null(panel.Store.Authenticate(secret));
             return;
         }
+        Assert.Equal(new[] { 7 }, panel.Store.Authenticate(secret)!.AccountIds);
         Assert.Equal(3007, JsonSerializer.Deserialize<OpenCreation>(task.Config!)!.TelegramId);
         await handler.ExecuteAsync(new TaskHost(task, panel.Services), default);
         Assert.Equal(1, panel.Groups.CreatedGroups);

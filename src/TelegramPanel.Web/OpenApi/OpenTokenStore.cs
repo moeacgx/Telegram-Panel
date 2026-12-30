@@ -16,10 +16,13 @@ internal sealed record OpenAccountIdentity(int Id, long UserId, string? Nickname
         : !string.IsNullOrWhiteSpace(Username) ? "@" + Username.Trim().TrimStart('@') : "未命名账号";
 }
 
+internal sealed record OpenAuthorization(OpenToken Token, IReadOnlyDictionary<int, OpenAccountIdentity> Accounts);
+internal sealed record OpenBindingChange(long Revision, string Reason);
+
 internal sealed record OpenToken(string Id, string Name, string Prefix, byte[] Digest, Dictionary<int, long>? Bindings,
     string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null,
     OpenMessageTarget[]? MessageTargets = null, OpenReplyPolicy? ReplyPolicy = null,
-    DateTime? ExpiresAtUtc = null, string? RevocationReason = null, long Revision = 0)
+    DateTime? ExpiresAtUtc = null, string? RevocationReason = null, long Revision = 0, OpenBindingChange? LastBindingChange = null)
 {
     [JsonIgnore]
     public int[] AccountIds => Bindings?.Keys.ToArray() ?? [];
@@ -27,16 +30,45 @@ internal sealed record OpenToken(string Id, string Name, string Prefix, byte[] D
     [JsonIgnore]
     public bool IsActive => RevokedAtUtc == null && (ExpiresAtUtc == null || ExpiresAtUtc > DateTime.UtcNow);
 
-    public string? IdentityError(IReadOnlyDictionary<int, OpenAccountIdentity> current)
+    public OpenToken CheckBindings(IReadOnlyDictionary<int, OpenAccountIdentity> current)
     {
-        if (Bindings is not { Count: > 0 }) return "旧令牌缺少授权账号的身份记录";
+        if (Bindings is not { Count: > 0 })
+            return this with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = "旧令牌缺少授权账号的身份记录" };
+
+        // 只保留原始身份，不能把复用同一面板编号的新账号带入授权。
+        var removed = new List<string>();
+        Dictionary<int, long>? kept = null;
         foreach (var (id, userId) in Bindings)
         {
-            if (userId <= 0) return $"授权账号 ID {id} 缺少原始身份记录";
-            if (!current.TryGetValue(id, out var account)) return $"授权账号 ID {id} 已删除或缺少 Telegram 用户 ID";
-            if (account.UserId != userId) return $"授权账号 ID {id} 的 Telegram 用户 ID 已变化";
+            if (userId <= 0) removed.Add($"账号 ID {id} 缺少原始身份记录");
+            else if (!current.TryGetValue(id, out var account)) removed.Add($"账号 ID {id} 已删除");
+            else if (account.UserId <= 0) removed.Add($"账号 ID {id} 缺少 Telegram 用户 ID");
+            else if (account.UserId != userId) removed.Add($"账号 ID {id} 的 Telegram 用户 ID 已变化");
+            else continue;
+            kept ??= new(Bindings);
+            kept.Remove(id);
         }
-        return null;
+        if (kept == null) return this;
+        var reason = string.Join("；", removed);
+        if (kept.Count == 0)
+            return this with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = reason };
+
+        var targets = MessageTargets?.Where(t => kept.ContainsKey(t.AccountId)).ToArray() ?? [];
+        var groups = targets.Any(t => t.GroupId.HasValue);
+        var direct = targets.Any(t => t.UserId != null);
+        var scopes = Scopes.Where(scope => scope switch
+        {
+            MessageScopes.Groups => groups,
+            MessageScopes.Direct => direct,
+            MessageScopes.Send or MessageScopes.Reply => groups || direct,
+            _ => true
+        }).ToArray();
+        return this with
+        {
+            Bindings = kept, Scopes = scopes, MessageTargets = targets.Length == 0 ? null : targets,
+            ReplyPolicy = scopes.Contains(MessageScopes.Reply) ? ReplyPolicy : null,
+            Revision = Revision + 1, LastBindingChange = new(Revision + 1, reason)
+        };
     }
 }
 internal sealed record OpenLog(DateTime TimeUtc, string TokenId, string Operation, int Status);
@@ -98,7 +130,7 @@ internal sealed class OpenTokenStore
                 tokens = _tokens.Select(t => new
                 {
                     t.Id, t.Name, t.Prefix, t.AccountIds, t.Scopes, t.CreatedAtUtc, t.RevokedAtUtc,
-                    t.ExpiresAtUtc, t.RevocationReason, t.Revision,
+                    t.ExpiresAtUtc, t.RevocationReason, t.Revision, lastBindingChange = t.LastBindingChange?.Reason,
                     messageTargets = t.MessageTargets?.Select(m => new OpenMessageTargetDto(m.AccountId, m.GroupId, m.UserId)).ToArray() ?? [],
                     t.ReplyPolicy,
                     lastUsedAtUtc = _lastUsed.TryGetValue(t.Id, out var time) ? time : (DateTime?)null
@@ -150,14 +182,14 @@ internal sealed class OpenTokenStore
         }
     }
 
-    public bool Revoke(string id, string reason = ManualRevocation, long? expectedRevision = null)
+    public bool Revoke(string id)
     {
         lock (_gate)
         {
             var token = _tokens.FirstOrDefault(t => t.Id == id);
-            if (token == null || (expectedRevision.HasValue && token.Revision != expectedRevision)) return false;
+            if (token == null) return false;
             if (token.RevokedAtUtc == null)
-                ReplaceToken(token with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = reason });
+                ReplaceToken(token with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = ManualRevocation });
             return true;
         }
     }
@@ -200,29 +232,50 @@ internal sealed class OpenTokenStore
     }
 
     internal static Task<Dictionary<int, OpenAccountIdentity>> ReadAccountsAsync(AppDbContext db, int[] ids, CancellationToken ct) =>
-        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id) && a.UserId > 0)
+        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id))
             .Select(a => new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username)
             {
                 CanOperate = a.IsActive && (a.Category == null || !a.Category.ExcludeFromOperations)
             }).ToDictionaryAsync(a => a.Id, ct);
 
-    // 手机号重新注册后面板会复用主键。旧令牌缺少身份快照时同样要求重新授权。
-    public async Task<Dictionary<int, OpenAccountIdentity>?> GetAuthorizedAccountsAsync(
-        OpenToken token, AppDbContext db, CancellationToken ct)
+    // 列表、编辑、调用和任务共用同一份核对结果。旧快照不能覆盖并发编辑或撤销。
+    public async Task<OpenToken?> ReconcileAsync(OpenToken token, IReadOnlyDictionary<int, OpenAccountIdentity> current, AppDbContext db)
     {
-        var current = await ReadAccountsAsync(db, token.AccountIds, ct);
-        if (token.IdentityError(current) is not { } reason)
-            return Active(token.Id)?.Revision == token.Revision ? current : null;
-        await RevokeAsync(token.Id, db, reason, token.Revision);
-        return null;
+        var updated = token.CheckBindings(current);
+        lock (_gate)
+        {
+            var stored = Editable(token.Id);
+            if (stored == null) return null;
+            if (stored.Revision != token.Revision)
+            {
+                // 并发请求核对出同一批失效账号时，复用已保存的结果。管理员的修改仍要重新鉴权。
+                if (stored.Revision == updated.Revision && stored.LastBindingChange?.Revision == stored.Revision
+                    && stored.AccountIds.SequenceEqual(updated.AccountIds)) return stored;
+                return null;
+            }
+            if (ReferenceEquals(updated, token)) return token;
+            ReplaceToken(updated);
+        }
+        var removed = updated.RevokedAtUtc.HasValue ? null : token.AccountIds.Except(updated.AccountIds).ToArray();
+        await OpenTaskOperations.CancelPendingAsync(db, token.Id, removed);
+        return updated;
     }
 
-    public async Task<bool> ValidateAsync(OpenToken token, AppDbContext db, CancellationToken ct) =>
-        await GetAuthorizedAccountsAsync(token, db, ct) != null;
-
-    public async Task<bool> RevokeAsync(string id, AppDbContext db, string reason = ManualRevocation, long? expectedRevision = null)
+    public async Task<OpenAuthorization?> AuthorizeAsync(OpenToken token, AppDbContext db, CancellationToken ct)
     {
-        if (!Revoke(id, reason, expectedRevision)) return false;
+        var current = await ReadAccountsAsync(db, token.AccountIds, ct);
+        var updated = await ReconcileAsync(token, current, db);
+        if (updated == null || Active(token.Id)?.Revision != updated.Revision) return null;
+        if (updated.Revision != token.Revision)
+        {
+            foreach (var id in token.AccountIds.Except(updated.AccountIds)) current.Remove(id);
+        }
+        return new(updated, current);
+    }
+
+    public async Task<bool> RevokeAsync(string id, AppDbContext db)
+    {
+        if (!Revoke(id)) return false;
         await OpenTaskOperations.CancelPendingAsync(db, id);
         return true;
     }

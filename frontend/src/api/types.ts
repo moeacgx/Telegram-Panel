@@ -985,6 +985,7 @@ export interface AccessTokenItem {
   createdAtUtc: string
   revokedAtUtc: string | null
   revocationReason?: string | null
+  lastBindingChange?: string | null
   expiresAtUtc?: string | null
   revision: number
   lastUsedAtUtc: string | null
