@@ -73,6 +73,31 @@ public sealed class ManualLoginProxyRoutingTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 一对一出口就绪后在登录响应前取消会回收临时出口(bool qr)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var cancel = new CancellationTokenSource();
+        var login = new CancelDuringLogin(fixture, cancel);
+        var pool = new TelegramApiProfilePool(fixture.Configuration);
+        var operation = qr
+            ? InvokeApiAsync("StartAccountQrLoginAsync",
+                new StartAccountQrLoginRequestDto(ProxyStrategy: "warp_per_account", AcceptWarpTerms: true),
+                login, fixture.AccountManagement, pool, fixture.Coordinator, fixture.Configuration, cancel.Token)
+            : InvokeApiAsync("StartAccountLoginAsync",
+                new StartAccountLoginRequestDto("12025550123", ProxyStrategy: "warp_per_account", AcceptWarpTerms: true),
+                login, fixture.AccountManagement, pool, fixture.Coordinator, fixture.Configuration, cancel.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+        Assert.True(login.LoginId > 0);
+        Assert.False(fixture.Coordinator.HasState(login.LoginId));
+        Assert.Single(fixture.ManagedWarp.Requests);
+        Assert.Single(fixture.ManagedWarp.Stopped);
+        Assert.Equal(1, fixture.ManagedWarp.ReleaseCount);
+    }
+
+    [Theory]
     [InlineData("CancelAccountQrLoginAsync")]
     [InlineData("ResetAccountLoginAsync")]
     public async Task 登录取消和重置清理失败返回结构化错误并可重试(string endpoint)
@@ -1555,6 +1580,28 @@ public sealed class ManualLoginProxyRoutingTests
         private sealed class ReleaseAction(Action action) : IDisposable
         {
             public void Dispose() => action();
+        }
+    }
+
+    private sealed class CancelDuringLogin(Fixture fixture, CancellationTokenSource cancel)
+        : AccountService(fixture.ClientPool, NullLogger<AccountService>.Instance, fixture.Configuration), IAccountService
+    {
+        public int LoginId { get; private set; }
+
+        Task<LoginResult> IAccountService.StartLoginAsync(int accountId, string phone,
+            AccountProxyResolution proxyResolution, TelegramLoginParameters login)
+        {
+            LoginId = accountId;
+            cancel.Cancel();
+            return Task.FromResult(new LoginResult(false, "code", null));
+        }
+
+        Task<QrLoginResult> IAccountService.StartQrLoginAsync(int loginId,
+            AccountProxyResolution proxyResolution, TelegramLoginParameters login)
+        {
+            LoginId = loginId;
+            cancel.Cancel();
+            return Task.FromResult(new QrLoginResult(false, loginId, "pending", null));
         }
     }
 

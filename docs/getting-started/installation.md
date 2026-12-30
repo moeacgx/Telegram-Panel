@@ -77,15 +77,17 @@ v1.31.87 起不再使用通用默认口令。Docker 默认文件为宿主机 `do
 ### 导入或登录前先选择账号出口
 
 导入账号、手机号登录和二维码登录会在第一条 Telegram 请求前要求选择代理出口、自动分配
-空闲轻量 WARP、创建一对一轻量 WARP、有效的全局代理或明确直连。登录、导入和账号绑定创建
-一对一轻量 WARP 时必须显式接受条款并通过出口检测。系统不会先用面板公网 IP 登录，再补绑代理。
+空闲轻量 WARP、创建一对一轻量 WARP、有效的全局代理或明确直连。使用前请先阅读并接受
+[Cloudflare WARP 条款](https://www.cloudflare.com/application/terms/)。v1.32.0 起，手机号和扫码登录
+选中“创建一对一 WARP”即可提交，导入和账号绑定仍须勾选。通过出口检测后才会连接 Telegram。
 选择“创建一对一轻量 WARP”时，批量 Zip 导入按压缩包内的相对路径区分账号，多选 Session
 导入按文件顺序区分；即使不同目录中都使用 `account.json` 或 `account.session`，每个成功导入的
 账号也会分别创建并绑定轻量 WARP 出口。
 
 普通 HTTP、SOCKS5、MTProxy 和 Resin 可直接在 **代理管理** 中添加。“一键创建 WARP”
-使用 Linux 镜像内置 wgcf＋wireproxy，无需额外 Compose 文件、Docker Socket 或每出口容器；出口名称
-可留空自动生成，一键创建入口会使用已接受的 WARP 条款。
+使用 Linux 镜像内置 wgcf＋wireproxy，无需额外 Compose 文件、Docker Socket 或每出口容器。
+v1.32.0 起可在弹窗中选择创建数量，默认为 1。可留空自动命名，也可填写名称前缀后按序号批量创建。
+列表显示每个出口的进度。遇到提交超时，请在原弹窗点“重试提交”。
 v1.31.82 起所有轻量出口与普通代理显示在同一列表，旧容器 WARP 已退役；旧安装必须先完成
 [升级前迁移](../deployment/wgcf-wireproxy.md)。完整使用说明见
 [代理管理与账号出口](../guides/proxy-management.md)。

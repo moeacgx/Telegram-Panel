@@ -349,7 +349,7 @@
         />
         <el-alert
           v-if="proxyDialog.strategy === 'warp_per_account'"
-          :title="`将创建 ${proxyDialog.accountIds.length} 个独立 WARP 代理，并逐一绑定账号`"
+          :title="`将创建 ${proxyDialog.accountIds.length} 个独立 WARP 代理，出口验证失败会自动重连，通过后逐一绑定账号。`"
           type="warning"
           :closable="false"
           show-icon
@@ -361,7 +361,8 @@
         </div>
       </el-form>
       <template #footer>
-        <el-button :disabled="proxyDialog.running" @click="proxyDialog.visible = false">取消</el-button>
+        <el-button v-if="waitingForWarp" type="danger" plain @click="cancelWarpRequest">取消后续绑定</el-button>
+        <el-button v-else :disabled="proxyDialog.running" @click="proxyDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="proxyDialog.running" :disabled="proxyDialog.loading && proxyDialog.strategy === 'existing'" @click="saveAccountProxy">应用</el-button>
       </template>
     </el-dialog>
@@ -702,6 +703,7 @@
 
 <script setup lang="ts">
 import { createRequestId } from '@/utils/requestId'
+import { useWarpRequest } from '@/utils/useWarpRequest'
 import { loginEmailDisplay } from '@/utils/loginEmailDisplay'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
@@ -910,6 +912,7 @@ const proxyDialog = reactive({
 })
 const proxyDialogProxyCount = computed(() => countEffectiveProxyLines(proxyDialog.proxyText))
 let accountProxyOperationToken = 0
+const { waitingForWarp, cancelWarpRequest, runWarpRequest } = useWarpRequest()
 const warpAvailable = computed(() => Boolean(
   warpStatus.value?.available,
 ))
@@ -1669,27 +1672,30 @@ async function saveAccountProxy() {
       proxyText: strategy === 'proxy_per_account' ? proxyDialog.proxyText : null,
     }
     if (accountIds.length === 1 && strategy !== 'proxy_per_account') {
-      const result = await panelApi.setAccountProxy(accountIds[0], {
+      const result = await runWarpRequest(strategy, signal => panelApi.setAccountProxy(accountIds[0], {
         ...payload,
         expectedProxyId,
         expectedUseGlobalProxy,
-      })
+      }, signal))
       if (operationToken !== accountProxyOperationToken) return
-      const item = result.items[0]
-      if (!item?.success) {
-        ElMessage.error(item?.error || item?.summary || '代理切换失败')
-        return
+      if (result) {
+        const item = result.items[0]
+        if (!item?.success) {
+          ElMessage.error(item?.error || item?.summary || '代理切换失败')
+          return
+        }
+        ElMessage.success(item.summary || '代理已切换')
       }
-      ElMessage.success(item.summary || '代理已切换')
+      // 取消可能与服务端提交同时发生，回读账号的实际绑定。
       proxyDialog.visible = false
       await load()
       return
     }
 
-    const result = await panelApi.batchSetAccountProxy(accountIds, payload)
+    const result = await runWarpRequest(strategy, signal => panelApi.batchSetAccountProxy(accountIds, payload, signal))
     if (operationToken !== accountProxyOperationToken) return
     proxyDialog.visible = false
-    showBatchResult('批量切换代理完成', result)
+    if (result) showBatchResult('批量切换代理完成', result)
     await load()
   } finally {
     if (operationToken === accountProxyOperationToken) proxyDialog.running = false
@@ -2279,7 +2285,10 @@ onMounted(async () => {
   proxyStatusTimer = window.setInterval(refreshProxyStatuses, 30_000)
   await Promise.all([loadCategories(), load()])
 })
-onBeforeUnmount(() => window.clearInterval(proxyStatusTimer))
+onBeforeUnmount(() => {
+  accountProxyOperationToken++
+  window.clearInterval(proxyStatusTimer)
+})
 </script>
 
 <style scoped>

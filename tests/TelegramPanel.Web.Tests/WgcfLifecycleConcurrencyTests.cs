@@ -392,6 +392,100 @@ public sealed class WgcfLifecycleConcurrencyTests
     }
 
     [Fact]
+    public async Task 批量创建按顺序命名且并发重试只入队一次()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var requests = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString()).ToArray();
+        var batches = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+            f.Service.CreateBatchAsync(requests, " 出口 ", true, default))));
+        var queue = f.Field<Channel<string>>("_queue").Reader;
+        var profiles = requests.Select(WgcfWarpService.ProfileFor).ToArray();
+        foreach (var batch in batches)
+        {
+            Assert.Equal(new[] { "出口-01", "出口-02", "出口-03" }, batch.Select(x => x.Name));
+            Assert.Equal(profiles, batch.Select(x => x.Profile));
+            Assert.All(batch, x => Assert.Equal("creating", x.Phase));
+        }
+        foreach (var expected in profiles)
+        {
+            Assert.True(queue.TryRead(out var queued));
+            Assert.Equal(expected, queued);
+        }
+        Assert.False(queue.TryRead(out _));
+        Assert.Equal(4, (await f.Service.ListAsync(default)).Profiles.Count);
+    }
+
+    [Fact]
+    public async Task 批量校验失败时整批拒绝且不会先写入前面的有效请求()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var id = Guid.NewGuid();
+        var first = id.ToString();
+        var second = Guid.NewGuid().ToString();
+        Task Create(string[] ids, string name = "", bool accept = true) =>
+            f.Service.CreateBatchAsync(ids, name, accept, default);
+        await Assert.ThrowsAsync<ArgumentException>(() => Create([]));
+        await Assert.ThrowsAsync<ArgumentException>(() => Create(new string[101]));
+        await Assert.ThrowsAsync<ArgumentException>(() => Create([first, "错误编号"]));
+        await Assert.ThrowsAsync<ArgumentException>(() => Create([first, id.ToString("N")]));
+        await Assert.ThrowsAsync<ArgumentException>(() => Create([first, second], new string('名', 78)));
+        await Assert.ThrowsAsync<ArgumentException>(() => Create([first, second], accept: false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Create([first, f.Profile[4..]], "重名"));
+        var capacity = Enumerable.Range(0, 100).Select(_ => Guid.NewGuid().ToString()).ToArray();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Create(capacity));
+        Assert.Single((await f.Service.ListAsync(default)).Profiles);
+        Assert.False(f.Field<Channel<string>>("_queue").Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task 批量重试只补齐缺项且达到上限后仍能回读原档案()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Service.DeleteAsync(f.Profile, default);
+        var ids = Enumerable.Range(0, 100).Select(_ => Guid.NewGuid().ToString()).ToArray();
+        await f.Service.CreateAsync(ids[0], "节点-001", true, default);
+        var result = await f.Service.CreateBatchAsync(ids, "节点", true, default);
+        Assert.Equal(100, result.Count);
+        Assert.Equal("节点-001", result[0].Name);
+        Assert.Equal("节点-100", result[^1].Name);
+        var again = await f.Service.CreateBatchAsync(ids, "节点", true, default);
+        Assert.Equal(result.Select(x => x.Profile), again.Select(x => x.Profile));
+        var queue = f.Field<Channel<string>>("_queue").Reader;
+        foreach (var item in result)
+        {
+            Assert.True(queue.TryRead(out var id));
+            Assert.Equal(item.Profile, id);
+        }
+        Assert.False(queue.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task 专属出口正式绑定再解绑后能自动分配且重启保留运行意图()
+    {
+        await using var f = await Fixture.CreateAsync("telegram-panel.internal.reuse");
+        await using var scope = f.Provider.CreateAsyncScope();
+        var management = scope.ServiceProvider.GetRequiredService<ProxyManagementService>();
+        var proxy = await management.TestAsync((await f.ProxyAsync()).Id);
+        var binding = new AccountProxyBindingInput("existing", proxy.Id);
+        await management.BindAccountsAsync([999], binding);
+        Assert.Null((await f.ProxyAsync()).FirstBoundAtUtc);
+        Assert.False((await f.Service.ListAsync(default)).Profiles.Single().PoolEligible);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.AcquireAsync(proxy.Id));
+
+        var (account, _) = await f.BindAsync();
+        await management.BindAccountsAsync([account.Id], binding);
+        Assert.NotNull((await f.ProxyAsync()).FirstBoundAtUtc);
+        Assert.False((await f.Service.ListAsync(default)).Profiles.Single().PoolEligible);
+        await management.BindAccountsAsync([account.Id], new AccountProxyBindingInput("direct"));
+        await f.RestoreEntryAsync(default);
+        Assert.False(f.PersistedStopRequested());
+        Assert.True((await f.Service.ListAsync(default)).Profiles.Single().PoolEligible);
+        using var lease = await f.Service.AcquireAsync(proxy.Id);
+        Assert.Equal(proxy.Id, lease.Proxy.Id);
+        Assert.False((await f.Service.ListAsync(default)).Profiles.Single().PoolEligible);
+    }
+
+    [Fact]
     public async Task 百份边界并发新建只允许一个且原请求可重试()
     {
         await using var f = await Fixture.CreateAsync();
@@ -802,6 +896,239 @@ public sealed class WgcfLifecycleConcurrencyTests
     }
 
     [Fact]
+    public async Task 首连连续失败时独占同一出口重连到成功且不堵塞其它档案()
+    {
+        const string request = "telegram-panel.internal.login.retry";
+        await using var f = await Fixture.CreateAsync(request);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        var original = await f.ProxyAsync();
+        var other = await f.AddReadyCandidateAsync(timeout.Token);
+        var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        f.Probe.OnProbe = async proxy =>
+        {
+            if (proxy.Id == other.Id) return await Probe.Success();
+            Assert.Equal(original.Id, proxy.Id);
+            if (++attempts == 2)
+            {
+                retryStarted.SetResult();
+                await allowRetry.Task.WaitAsync(timeout.Token);
+            }
+            return attempts <= 4 ? await Probe.Failure() : await Probe.Success("203.0.113.96");
+        };
+
+        var worker = f.ProcessQueueAsync(timeout.Token);
+        var provision = f.Service.ProvisionAsync("首连出口", request, true, timeout.Token);
+        try
+        {
+            await retryStarted.Task.WaitAsync(timeout.Token);
+            var pending = (await f.Service.ListAsync(timeout.Token)).Profiles.Single(x => x.ProxyId == original.Id);
+            Assert.Equal("verifying", pending.Phase);
+            Assert.False(pending.ShareEligible);
+            Assert.False(pending.PoolEligible);
+            Assert.False(provision.IsCompleted);
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            Assert.Equal(2, attempts);
+
+            // 首连探针等待期间，另一份档案可以走完同一条创建队列。
+            await f.Service.ResumeAsync(other.ManagedWgcfProfile!, timeout.Token);
+            while ((await f.Service.ListAsync(timeout.Token)).Profiles.Single(x => x.ProxyId == other.Id).Phase == "creating")
+                await Task.Delay(10, timeout.Token);
+            var ready = (await f.Service.ListAsync(timeout.Token)).Profiles.Single(x => x.ProxyId == other.Id);
+            Assert.Equal("ready", ready.Phase);
+
+            allowRetry.SetResult();
+            using var lease = await provision;
+            Assert.Equal(original.Id, lease.Proxy.Id);
+            Assert.Equal("203.0.113.96", lease.Proxy.EgressIp);
+            Assert.Equal("ok", lease.Proxy.TestStatus);
+            Assert.Equal("ready", f.PersistedPhase());
+            Assert.Equal(request, f.PersistedRequestId());
+            Assert.Equal(new[] { "provision", "provision", "restart", "restart" }, f.Commands);
+            Assert.True(f.Provider.GetRequiredService<TemporaryWarpClaimStore>().OwnsManagedProfile(f.Profile, lease.ClaimToken));
+        }
+        finally
+        {
+            timeout.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker);
+        }
+    }
+
+    [Fact]
+    public async Task 取消重试中的首连会停止临时出口并释放租约()
+    {
+        const string request = "telegram-panel.internal.import.cancel-retry";
+        await using var f = await Fixture.CreateAsync(request);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        f.Probe.OnProbe = _ => Probe.Failure();
+        var worker = f.ProcessQueueAsync(timeout.Token);
+        try
+        {
+            var provision = f.Service.ProvisionAsync("取消首连", request, true, cancellation.Token);
+            while (f.PersistedPhase() != "verifying") await Task.Delay(10, timeout.Token);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provision);
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            Assert.Equal("stopped", f.PersistedPhase());
+            Assert.False((await f.ProxyAsync()).IsEnabled);
+            Assert.False(f.Provider.GetRequiredService<TemporaryWarpClaimStore>().IsManagedProfileClaimed(f.Profile));
+            Assert.Equal(new[] { "provision", "stop" }, f.Commands);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 网页出口重启后仍续验且快速巡检跳过健康出口和已停止出口(bool maintenance)
+    {
+        await using var f = await Fixture.CreateAsync(resources: new()
+        {
+            ["Proxy:Egress:Maintenance:Enabled"] = maintenance.ToString()
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var other = await f.AddReadyCandidateAsync(timeout.Token);
+        var attempts = 0;
+        var healthyProbes = 0;
+        f.Probe.OnProbe = proxy =>
+        {
+            if (proxy.Id == other.Id)
+            {
+                Interlocked.Increment(ref healthyProbes);
+                return Probe.Success();
+            }
+            return ++attempts <= 4 ? Probe.Failure() : Probe.Success("203.0.113.72");
+        };
+        var worker = f.ProcessQueueAsync(timeout.Token);
+        try
+        {
+            await f.Service.ResumeAsync(f.Profile, timeout.Token);
+            while (f.PersistedPhase() == "creating") await Task.Delay(10, timeout.Token);
+            await f.WaitQueueCleanupAsync(timeout.Token);
+            Assert.Equal("verifying", f.PersistedPhase());
+            await f.RestoreEntryAsync(timeout.Token);
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            Assert.Equal("verifying", f.PersistedPhase());
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            var result = (await f.Service.ListAsync(timeout.Token)).Profiles.Single(p => p.Profile == f.Profile);
+            Assert.Equal("ready", result.Phase);
+            Assert.Equal("203.0.113.72", result.EgressIp);
+            Assert.True(result.PoolEligible);
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            Assert.Equal(5, attempts);
+            Assert.Equal(0, healthyProbes);
+            Assert.Equal(new[] { "provision", "restart", "restart" }, f.Commands);
+
+            f.Probe.OnProbe = _ => Probe.Failure();
+            await f.Service.SetEnabledAsync(f.Profile, true, timeout.Token);
+            Assert.Equal("verifying", f.PersistedPhase());
+            await f.Service.SetEnabledAsync(f.Profile, false, timeout.Token);
+            await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+            Assert.Equal("stopped", f.PersistedPhase());
+            Assert.Equal("stop", f.Commands.Last());
+        }
+        finally
+        {
+            timeout.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker);
+        }
+    }
+
+    [Fact]
+    public async Task 空闲出口重连后复测期间手动停止优先于迟到的成功结果()
+    {
+        await using var f = await Fixture.CreateAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var probes = 0;
+        f.Probe.OnProbe = async _ =>
+        {
+            if (++probes < 3) return await Probe.Failure();
+            await f.Service.SetEnabledAsync(f.Profile, false, timeout.Token);
+            return await Probe.Success();
+        };
+        await f.Service.SetEnabledAsync(f.Profile, true, timeout.Token);
+        await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+        await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+
+        Assert.Equal(3, probes);
+        Assert.Equal(new[] { "start", "restart", "stop" }, f.Commands);
+        Assert.Equal("stopped", f.PersistedPhase());
+        var proxy = await f.ProxyAsync();
+        Assert.False(proxy.IsEnabled);
+        Assert.Null(proxy.EgressIp);
+    }
+
+    [Fact]
+    public async Task 重连命令暂时失败保留原档案且手动检测通过后结束重试()
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Probe.OnProbe = _ => Probe.Failure();
+        await f.Service.SetEnabledAsync(f.Profile, true, default);
+        f.FailRestart = true;
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        Assert.Equal("verifying", f.PersistedPhase());
+        f.FailRestart = false;
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        Assert.Equal("verifying", f.PersistedPhase());
+        f.Probe.OnProbe = _ => Probe.Success();
+        var verified = await f.Service.TestAsync(f.Profile, default);
+        Assert.True(verified.PoolEligible);
+        Assert.Equal("ready", verified.Phase);
+        Assert.NotNull(verified.LastTestedAtUtc);
+        Assert.Equal((await f.ProxyAsync()).LastTestedAtUtc, verified.LastTestedAtUtc);
+        Assert.Equal(1, verified.LastLatencyMs);
+        f.Probe.OnProbe = _ => Probe.Failure();
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        Assert.Equal("ok", (await f.ProxyAsync()).TestStatus);
+        Assert.Equal(new[] { "start", "restart", "restart" }, f.Commands);
+    }
+
+    [Fact]
+    public async Task 旧版已就绪但首检失败的空闲出口会复测重连并进入空闲池()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var attempts = 0;
+        f.Probe.HttpHealthy = true;
+        f.Probe.OnProbe = _ => ++attempts <= 2 ? Probe.Failure() : Probe.Success();
+        var initial = await f.Service.TestAsync(f.Profile, default);
+        Assert.Equal("ready", initial.Phase);
+        Assert.False(initial.PoolEligible);
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        var restored = Assert.Single((await f.Service.ListAsync(default)).Profiles);
+        Assert.Equal(initial.ProxyId, restored.ProxyId);
+        Assert.True(restored.PoolEligible);
+        Assert.Equal(new[] { "restart" }, f.Commands);
+    }
+
+    [Fact]
+    public async Task 存量失败出口快速复检遵守开关并在成功后退出快检()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var (account, proxy) = await f.BindAsync();
+        f.Probe.OnProbe = _ => Probe.Failure();
+        await f.Service.TestAsync(f.Profile, default);
+        var probes = 0;
+        f.Probe.OnProbe = _ => ++probes == 1 ? Probe.Failure() : Probe.Success();
+        f.Configuration["Proxy:Egress:Maintenance:Enabled"] = "false";
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        Assert.Equal(0, probes);
+        f.Configuration["Proxy:Egress:Maintenance:Enabled"] = "true";
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        Assert.Equal(2, probes);
+        Assert.Equal(new[] { "restart" }, f.Commands);
+        Assert.Equal("ok", (await f.ProxyAsync()).TestStatus);
+        Assert.Equal(new[] { account.Id }, f.Pool.Removed);
+        Assert.Equal(proxy.Id, account.ProxyId);
+    }
+
+    [Fact]
     public async Task 取消排队的首连会停止并保留材料且后到任务不重新启动()
     {
         var request = "telegram-panel.internal.import.fixture";
@@ -964,6 +1291,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         public EmptyPool Pool { get; } = new();
         public List<string> Commands { get; } = new();
         public bool FailDelete { get; set; }
+        public bool FailRestart { get; set; }
         private string Root => Path.Combine(_directory, "wgcf-warp");
 
         public static async Task<Fixture> CreateAsync(string? internalRequest = null, Dictionary<string, string?>? resources = null,
@@ -1000,6 +1328,7 @@ public sealed class WgcfLifecycleConcurrencyTests
                     ct.ThrowIfCancellationRequested();
                     var command = args.First();
                     f.Commands.Add(command);
+                    if (command == "restart" && f.FailRestart) throw new IOException("模拟重连失败");
                     // provision 复用既有材料，不修改启停意图；start/stop 模拟运行器确认。
                     if (command is "start" or "stop" or "restart") f.WriteRuntime(command != "stop");
                     if (command == "delete")
@@ -1107,6 +1436,7 @@ public sealed class WgcfLifecycleConcurrencyTests
             var profile = (await Service.CreateAsync(Guid.NewGuid().ToString(), "后续可领取出口", true, ct)).Profile;
             Assert.True(Field<Channel<string>>("_queue").Reader.TryRead(out _));
             Directory.CreateDirectory(Path.Combine(Root, profile));
+            File.Copy(Path.Combine(Root, Profile, "proxy-auth.json"), Path.Combine(Root, profile, "proxy-auth.json"));
             WriteRuntime(true, profile: profile, port: port);
             PersistPhase("ready", profile: profile);
             await using var scope = Provider.CreateAsyncScope();

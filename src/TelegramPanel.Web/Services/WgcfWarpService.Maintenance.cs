@@ -143,14 +143,23 @@ public sealed partial class WgcfWarpService
     private static EgressProbeResult TelegramFailure() =>
         new(false, null, null, null, null, null, null, DateTime.UtcNow, "轻量 WARP 无法连接 Telegram");
 
-    internal async Task MaintainEgressAsync(CancellationToken ct)
+    internal async Task MaintainEgressAsync(CancellationToken ct, bool failedOnly = false)
     {
         if (_entries.IsEmpty) return;
 
+        // 新建或显式启用的出口需要完成首次验证，即使管理员关闭了存量代理巡检。
+        var verifying = _entries.Values.Where(entry => entry.Phase == "verifying")
+            .Select(entry => entry.Profile).ToArray();
+        var enabled = ProxyEgressMaintenanceOptions.From(_configuration).Enabled;
+        if (!enabled && verifying.Length == 0) return;
+
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var proxies = await db.OutboundProxies.AsNoTracking()
-            .Where(x => x.IsEnabled && x.ManagedWgcfProfile != null && x.Kind == OutboundProxyKinds.WireGuardWarp)
+        var query = db.OutboundProxies.AsNoTracking()
+            .Where(x => x.IsEnabled && x.ManagedWgcfProfile != null && x.Kind == OutboundProxyKinds.WireGuardWarp);
+        if (!enabled || failedOnly)
+            query = query.Where(x => (enabled && x.TestStatus == "fail") || verifying.Contains(x.ManagedWgcfProfile!));
+        var proxies = await query
             .OrderBy(x => x.LastTestedAtUtc)
             .Select(x => new { Proxy = x, Bound = x.Accounts.Any() })
             .ToListAsync(ct);
@@ -171,15 +180,19 @@ public sealed partial class WgcfWarpService
         });
     }
 
-    private async Task MaintainProxyAsync(OutboundProxy proxy, bool bound, CancellationToken ct)
+    private async Task MaintainProxyAsync(OutboundProxy proxy, bool bound, CancellationToken ct, string? firstUseToken = null)
     {
         var profile = proxy.ManagedWgcfProfile!;
-        if (!_entries.TryGetValue(profile, out var entry) || entry.Phase != "ready" || entry.StopRequested
-            || entry.Deleting || _claims.IsManagedProfileClaimed(profile) || _pendingTemporary.ContainsKey(profile))
+        var firstUse = _claims.OwnsManagedProfile(profile, firstUseToken);
+        if (!_entries.TryGetValue(profile, out var entry) || entry.Phase is not ("ready" or "verifying")
+            || entry.StopRequested || entry.Deleting)
             return;
+        if (!firstUse && (_claims.IsManagedProfileClaimed(profile) || _pendingTemporary.ContainsKey(profile))) return;
 
         var state = ToDto(entry, proxy);
-        if (!state.Desired || (entry.Temporary && !bound && !state.IsGlobal && proxy.FirstBoundAtUtc == null)) return;
+        if (!state.Desired) return;
+        if (entry.Temporary && !firstUse && !bound && !state.IsGlobal && proxy.FirstBoundAtUtc == null
+            && entry.Phase != "verifying") return;
 
         await using var scope = _scopes.CreateAsyncScope();
         var probe = scope.ServiceProvider.GetRequiredService<IProxyEgressProbeService>();
@@ -187,33 +200,55 @@ public sealed partial class WgcfWarpService
         var probeKey = $"telegram_panel_probe_{proxy.Id}";
         var previousIp = proxy.EgressIp;
         var result = await CheckExitAsync(state.Runtime);
-        if (!result.Success)
+        // 已有失败记录的出口本轮已是复测。健康出口仍需两次失败才发布故障。
+        if (!result.Success && proxy.TestStatus != "fail")
         {
             await Task.Delay(TimeSpan.FromSeconds(3), ct);
             state = ToDto(entry, proxy);
-            if (!state.Desired || _claims.IsManagedProfileClaimed(profile)) return;
+            if (!state.Desired || (!firstUse && _claims.IsManagedProfileClaimed(profile))) return;
             result = await CheckExitAsync(state.Runtime);
         }
 
-        // 监督器自行处理退出和退避。普通连通性只能阻止 Trace 单点异常导致的误重连。
+        // 尚未交付的新出口直接重连。已有线路先排除 Trace 单点异常，避免打断在线账号。
         var restart = !result.Success && state.Runtime is ("listening" or "starting");
-        if (restart && state.Runtime == "listening" && result.WarpStatus != "off")
+        // 旧版首次检测失败也会写入 ready。对从未绑定的闲置出口，已有失败记录再复测失败时同样原地重连。
+        var newExit = !bound && !state.IsGlobal && proxy.FirstBoundAtUtc == null
+            && (entry.Phase == "verifying" || proxy.TestStatus == "fail");
+        if (restart && !newExit && state.Runtime == "listening" && result.WarpStatus != "off")
             restart = !(await probe.ProbeProxyHealthAsync(proxy, probeKey, ct)).Success;
 
-        // 先探测再短暂占用，正常出口巡检期间仍可登录、绑定和启停。重连则独占至复测结束。
-        using var claim = _claims.TryClaimManagedProfile(profile);
-        if (claim == null || !_entries.TryGetValue(profile, out var current) || !ReferenceEquals(entry, current))
+        // 先探测再占用，正常出口巡检期间仍可登录、绑定和启停。已有线路重连时独占至复测结束。
+        using var claim = firstUse ? null : _claims.TryClaimManagedProfile(profile);
+        if ((!firstUse && claim == null) || !_entries.TryGetValue(profile, out var current) || !ReferenceEquals(entry, current))
             return;
-        if (!await service.TrySaveProbeAsync(proxy, result, ct) || !restart || !_supervisorReady) return;
+        if (!await service.TrySaveProbeAsync(proxy, result, ct)) return;
+        CompleteVerification(entry, proxy);
+        if (!restart || !_supervisorReady) return;
 
         var guard = scope.ServiceProvider.GetService<IWarpProxyUsageGuard>();
         using var maintenance = guard?.TryAcquireMaintenance(proxy.Id);
         if (guard != null && maintenance == null) return;
 
-        await RestartTunnelAsync(profile, ct);
-        await service.ReleaseManagedWgcfClientsAsync(proxy.Id, ct);
+        try
+        {
+            await RestartTunnelAsync(profile, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is (InvalidOperationException or IOException or OperationCanceledException))
+        {
+            _logger.LogWarning("轻量 WARP 代理 {ProxyId} 重连尚未就绪，将继续复检", proxy.Id);
+            return;
+        }
+        if (newExit && !firstUse)
+        {
+            // 尚未交付的空闲出口在复测期间允许用户停止。复用手动检测的档案和版本校验，丢弃迟到结果。
+            claim!.Dispose();
+            await TestProxyAsync(profile, ct);
+            return;
+        }
+        if (!firstUse) await service.ReleaseManagedWgcfClientsAsync(proxy.Id, ct);
         var verified = await probe.ProbeProxyAsync(proxy, probeKey, ct);
         if (!await service.TrySaveProbeAsync(proxy, verified, ct)) return;
+        CompleteVerification(entry, proxy);
         if (!verified.Success)
             _logger.LogWarning("轻量 WARP 代理 {ProxyId} 重连后出口仍不可用", proxy.Id);
         else if (previousIp != null && previousIp != verified.Ip)

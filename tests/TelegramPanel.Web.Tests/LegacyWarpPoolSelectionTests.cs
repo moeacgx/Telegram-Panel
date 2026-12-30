@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using TelegramPanel.Core.Models;
+using TelegramPanel.Core.Services.Proxy;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Web.Components.Pages;
 using TelegramPanel.Web.Services;
@@ -41,16 +42,15 @@ public sealed class LegacyWarpPoolSelectionTests
             pageType.GetProperty("Configuration", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(page, configuration);
             SetField(page, "proxyStrategy", "warp_pool");
-            SetField(page, "proxyOptions", new List<OutboundProxy>
+            SetField(page, "proxyOptions", new List<ProxyManagementService.ProxyListItem>
             {
-                new()
+                new(new OutboundProxy
                 {
                     Id = scenario == "mismatch" ? 18 : 17, IsEnabled = true, TestStatus = "ok", EgressIp = "1.2.3.4",
                     Kind = scenario == "legacy" ? OutboundProxyKinds.Warp : OutboundProxyKinds.WireGuardWarp,
                     ManagedWgcfProfile = scenario == "legacy" ? null : "web-ready",
-                    WarpProfile = scenario == "legacy" ? new WarpProfile { DesiredEnabled = true, Status = "active" } : null,
-                    Accounts = scenario == "bound" ? new List<Account> { new() } : new List<Account>()
-                }
+                    WarpProfile = scenario == "legacy" ? new WarpProfile { DesiredEnabled = true, Status = "active" } : null
+                }, scenario == "bound" ? 1 : 0)
             });
             var profiles = scenario is "legacy" or "missing"
                 ? Array.Empty<WgcfProfileDto>()
@@ -93,14 +93,14 @@ public sealed class LegacyWarpPoolSelectionTests
                 new WgcfProfileDto("web-ready", "共享出口", "ready", true, true, true,
                     "listening", 17, 2, "ok", "1.2.3.4", null) { ShareEligible = true }
             }));
-            SetField(page, "proxyOptions", new List<OutboundProxy>
+            SetField(page, "proxyOptions", new List<ProxyManagementService.ProxyListItem>
             {
-                new()
+                new(new OutboundProxy
                 {
                     Id = 17, IsEnabled = true,
                     Kind = kind == "managed" ? OutboundProxyKinds.WireGuardWarp : kind,
                     ManagedWgcfProfile = kind == "managed" ? "web-ready" : null
-                }
+                }, 2)
             });
 
             Assert.Equal(expected, GetProperty<IEnumerable<OutboundProxy>>(page, "ExistingProxyOptions").Any());

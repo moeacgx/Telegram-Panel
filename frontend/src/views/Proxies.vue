@@ -348,7 +348,7 @@
         <el-table-column label="状态" min-width="150">
           <template #default="{ row }">
             <template v-if="row.wgcfProfile">
-              <el-tag :type="row.wgcfProfile.phase === 'failed' ? 'danger' : row.wgcfProfile.phase === 'ready' ? 'success' : 'info'" size="small">{{ wgcfPhaseLabel(row.wgcfProfile) }}</el-tag>
+              <el-tag :type="wgcfPhaseType(row.wgcfProfile)" size="small">{{ wgcfPhaseLabel(row.wgcfProfile) }}</el-tag>
               <div class="cell-sub">{{ wgcfRuntimeLabel(row.wgcfProfile.runtime) }}</div>
               <div class="cell-sub">{{ row.wgcfProfile.desired ? '期望运行' : '期望停止' }}</div>
             </template>
@@ -420,7 +420,7 @@
                   <el-dropdown-item v-if="row.wgcfProfile.phase === 'failed'" :icon="RefreshRight" :disabled="wgcfUnavailable(row.wgcfProfile)" aria-label="继续创建此出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'resume')"><div>继续创建此出口</div></el-dropdown-item>
                   <el-dropdown-item v-else-if="!row.wgcfProfile.desired" :icon="VideoPlay" :disabled="wgcfUnavailable(row.wgcfProfile) || !row.wgcfProfile.generated || row.wgcfProfile.phase === 'creating'" aria-label="启动出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'start')"><div>启动出口</div></el-dropdown-item>
                   <el-dropdown-item v-else :icon="SwitchButton" :disabled="wgcfUnavailable(row.wgcfProfile) || proxyIsUsed(row) || row.wgcfProfile.phase === 'creating'" aria-label="停止出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'stop')"><div>停止出口<small v-if="proxyIsUsed(row)" class="proxy-menu-reason">请先解绑账号，并停用或切换全局代理</small></div></el-dropdown-item>
-                  <el-dropdown-item :icon="Connection" :disabled="wgcfUnavailable(row.wgcfProfile) || !row.wgcfProfile.desired || row.wgcfProfile.runtime !== 'listening' || row.wgcfProfile.phase !== 'ready'" aria-label="检测出口 IP" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'test')"><div>检测出口 IP</div></el-dropdown-item>
+                  <el-dropdown-item :icon="Connection" :disabled="!!testSkipReason(row)" aria-label="检测出口 IP" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'test')"><div>检测出口 IP</div></el-dropdown-item>
                   <el-dropdown-item v-if="row.id > 0" :icon="User" aria-label="已绑定账号" @click="boundAccountsDialog?.open(row)">已绑定账号（{{ row.accountCount || 0 }}）</el-dropdown-item>
                   <el-dropdown-item :icon="CirclePlus" :disabled="wgcfUnavailable(row.wgcfProfile) || !wgcfWarpPanel?.canBind(row.wgcfProfile)" aria-label="添加绑定账号" @click="wgcfWarpPanel?.openBind(row.wgcfProfile)"><div>添加绑定账号</div></el-dropdown-item>
                   <el-dropdown-item divided :icon="Delete" :disabled="!!proxyDeleteReason(row)" aria-label="删除出口" @click="removeProxy(row)"><div>删除出口<small v-if="proxyDeleteReason(row)" class="proxy-menu-reason">{{ proxyDeleteReason(row) }}</small></div></el-dropdown-item>
@@ -1173,7 +1173,7 @@ function testSkipReason(proxy: ProxyTableRow) {
   if (testingIds.has(proxy.id) || deletingIds.has(proxy.id)) return '正在操作'
   if (proxy.managedWgcfProfile) {
     const profile = proxy.wgcfProfile
-    if (!profile || wgcfUnavailable(profile) || profile.phase !== 'ready' || !profile.desired || profile.runtime !== 'listening')
+    if (!profile || wgcfUnavailable(profile) || !['ready', 'verifying'].includes(profile.phase) || !profile.desired || profile.runtime !== 'listening')
       return '轻量出口尚未就绪'
   }
   return ''
@@ -1736,6 +1736,12 @@ function updateWgcfState(status: WgcfRuntimeStatus | null, error: string) {
 
 function wgcfUnavailable(profile: WgcfProfile) {
   return deletingProfiles.has(profile.profile) || (wgcfWarpPanel.value?.operationUnavailable(profile) ?? true)
+}
+
+function wgcfPhaseType(profile: WgcfProfile) {
+  if (profile.phase === 'failed') return 'danger'
+  if (profile.phase === 'verifying' || profile.testStatus === 'fail') return 'warning'
+  return profile.phase === 'ready' ? 'success' : 'info'
 }
 
 function wgcfBusy(profile: WgcfProfile) {
