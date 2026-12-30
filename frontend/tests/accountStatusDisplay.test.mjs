@@ -150,7 +150,13 @@ test('导入和登录页使用服务端有效 API 状态', () => {
 
 test('系统设置内管理 Telegram API 池和内置官方 API', () => {
   assert.match(settingsSource, /内置官方 API 固定在最顶上/)
-  assert.match(settingsSource, /telegram\.officialApiEnabled/)
+  assert.match(settingsSource, /v-for="\(profile, index\) in apiCards"/)
+  assert.match(settingsSource, /:aria-expanded="expandedApis.has\(profile\)" @click="toggleApi\(profile\)"/)
+  assert.match(settingsSource, /<el-switch v-model="profile.enabled" [^>]*@click\.stop/)
+  assert.match(settingsSource, /model-value="已内置" readonly/)
+  assert.match(settingsSource, /@click="expandedApis.delete\(profile\)">收起/)
+  assert.match(settingsSource, /@click="expandedApis.clear\(\)">全部闭合/)
+  assert.match(settingsSource, /@click="expandAllApis">全部展开/)
   assert.match(settingsSource, /profiles: telegram\.profiles/)
   assert.doesNotMatch(settingsSource, /改用内置官方 API/)
 })

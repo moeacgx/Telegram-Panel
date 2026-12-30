@@ -39,6 +39,19 @@
         <el-table-column label="Key" min-width="180" prop="key" />
         <el-table-column label="名称" min-width="180" prop="name" />
         <el-table-column label="Family" width="120" prop="family" />
+        <el-table-column label="当前匹配的可用 API" min-width="250">
+          <template #default="{ row }">
+            <template v-if="row.matchingApis?.length">
+              <div v-for="(api, index) in row.matchingApis" :key="index">
+                {{ api.name }} · ApiId {{ api.apiId }}
+              </div>
+            </template>
+            <el-space v-else wrap>
+              <el-tag type="warning" size="small">暂无匹配 API</el-tag>
+              <el-link type="primary" @click="$router.push('/telegram-api')">前往 Telegram API 设置</el-link>
+            </el-space>
+          </template>
+        </el-table-column>
         <el-table-column label="设备参数" min-width="260">
           <template #default="{ row }">
             <div class="cell-main">{{ row.deviceModel }}</div>

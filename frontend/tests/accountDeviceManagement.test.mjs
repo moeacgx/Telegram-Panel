@@ -30,7 +30,7 @@ test('账号详情只读展示五项实际设备参数，编辑备注不提交�
   assert.doesNotMatch(accountsSource, /deviceProfileKey:|v-model="details\.form\.deviceProfile/)
 })
 
-test('设备指纹页只展示画像目录不展示 API 状态', () => {
+test('设备指纹页只读展示后端匹配的 API，缺失时可跳转设置', () => {
   assert.match(deviceProfilesSource, /<template #header>设备指纹目录<\/template>/)
   assert.match(deviceProfilesSource, /保存默认画像/)
   for (const source of [deviceProfilesSource, importSource, loginSource]) {
@@ -43,7 +43,11 @@ test('设备指纹页只展示画像目录不展示 API 状态', () => {
   assert.doesNotMatch(accountsSource, /<el-option label="随机设备指纹"/)
   assert.match(deviceProfilesSource, /const requestedDefaultKey = defaultDeviceProfileKey\.value[\s\S]*defaultDeviceProfileKey: requestedDefaultKey[\s\S]*defaultDeviceProfileKey\.value = requestedDefaultKey/)
   assert.doesNotMatch(deviceProfilesSource, /Telegram API 状态/)
-  assert.doesNotMatch(deviceProfilesSource, /去系统设置/)
+  assert.match(deviceProfilesSource, /当前匹配的可用 API/)
+  assert.match(deviceProfilesSource, /in row\.matchingApis/)
+  assert.match(deviceProfilesSource, /暂无匹配 API/)
+  assert.ok(deviceProfilesSource.includes("$router.push('/telegram-api')"))
+  assert.doesNotMatch(deviceProfilesSource, /v-model="[^"]*api/i)
   assert.doesNotMatch(deviceProfilesSource, /effectiveApiSource/)
 })
 

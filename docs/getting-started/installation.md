@@ -68,7 +68,7 @@ v1.31.87 起不再使用通用默认口令。Docker 默认文件为宿主机 `do
 
 ### 可选配置：自定义 Telegram API 凭据
 
-面板内置 Telegram 官方 Android API（ApiId `6`），系统设置里的 Telegram API 池默认把它放在最顶上并启用；不需要手工填写官方 API Hash。
+在支持四套官方 API 的版本中，新安装的面板默认启用 Android（`6`）、Desktop（`2040`）、macOS（`9`）和 iOS（`8`），各占 25%。打开「系统设置 → Telegram API 池」，点击卡片标题可展开或收起。右侧开关控制启用，展开后可调整权重，官方凭据由面板提供。点击「保存修改」后在「设备指纹」核对各模板的可用 API。
 
 如需自建 API，可在 [Telegram 应用管理](https://my.telegram.org/apps) 申请 `api_id` 和 `api_hash`。在「系统设置 → Telegram API 池」添加凭据，按申请时填写的平台选择 Desktop、Android、iOS 或 macOS 专用，然后保存。`api_hash` 是 **32 位十六进制字符串（0-9a-f）**。
 

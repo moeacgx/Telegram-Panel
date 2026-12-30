@@ -82,7 +82,8 @@ import type {
   TaskCenter,
   TaskAssetUploadResult,
   TelegramAuthorization,
-  TelegramApiSettings,
+  TelegramApiSettingsInput,
+  OfficialApiProfile,
   TelegramDeviceProfile,
   TelegramStatus,
   TelegramSystemMessage,
@@ -347,8 +348,8 @@ export const panelApi = {
     api.post<OperationResult>('/accounts/login/reset', { loginId }).then((r) => r.data),
 
   settings: () => api.get<SettingsPayload>('/settings').then((r) => r.data),
-  saveTelegramApiSettings: (payload: TelegramApiSettings) =>
-    api.post<OperationResult>('/settings/telegram-api', payload).then((r) => r.data),
+  saveTelegramApiSettings: (payload: TelegramApiSettingsInput) =>
+    api.post<OperationResult & { officialApiEnabled: boolean; officialApiProfiles: OfficialApiProfile[] }>('/settings/telegram-api', payload).then((r) => r.data),
   deviceProfiles: () => api.get<{
     localConfigPath: string
     items: TelegramDeviceProfile[]

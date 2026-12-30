@@ -12,6 +12,8 @@ public static class TelegramApiPlatform
     public static IReadOnlyDictionary<int, string> Known { get; } = new Dictionary<int, string>
     {
         [TelegramApiProfilePool.OfficialAndroidApiId] = Android,
+        [8] = Ios,
+        [9] = MacOs,
         [2040] = Desktop,
         [2834] = MacOs
     };

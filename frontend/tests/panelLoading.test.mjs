@@ -29,12 +29,12 @@ test('API 池读取和保存申请平台，旧版单 API 一起带入且未标�
       panelApi: { saveTelegramApiSettings: async value => { request = value } },
     })
   const pool = state.normalizeTelegramSettings({
-    apiId: '510', apiHash: 'hash-a', apiPlatform: 'desktop', officialApiEnabled: false,
+    apiId: '510', apiHash: 'a'.repeat(32), apiPlatform: 'desktop', officialApiEnabled: false,
     knownApiPlatforms: { 2040: 'desktop', 2834: 'macos', 6: 'android' },
     profiles: [
-      { apiId: '511', apiHash: 'hash-b', platform: 'ios', weight: 2 },
-      { apiId: '512', apiHash: 'hash-c' },
-      { apiId: '2834', apiHash: 'hash-d', platform: 'android' },
+      { apiId: '511', apiHash: 'b'.repeat(32), platform: 'ios', weight: 2 },
+      { apiId: '512', apiHash: 'c'.repeat(32) },
+      { apiId: '2834', apiHash: 'd'.repeat(32), platform: 'android' },
     ],
   })
   Object.assign(state.telegram, pool)
@@ -51,13 +51,73 @@ test('API 池读取和保存申请平台，旧版单 API 一起带入且未标�
   assert.equal(state.canAssignApi('ios'), true)
   state.addApiProfile()
   assert.equal(state.telegram.profiles.at(-1).platform, 'unknown')
-  Object.assign(state.telegram.profiles.at(-1), { apiId: '513', apiHash: 'hash-e', platform: 'android' })
+  Object.assign(state.telegram.profiles.at(-1), { apiId: '513', apiHash: 'e'.repeat(32), platform: 'android' })
   await state.saveTelegram()
   assert.deepEqual(request.profiles.map(item => item.platform), ['desktop', 'ios', 'unknown', 'macos', 'android'])
   assert.equal(request.profiles[1].weight, 2)
   assert.equal(request.apiId, '')
   assert.equal(request.officialApiEnabled, false)
   assert.equal(Object.hasOwn(request, 'defaultDeviceProfileKey'), false)
+})
+
+test('四个官方卡片独立开关和权重，新增项可以反复展开和闭合', async () => {
+  let request
+  const state = await script('views/Settings.vue',
+    'telegram, normalizeTelegramSettings, apiCards, allocation, expandedApis, toggleApi, expandAllApis, addApiProfile, removeApiProfile, saveTelegram', {
+      useRoute: () => ({}), useRouter: () => ({}), onBeforeRouteLeave: () => {}, onMounted: () => {},
+      panelApi: { saveTelegramApiSettings: async value => { request = value } },
+    })
+  const officialApiProfiles = ['android', 'desktop', 'macos', 'ios'].map((key, index) => ({
+    key, name: key, platform: key, apiId: ['6', '2040', '9', '8'][index], enabled: true, weight: 1,
+  }))
+  Object.assign(state.telegram, state.normalizeTelegramSettings({
+    officialApiProfiles,
+    profiles: [{ apiId: '111', apiHash: 'a'.repeat(32), platform: 'unknown', enabled: true }],
+  }))
+  assert.deepEqual(state.apiCards.value.map(p => p.apiId), ['6', '2040', '9', '8', '111'])
+  assert.equal(state.expandedApis.size, 0)
+  assert.equal(state.allocation.value.count, 4)
+  assert.deepEqual(state.allocation.value.shares.map(s => s.percent), [25, 25, 25, 25])
+  state.telegram.profiles.push({ apiId: '2040', apiHash: 'b'.repeat(32), platform: 'desktop', matchesOfficial: true, enabled: true, weight: 3 })
+  assert.equal(state.allocation.value.count, 4)
+  assert.deepEqual(state.allocation.value.shares.map(s => s.percent), [25, 25, 25, 25])
+  state.telegram.officialApiProfiles[1].enabled = false
+  assert.equal(state.allocation.value.shares[1].percent, 50)
+  state.telegram.officialApiProfiles[1].enabled = true
+  state.telegram.profiles.pop()
+  state.expandAllApis()
+  assert.equal(state.expandedApis.size, 5)
+  state.expandedApis.clear()
+  state.addApiProfile()
+  const added = state.apiCards.value.at(-1)
+  assert.equal(state.expandedApis.size, 1)
+  assert.ok(state.expandedApis.has(added))
+  state.toggleApi(added)
+  assert.equal(state.expandedApis.size, 0)
+  assert.equal((await state.saveTelegram()).success, false)
+  assert.ok(state.expandedApis.has(added))
+  state.removeApiProfile(added)
+  assert.equal(state.expandedApis.size, 0)
+  const [android, desktop] = state.apiCards.value
+  state.toggleApi(desktop)
+  android.enabled = false
+  desktop.weight = 2
+  state.toggleApi(desktop)
+  assert.equal(state.expandedApis.size, 0)
+  assert.equal(state.allocation.value.count, 3)
+  assert.deepEqual(state.allocation.value.shares.map(s => s.percent), [0, 50, 25, 25])
+  assert.equal(officialApiProfiles[0].enabled, true)
+  await state.saveTelegram()
+  assert.equal(request.officialApiEnabled, true)
+  assert.deepEqual(request.officialApiProfiles, officialApiProfiles.map(({ key }) => ({
+    key, enabled: key !== 'android', weight: key === 'desktop' ? 2 : 1,
+  })))
+  assert.equal(request.profiles.length, 1)
+  state.telegram.officialApiProfiles.forEach(profile => { profile.enabled = false })
+  assert.equal(state.allocation.value.count, 0)
+  assert.deepEqual(state.allocation.value.shares.map(s => s.percent), [0, 0, 0, 0])
+  await state.saveTelegram()
+  assert.equal(request.officialApiEnabled, false)
 })
 
 function deferred() {

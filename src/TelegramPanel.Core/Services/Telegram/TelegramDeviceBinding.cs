@@ -58,8 +58,11 @@ public sealed record TelegramDeviceBinding(string Key, TelegramClientDeviceProfi
         var apiId = account.ApiId;
         if (apiId <= 0 && int.TryParse(configuration["Telegram:ApiId"], out var fallback))
             apiId = fallback;
-        return new(TelegramDeviceProfileCatalog.RandomProfileKey,
-            TelegramClientDeviceProfile.ForStableKey(apiId, $"{apiId}:{phone}:{absolutePath}"));
+        // 旧版随机池尚未识别 8 和 9，首次固化仍按当时的 Android 回退规则还原。
+        var seed = $"{apiId}:{phone}:{absolutePath}";
+        return new(TelegramDeviceProfileCatalog.RandomProfileKey, apiId is 8 or 9
+            ? TelegramClientDeviceProfile.ForStableKey(seed)
+            : TelegramClientDeviceProfile.ForStableKey(apiId, seed));
     }
 
     internal static TelegramDeviceBinding? ReadPackage(JsonElement root, string platform)

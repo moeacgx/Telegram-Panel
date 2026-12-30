@@ -2463,7 +2463,9 @@ public static class PanelAdminApiEndpoints
         var localPath = LocalConfigFile.ResolvePath(configuration, environment);
         var tz = timeZone.Current;
         var offset = tz.BaseUtcOffset >= TimeSpan.Zero ? "+" + tz.BaseUtcOffset.ToString(@"hh\:mm") : "-" + tz.BaseUtcOffset.Duration().ToString(@"hh\:mm");
-        var telegramApiStatus = ReadTelegramApiRuntimeStatus(configuration);
+        var enabledPool = TelegramApiProfilePool.GetEnabledPoolProfiles(configuration);
+        var telegramApiStatus = ReadTelegramApiRuntimeStatus(enabledPool);
+        var officialProfiles = ReadOfficialApiProfiles(configuration);
         var dto = new SettingsDto(
             LocalConfigPath: localPath,
             LocalConfigExists: File.Exists(localPath),
@@ -2471,7 +2473,7 @@ public static class PanelAdminApiEndpoints
                 ReadConfiguredTelegramApiId(configuration),
                 ReadConfiguredTelegramApiHash(configuration),
                 ReadTelegramApiProfiles(configuration),
-                TelegramApiProfilePool.IsOfficialApiEnabled(configuration),
+                officialProfiles.Any(p => p.Enabled),
                 TelegramDeviceProfileCatalog.ReadProfiles(configuration).Select(ToDto).ToList(),
                 TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration),
                 telegramApiStatus.EffectiveApiId,
@@ -2481,6 +2483,8 @@ public static class PanelAdminApiEndpoints
                 TelegramApiProfilePool.OfficialAndroidApiName,
                 telegramApiStatus.HasUsableApi)
             {
+                OfficialApiProfiles = officialProfiles,
+                AvailableApiCount = enabledPool.Count,
                 ApiPlatform = TelegramApiPlatform.Normalize(int.TryParse(configuration["Telegram:ApiId"], out var legacyId) ? legacyId : 0,
                     configuration["Telegram:ApiPlatform"])
             },
@@ -2519,15 +2523,29 @@ public static class PanelAdminApiEndpoints
 
     private static IResult GetDeviceProfilesAsync(IConfiguration configuration, IWebHostEnvironment environment)
     {
-        var status = ReadTelegramApiRuntimeStatus(configuration);
+        var pool = TelegramApiProfilePool.GetEnabledPoolProfiles(configuration);
+        var status = ReadTelegramApiRuntimeStatus(pool);
         return Results.Ok(new
         {
             localConfigPath = LocalConfigFile.ResolvePath(configuration, environment),
-            items = TelegramDeviceProfileCatalog.ReadProfiles(configuration).Select(ToDto).ToList(),
+            items = TelegramDeviceProfileCatalog.ReadProfiles(configuration).Select(profile => ToDto(profile) with
+            {
+                MatchingApis = MatchDeviceApis(pool, profile)
+            }).ToList(),
             defaultKey = TelegramDeviceProfileCatalog.ResolveDefaultKey(configuration),
             status.EffectiveApiId,
             status.HasUsableApi
         });
+    }
+
+    internal static IReadOnlyList<TelegramApiSummaryDto> MatchDeviceApis(
+        IReadOnlyList<TelegramApiProfile> pool, TelegramDeviceProfileDefinition profile)
+    {
+        if (!TelegramDeviceProfileCatalog.HasConsistentSystem(profile))
+            return [];
+        return TelegramApiProfilePool.MatchPlatform(pool, profile.Family.ToLowerInvariant())
+            .Select(p => new TelegramApiSummaryDto(p.Name, p.ApiId.ToString(CultureInfo.InvariantCulture)))
+            .ToArray();
     }
 
     private static async Task<IResult> SaveDefaultDeviceProfileAsync(
@@ -2589,6 +2607,31 @@ public static class PanelAdminApiEndpoints
         IWebHostEnvironment environment,
         CancellationToken cancellationToken)
     {
+        var officialProfiles = ReadOfficialApiProfiles(configuration);
+        var changes = new Dictionary<string, OfficialApiProfileDto>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in request.OfficialApiProfiles ?? [])
+        {
+            if (item == null || !officialProfiles.Any(p => string.Equals(p.Key, item.Key, StringComparison.OrdinalIgnoreCase))
+                || !changes.TryAdd(item.Key, item))
+                return Results.BadRequest(new OperationResultDto(false, "内置官方 API 的标识无效或重复"));
+        }
+
+        var officialOptions = new JsonObject();
+        var anyEnabled = false;
+        foreach (var profile in officialProfiles)
+        {
+            var change = changes.GetValueOrDefault(profile.Key);
+            var enabled = request.OfficialApiProfiles == null
+                ? request.OfficialApiEnabled ?? profile.Enabled
+                : change?.Enabled ?? profile.Enabled;
+            anyEnabled |= enabled;
+            officialOptions[profile.Key] = new JsonObject
+            {
+                ["Enabled"] = enabled,
+                ["Weight"] = Math.Clamp(change?.Weight ?? profile.Weight, 1, 1000)
+            };
+        }
+
         var requestedProfiles = request.Profiles ?? ReadTelegramApiProfiles(configuration);
         var profiles = NormalizeTelegramApiProfiles(configuration, requestedProfiles, out var profileError);
         if (profileError != null)
@@ -2628,20 +2671,41 @@ public static class PanelAdminApiEndpoints
         }
         await LocalConfigFile.UpdateSectionAsync(LocalConfigFile.ResolvePath(configuration, environment), "Telegram", telegram =>
         {
-            telegram["ApiId"] = hasDefaultApi ? int.Parse(request.ApiId, CultureInfo.InvariantCulture) : 0;
-            telegram["ApiHash"] = hasDefaultApi ? request.ApiHash : string.Empty;
-            if (hasDefaultApi)
-                telegram["ApiPlatform"] = request.ApiPlatform;
-            else
-                telegram.Remove("ApiPlatform");
+            if (request.ApiId != null || request.ApiHash != null)
+            {
+                telegram["ApiId"] = hasDefaultApi ? int.Parse(request.ApiId!, CultureInfo.InvariantCulture) : 0;
+                telegram["ApiHash"] = hasDefaultApi ? request.ApiHash : string.Empty;
+                if (hasDefaultApi)
+                    telegram["ApiPlatform"] = request.ApiPlatform;
+                else
+                    telegram.Remove("ApiPlatform");
+            }
             if (selectedDeviceProfileKey != null)
                 telegram["DefaultDeviceProfileKey"] = selectedDeviceProfileKey;
-            telegram["OfficialApiEnabled"] = request.OfficialApiEnabled;
-            telegram["ApiProfiles"] = normalizedProfiles;
+            if (request.OfficialApiProfiles != null || request.OfficialApiEnabled != null)
+            {
+                telegram["OfficialApiEnabled"] = anyEnabled;
+                telegram["OfficialApiProfiles"] = officialOptions;
+            }
+            if (request.Profiles != null)
+                telegram["ApiProfiles"] = normalizedProfiles;
         }, cancellationToken);
         ReloadConfiguration(configuration);
-        return Results.Ok(new OperationResultDto(true, "API 配置已保存，仅用于新账号"));
+        var saved = ReadOfficialApiProfiles(configuration);
+        return Results.Ok(new
+        {
+            success = true,
+            message = "API 配置已保存，仅用于新账号",
+            officialApiEnabled = saved.Any(p => p.Enabled),
+            officialApiProfiles = saved
+        });
     }
+
+    internal static IReadOnlyList<OfficialApiProfileDto> ReadOfficialApiProfiles(IConfiguration configuration) =>
+        TelegramApiProfilePool.ReadOfficialProfiles(configuration)
+            .Select(p => new OfficialApiProfileDto(p.Platform, p.Enabled, p.Weight, p.Name,
+                p.ApiId.ToString(CultureInfo.InvariantCulture), p.Platform))
+            .ToArray();
 
     internal static (bool HasDefaultApi, string ApiId, string ApiHash) NormalizeTelegramApiDefaultInput(string? apiId, string? apiHash)
     {
@@ -2670,29 +2734,18 @@ public static class PanelAdminApiEndpoints
         string EffectiveApiName,
         bool HasUsableApi);
 
-    internal static TelegramApiRuntimeStatus ReadTelegramApiRuntimeStatus(IConfiguration configuration)
+    internal static TelegramApiRuntimeStatus ReadTelegramApiRuntimeStatus(IConfiguration configuration) =>
+        ReadTelegramApiRuntimeStatus(TelegramApiProfilePool.GetEnabledPoolProfiles(configuration));
+
+    private static TelegramApiRuntimeStatus ReadTelegramApiRuntimeStatus(IReadOnlyList<TelegramApiProfile> profiles)
     {
-        var profiles = TelegramApiProfilePool.GetEnabledPoolProfiles(configuration);
         if (profiles.Count > 0)
         {
             var profile = profiles[0];
-            var isOfficialAndroid = profile.ApiId == TelegramApiProfilePool.OfficialAndroidApiId
-                && string.Equals(profile.ApiHash, TelegramApiProfilePool.OfficialAndroidApiHash, StringComparison.OrdinalIgnoreCase);
             return new TelegramApiRuntimeStatus(
                 profile.ApiId.ToString(CultureInfo.InvariantCulture),
-                isOfficialAndroid ? "built_in_official" : "api_profile",
+                profile.BuiltIn ? "built_in_official" : "api_profile",
                 profile.Name,
-                true);
-        }
-
-        if (TelegramApiProfilePool.TryGetGlobalFallback(configuration, out var credentials))
-        {
-            var isOfficialAndroid = credentials.ApiId == TelegramApiProfilePool.OfficialAndroidApiId
-                && string.Equals(credentials.ApiHash, TelegramApiProfilePool.OfficialAndroidApiHash, StringComparison.OrdinalIgnoreCase);
-            return new TelegramApiRuntimeStatus(
-                credentials.ApiId.ToString(CultureInfo.InvariantCulture),
-                isOfficialAndroid ? "built_in_official" : "custom_default",
-                credentials.ProfileName ?? (isOfficialAndroid ? TelegramApiProfilePool.OfficialAndroidApiName : "旧版单 API"),
                 true);
         }
 
@@ -8830,10 +8883,10 @@ public sealed record UpdateModeRequestDto(string? Mode);
 public sealed record UpdateModeResultDto(bool Success, string Mode, string Message);
 
 public sealed record TelegramApiSettingsDto(
-    string ApiId,
-    string ApiHash,
+    string? ApiId = null,
+    string? ApiHash = null,
     IReadOnlyList<TelegramApiProfileDto>? Profiles = null,
-    bool OfficialApiEnabled = true,
+    bool? OfficialApiEnabled = null,
     IReadOnlyList<TelegramDeviceProfileDto>? DeviceProfiles = null,
     string? DefaultDeviceProfileKey = null,
     string? EffectiveApiId = null,
@@ -8843,13 +8896,20 @@ public sealed record TelegramApiSettingsDto(
     string? OfficialApiName = null,
     bool HasUsableApi = true)
 {
+    public IReadOnlyList<OfficialApiProfileDto>? OfficialApiProfiles { get; init; }
+    public int AvailableApiCount { get; init; }
+    public bool MatchesOfficial => TelegramApiProfilePool.MatchesOfficial(ApiId, ApiHash);
     public string? ApiPlatform { get; init; }
     public IReadOnlyDictionary<int, string> KnownApiPlatforms => TelegramApiPlatform.Known;
 }
 public sealed record TelegramApiProfileDto(string? Name, string? ApiId, string? ApiHash, bool Enabled = true, int Weight = 1, string? Notes = null)
 {
+    public bool MatchesOfficial => TelegramApiProfilePool.MatchesOfficial(ApiId, ApiHash);
     public string? Platform { get; init; }
 }
+public sealed record OfficialApiProfileDto(string Key, bool Enabled = true, int Weight = 1,
+    string? Name = null, string? ApiId = null, string? Platform = null);
+public sealed record TelegramApiSummaryDto(string Name, string ApiId);
 public sealed record TelegramDeviceProfileDto(
     string Key,
     string Name,
@@ -8860,7 +8920,10 @@ public sealed record TelegramDeviceProfileDto(
     string SystemLangCode,
     string LangCode,
     bool BuiltIn,
-    string? Notes);
+    string? Notes)
+{
+    public IReadOnlyList<TelegramApiSummaryDto>? MatchingApis { get; init; }
+}
 public sealed record GlobalProxySettingsDto(
     bool Enabled,
     string? Protocol,

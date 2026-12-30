@@ -53,6 +53,7 @@ public sealed record TelegramApiProfile(
     string? Notes = null)
 {
     public string Platform { get; init; } = TelegramApiPlatform.Normalize(ApiId, null);
+    internal bool BuiltIn { get; init; }
 
     internal TelegramApiCredentials Credentials() => new(ApiId, ApiHash, Name) { Platform = Platform };
 }
@@ -62,6 +63,14 @@ public sealed class TelegramApiProfilePool
     public const int OfficialAndroidApiId = 6;
     public const string OfficialAndroidApiHash = "eb06d4abfb49dc3eeb1aeb98ae0f581e";
     public const string OfficialAndroidApiName = "Telegram 官方 Android API";
+
+    private static readonly TelegramApiProfile[] OfficialApis =
+    [
+        new(OfficialAndroidApiName, OfficialAndroidApiId, OfficialAndroidApiHash),
+        new("Telegram 官方 Desktop API", 2040, "b18441a1ff607e10a989891a5462e627"),
+        new("Telegram 官方 macOS API", 9, "3975f648bb682ee889f35483bc618d1c"),
+        new("Telegram 官方 iOS API", 8, "7245de8e747a0d6fbe11f7cc14fcc0bb")
+    ];
 
     private const int MaxWeight = 1000;
     private const string NoUsableApi = "请先在【系统设置】中启用内置官方 API，或为启用的自建 API 补选支持的申请平台";
@@ -118,7 +127,17 @@ public sealed class TelegramApiProfilePool
             return SelectWeighted(null);
         var definition = TelegramDeviceProfileCatalog.Find(_configuration, key)
             ?? throw new ArgumentException("设备指纹不存在或已停用，请重新选择");
+        if (!TelegramDeviceProfileCatalog.HasConsistentSystem(definition))
+            throw new ArgumentException("设备指纹的系统与申请平台不匹配，请核对设备模板");
         return SelectWeighted(definition.Family.ToLowerInvariant());
+    }
+
+    // 设置页预览与实际分配共用候选集，读取预览不推进轮询。
+    internal static IReadOnlyList<TelegramApiProfile> MatchPlatform(IReadOnlyList<TelegramApiProfile> profiles, string family)
+    {
+        if (family == TelegramApiPlatform.MacOs && profiles.Any(p => p.Platform == TelegramApiPlatform.MacOs))
+            return profiles.Where(p => p.Platform == TelegramApiPlatform.MacOs).ToList();
+        return profiles.Where(p => TelegramApiPlatform.Supports(p.Platform, family)).ToList();
     }
 
     private TelegramApiCredentials SelectWeighted(string? family)
@@ -127,7 +146,7 @@ public sealed class TelegramApiProfilePool
         if (profiles.Count == 0)
             throw new InvalidOperationException(NoUsableApi);
 
-        var eligible = profiles.Where(p => family == null || TelegramApiPlatform.Supports(p.Platform, family)).ToList();
+        var eligible = family == null ? profiles : MatchPlatform(profiles, family);
         if (eligible.Count == 0)
             throw new InvalidOperationException("没有与所选设备匹配的 API，请核对申请平台或选择「跟随 API 申请平台」");
 
@@ -189,16 +208,7 @@ public sealed class TelegramApiProfilePool
 
     public static IReadOnlyList<TelegramApiProfile> GetEnabledPoolProfiles(IConfiguration configuration)
     {
-        var profiles = new List<TelegramApiProfile>();
-        if (IsOfficialApiEnabled(configuration))
-        {
-            profiles.Add(new TelegramApiProfile(
-                OfficialAndroidApiName,
-                OfficialAndroidApiId,
-                OfficialAndroidApiHash,
-                Enabled: true,
-                Weight: 1));
-        }
+        var profiles = ReadOfficialProfiles(configuration).Where(p => p.Enabled).ToList();
 
         if (TryGetCustomDefault(configuration, out var customDefault)
             && TelegramApiPlatform.CanAssign(customDefault.Platform)
@@ -221,10 +231,28 @@ public sealed class TelegramApiProfilePool
         return profiles;
     }
 
-    public static bool IsOfficialApiEnabled(IConfiguration configuration)
+    public static bool IsOfficialApiEnabled(IConfiguration configuration) =>
+        ReadOfficialProfiles(configuration).Any(p => p.Enabled);
+
+    internal static bool MatchesOfficial(string? apiId, string? apiHash) =>
+        int.TryParse(apiId, out var id) && OfficialApis.Any(p => p.ApiId == id
+            && string.Equals(p.ApiHash, apiHash?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    internal static IReadOnlyList<TelegramApiProfile> ReadOfficialProfiles(IConfiguration configuration)
     {
-        var text = (configuration["Telegram:OfficialApiEnabled"] ?? string.Empty).Trim();
-        return !bool.TryParse(text, out var enabled) || enabled;
+        // 每个平台只允许覆盖开关和权重，未配置的开关继承旧版总开关。
+        var defaultEnabled = !bool.TryParse(configuration["Telegram:OfficialApiEnabled"], out var legacy) || legacy;
+        var section = configuration.GetSection("Telegram:OfficialApiProfiles");
+        return OfficialApis.Select(profile =>
+        {
+            var options = section.GetSection(profile.Platform);
+            return profile with
+            {
+                BuiltIn = true,
+                Enabled = bool.TryParse(options["Enabled"], out var enabled) ? enabled : defaultEnabled,
+                Weight = int.TryParse(options["Weight"], out var weight) ? Math.Clamp(weight, 1, MaxWeight) : 1
+            };
+        }).ToArray();
     }
 
 
@@ -251,12 +279,9 @@ public sealed class TelegramApiProfilePool
         if (TryGetCustomDefault(configuration, out credentials) && TelegramApiPlatform.CanAssign(credentials.Platform))
             return true;
 
-        if (IsOfficialApiEnabled(configuration))
+        if (ReadOfficialProfiles(configuration).FirstOrDefault(p => p.Enabled) is { } official)
         {
-            credentials = new TelegramApiCredentials(OfficialAndroidApiId, OfficialAndroidApiHash, OfficialAndroidApiName)
-            {
-                Platform = TelegramApiPlatform.Android
-            };
+            credentials = official.Credentials();
             return true;
         }
 

@@ -490,13 +490,21 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 
 ### Telegram API 配置池设置
 
-`GET /api/panel/settings` 的 `telegram` 字段包含兼容旧版的已写入 `apiId`、`apiHash`，以及 `officialApiEnabled` 和可选 `profiles` 数组；还会返回运行态字段 `effectiveApiId`、`effectiveApiSource`、`effectiveApiName`、`officialApiId`、`officialApiName` 和 `hasUsableApi`。`POST /api/panel/settings/telegram-api` 由系统设置页调用，并写入 `appsettings.local.json`：
+适用于管理员登录后能看到四套内置 API 的版本。写请求沿用面板防伪校验。`GET /api/panel/settings` 的 `telegram.officialApiProfiles` 按 Android、Desktop、macOS、iOS 顺序返回，每项包含 `key`、`platform`、`name`、字符串 `apiId`、`enabled` 和 `weight`。`key` 与平台同名。官方 Hash 仅保存在后端。`officialApiEnabled` 表示至少一套启用，旧字段 `officialApiId`、`officialApiName` 仍指 Android。`effectiveApiId`、`effectiveApiName` 和 `effectiveApiSource` 描述首个可用项，四套内置项的来源均为 `built_in_official`。没有可用项时 `hasUsableApi=false`。
+
+`POST /api/panel/settings/telegram-api` 由系统设置页调用，并写入 `appsettings.local.json`：
 
 ```json
 {
   "apiId": "",
   "apiHash": "",
   "officialApiEnabled": true,
+  "officialApiProfiles": [
+    { "key": "android", "enabled": true, "weight": 1 },
+    { "key": "desktop", "enabled": true, "weight": 2 },
+    { "key": "macos", "enabled": true, "weight": 1 },
+    { "key": "ios", "enabled": false, "weight": 1 }
+  ],
   "profiles": [
     { "name": "桌面端", "apiId": "123456", "apiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "platform": "desktop", "enabled": true, "weight": 1 },
     { "name": "手机端", "apiId": "234567", "apiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "platform": "ios", "enabled": true, "weight": 1 }
@@ -504,11 +512,17 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 }
 ```
 
+提交 `officialApiProfiles` 时仅按 `key` 更新列出的项，未列出的项沿用原值，列表优先于总开关。名称、平台和凭据均由服务端确定，权重限制到 1 至 1000。未知或重复键返回 `400`。仅提交 `officialApiEnabled` 时统一启停四套并保留各自权重。两者均省略时保留原官方配置。成功返回 `200`、`success=true`、`message`、`officialApiEnabled` 和保存后的 `officialApiProfiles`。只修改开关时可省略旧单项 `apiId` 和 `apiHash`，同时传空字符串可清空旧单项。
+
+读取设置时，`telegram.availableApiCount` 是全池按凭据去重后的可分配数量。`telegram.matchesOfficial` 和 `telegram.profiles[].matchesOfficial` 分别表示旧单项和各自建项的 ID、Hash 是否与内置项完全一致。重复凭据只取首个可分配项的权重。
+
 `profiles` 省略时保留当前 API 配置池；传空数组表示清空配置池。系统设置不再提供单独“默认 API”选择，启用中的内置官方 API 固定排在池子最顶上，保存时旧版 `apiId/apiHash` 会被前端带入配置池并清空旧字段。服务端会校验每个 ApiHash 为 32 位十六进制字符串，名称不可重复，`weight` 规范到 `1-1000`。新账号登录和不自带 API 的导入入口按兼容平台筛选后轮询；权重大于 1 时该配置会在轮询序列中出现对应次数。已有账号继续使用数据库中保存的 `ApiId/ApiHash`。
 
 ### Telegram API 与设备画像
 
 适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。后台请求需要管理员登录。`POST /api/panel/settings/telegram-api` 管理 API 池，`GET /api/panel/settings/device-profiles` 返回 `items`、`defaultKey`、`localConfigPath`、`effectiveApiId` 和 `hasUsableApi`。
+
+四套官方 API 版本还返回 `items[].matchingApis`，每项包含 `name` 和字符串 `apiId`。目录使用与新账号指定模板相同的筛选规则，查询不消耗轮询次数。macOS 优先匹配 `macos`，仅当没有原生候选时回退 `desktop`。空数组表示暂无匹配项，请核对模板的 `family`、系统版本和已启用 API 的申请平台。保存后重新查询应看到相应变化。恢复配置时重新提交原开关和权重，降级时恢复升级前的配置文件。
 
 - `GET /api/panel/settings` 中的 `telegram.knownApiPlatforms` 按 API ID 返回只读平台映射。`telegram.profiles[].platform` 和旧单项 `telegram.apiPlatform` 使用 `desktop`、`android`、`ios`、`macos`、`unknown`、`web` 或 `other`。后三种状态跳过新账号轮询。`hasUsableApi` 表示存在可分配项。
 - `POST /api/panel/settings/telegram-api` 接受上述 `profiles[].platform` 和旧单项 `apiPlatform`。已知 API 以固定平台为准。旧请求省略平台时按相同 ID、Hash 保留原值，传 `unknown` 可明确标为待补选。非法平台及同一自建 API 的冲突声明返回 `400`。省略 `defaultDeviceProfileKey` 时保留现有默认选择。
