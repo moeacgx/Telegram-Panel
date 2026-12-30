@@ -977,6 +977,12 @@ Token、SOCKS 密码或上游原始输出。
 当前开发版启用[后台巡检](configuration.md#proxy-egress-maintenance)后，内置 WARP 会自动更新
 `GET /proxies` 的 `lastTestedAtUtc`、`testStatus` 和 `egressIp`。档案的 `error` 优先显示生命周期
 错误，其次显示最近一次检测失败原因。重连后需复测成功才恢复 `ok`。列表读取本身只查询状态。
+备用出口首次试拨失败后，档案返回 `phase=verifying`、`testStatus=unknown` 和空的 `egressIp`，
+领取和共享资格均为 `false`。此时常规代理记录保留上一次检测结果，以档案的资格判断能否使用。
+单项、批量和后台复检都要通过该出口连接 Telegram 才能解除待确认状态。空闲出口连续 3 轮
+全量巡检重连失败后，档案返回 `phase=stopped`、`desired=false`，`error` 说明自动停止原因。
+调用档案的 `start` 接口可重新启动并验证。
+
 运行中的正式账号若从专属 WARP 切换到备用出口，账号的 `proxyId` 及两行 `accountCount` 会随之变化。
 已打开的绑定弹窗仍须提交原路由快照，并在冲突时重新获取当前绑定。
 
