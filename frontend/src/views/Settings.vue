@@ -132,79 +132,78 @@
               <el-link type="primary" @click="router.push('/device-profiles')">前往设备指纹，改为跟随 API 申请平台</el-link>
             </el-alert>
             <el-form label-position="top">
-              <div class="api-profile-row built-in-api-profile">
-                <div class="api-profile-title">
-                  <span>内置官方 API · Android</span>
-                  <el-switch v-model="telegram.officialApiEnabled" active-text="启用" inactive-text="停用" />
+              <div class="api-overview">
+                <strong>{{ allocation.count }} 个可分配</strong>
+                <span v-for="share in allocation.shares" :key="share.label" class="muted">{{ share.label }} {{ share.percent }}%</span>
+                <div class="api-expand-actions">
+                  <el-button link type="primary" @click="expandAllApis">全部展开</el-button>
+                  <el-button link type="primary" @click="expandedApis.clear()">全部闭合</el-button>
                 </div>
-                <el-row :gutter="8">
-                  <el-col :xs="24" :sm="8">
-                    <el-form-item label="名称">
-                      <el-input :model-value="officialApiName" disabled />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="5">
-                    <el-form-item label="ApiId">
-                      <el-input :model-value="officialApiId" disabled />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="6">
-                    <el-form-item label="ApiHash">
-                      <el-input model-value="已内置" disabled />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="5">
-                    <el-form-item label="权重">
-                      <el-input-number :model-value="1" disabled :controls="false" class="full" />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
               </div>
-              <div v-for="(profile, index) in telegram.profiles" :key="index" class="api-profile-row">
-                <el-row :gutter="8">
-                  <el-col :xs="24" :sm="6">
-                    <el-form-item label="名称">
-                      <el-input v-model="profile.name" placeholder="备用 API" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="5">
-                    <el-form-item label="ApiId">
-                      <el-input v-model="profile.apiId" @change="profile.platform = knownApiPlatform(profile.apiId) || 'unknown'" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="6">
-                    <el-form-item label="ApiHash">
-                      <el-input v-model="profile.apiHash" type="password" show-password />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="12" :sm="4">
-                    <el-form-item label="权重">
-                      <el-input-number v-model="profile.weight" :min="1" :max="1000" :controls="false" class="full" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="12" :sm="3">
-                    <el-form-item label="启用">
-                      <el-switch v-model="profile.enabled" />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-                <el-row :gutter="8">
-                  <el-col :xs="24" :sm="10">
-                    <el-form-item label="申请平台">
-                      <el-select v-model="profile.platform" class="full" :disabled="!!knownApiPlatform(profile.apiId)">
-                        <el-option v-for="choice in apiPlatforms" :key="choice.value" :label="choice.label" :value="choice.value" />
-                      </el-select>
-                    </el-form-item>
-                  </el-col>
-                  <el-col :xs="24" :sm="14">
-                    <el-form-item label="备注">
-                      <el-input v-model="profile.notes" placeholder="可选" />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-                <el-alert v-if="profile.enabled && !canAssignApi(profile.platform)" type="warning" :closable="false" show-icon
-                  :title="profile.platform === 'unknown' ? '请按申请 API 时选择的平台补选，补选前暂停分配新账号。' : '该平台暂时没有适配的设备模板，已跳过新账号分配。'" />
-                <el-button text type="danger" @click="removeApiProfile(index)">删除此配置</el-button>
+              <div
+                v-for="(profile, index) in apiCards"
+                :key="profile.key || index"
+                class="api-profile-row"
+                :class="{ 'built-in-api-profile': profile.key }"
+              >
+                <div class="api-profile-title">
+                  <button type="button" class="api-toggle" :aria-expanded="expandedApis.has(profile)" @click="toggleApi(profile)">
+                    <span class="material-icons" aria-hidden="true">{{ expandedApis.has(profile) ? 'expand_more' : 'chevron_right' }}</span>
+                    <el-tag size="small" :type="profile.key ? 'primary' : 'info'">{{ profile.key ? '内置官方' : '自定义' }}</el-tag>
+                    <strong :title="profile.name || ''">{{ profile.name || '未命名 API' }}</strong>
+                    <span>ApiId {{ profile.apiId || '待填写' }}</span>
+                    <el-tag size="small" effect="plain" :type="!profile.enabled ? 'info' : canAssignApi(profile.platform) ? 'success' : 'warning'">
+                      {{ profile.enabled ? platformLabel(profile.platform) : '已停用' }}
+                    </el-tag>
+                    <span>权重 {{ profile.weight || 1 }}</span>
+                  </button>
+                  <el-switch v-model="profile.enabled" :aria-label="'启用 ' + (profile.name || '未命名 API')" @click.stop />
+                </div>
+                <div v-if="expandedApis.has(profile)" class="api-fields">
+                  <el-row :gutter="12">
+                    <el-col :xs="24" :sm="8">
+                      <el-form-item label="名称">
+                        <el-input v-model="profile.name" :readonly="!!profile.key" placeholder="备用 API" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="5">
+                      <el-form-item label="ApiId">
+                        <el-input v-model="profile.apiId" :readonly="!!profile.key" @input="profile.matchesOfficial = false"
+                          @change="profile.platform = knownApiPlatform(profile.apiId) || 'unknown'" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="7">
+                      <el-form-item label="ApiHash">
+                        <el-input v-if="profile.key" model-value="已内置" readonly />
+                        <el-input v-else v-model="profile.apiHash" type="password" show-password @input="profile.matchesOfficial = false" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="12" :sm="4">
+                      <el-form-item label="权重">
+                        <el-input-number v-model="profile.weight" :min="1" :max="1000" :precision="0" :controls="false" class="full" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="10">
+                      <el-form-item label="申请平台">
+                        <el-select v-model="profile.platform" class="full" :disabled="!!profile.key || !!knownApiPlatform(profile.apiId)">
+                          <el-option v-for="choice in apiPlatforms" :key="choice.value" :label="choice.label" :value="choice.value" />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col v-if="!profile.key" :xs="24" :sm="14">
+                      <el-form-item label="备注">
+                        <el-input v-model="profile.notes" placeholder="可选" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-alert v-if="apiInputError(profile)" type="warning" :closable="false" show-icon :title="apiInputError(profile)" />
+                  <el-alert v-else-if="profile.enabled && !canAssignApi(profile.platform)" type="warning" :closable="false" show-icon
+                    :title="profile.platform === 'unknown' ? '请按申请 API 时选择的平台补选，补选前暂停分配新账号。' : '该平台暂时没有适配的设备模板，已跳过新账号分配。'" />
+                  <div class="api-footer">
+                    <el-button v-if="!profile.key" text type="danger" @click="removeApiProfile(profile)">删除此配置</el-button>
+                    <el-button text @click="expandedApis.delete(profile)">收起</el-button>
+                  </div>
+                </div>
               </div>
               <el-button plain @click="addApiProfile">添加 API 配置</el-button>
             </el-form>
@@ -214,7 +213,7 @@
             </el-alert>
             <details>
               <summary>轮询规则与旧版配置</summary>
-              <p>新账号默认按权重分配 API，再按申请平台匹配设备。Desktop 支持 Windows、Linux 和 macOS。手选模板时只轮询匹配的 API。</p>
+              <p>占比按全部可分配 API 的权重计算。指定模板时只轮询匹配项。Windows、Linux 使用 Desktop，macOS 优先使用原生 API，缺少时回退到 Desktop。</p>
               <p>内置官方 API 固定在最顶上。已知 API 自动标注平台，已有账号沿用原 API 和设备。</p>
             </details>
           </template>
@@ -379,14 +378,22 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { panelApi } from '@/api/panel'
-import type { AccountOnlineMode, BucketBackupSettings, OperationResult, SettingsPayload, TelegramApiPlatform, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
+import type { AccountOnlineMode, BucketBackupSettings, OfficialApiProfile, OperationResult, SettingsPayload, TelegramApiPlatform, TelegramApiSettings, TelegramApiProfile } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
 const settings = ref<SettingsPayload | null>(null)
 const cloudMail = reactive({ baseUrl: '', domain: '', token: '' })
 const cloudToken = reactive({ adminEmail: '', adminPassword: '' })
-const telegram = reactive({ officialApiEnabled: true, profiles: [] as TelegramApiProfile[], knownApiPlatforms: {} as Record<string, TelegramApiPlatform> })
+type ApiCard = TelegramApiProfile & { key?: string }
+const telegram = reactive({
+  officialApiProfiles: [] as OfficialApiProfile[],
+  profiles: [] as TelegramApiProfile[],
+  knownApiPlatforms: {} as Record<string, TelegramApiPlatform>,
+})
+const apiCards = computed<ApiCard[]>(() => [...telegram.officialApiProfiles, ...telegram.profiles])
+const expandedApis = reactive(new Set<ApiCard>())
+const allocation = computed(() => summarizeApis(apiCards.value))
 const ai = reactive({ endpoint: '', apiKey: '', defaultModel: '', presetModels: [] as string[], retryCount: 2 })
 const batch = reactive({ defaultDelayMs: 2000, maxConcurrent: 1, historyRetentionLimit: 0, autoRetry: false, maxRetries: 3 })
 const sync = reactive({ autoSyncEnabled: true, intervalHours: 6 })
@@ -409,10 +416,6 @@ const submitting = ref(false)
 const saving = reactive({ cloudToken: false, aiTest: false, syncNow: false, bucketBackupRun: false, cache: false })
 const busy = computed(() => loading.value || submitting.value || Object.values(saving).some(Boolean))
 
-const fallbackOfficialApiId = '6'
-const fallbackOfficialApiName = 'Telegram 官方 Android API'
-const officialApiId = computed(() => settings.value?.telegram.officialApiId || fallbackOfficialApiId)
-const officialApiName = computed(() => settings.value?.telegram.officialApiName || fallbackOfficialApiName)
 const effectiveApiId = computed(() => settings.value?.telegram.effectiveApiId || settings.value?.system.effectiveApiId || '')
 const fixedDefaultDevice = computed(() => {
   const config = settings.value?.telegram
@@ -422,7 +425,7 @@ const fixedDefaultDevice = computed(() => {
 })
 const effectiveApiSourceLabel = computed(() => {
   const source = settings.value?.telegram.effectiveApiSource
-  if (source === 'built_in_official') return '内置官方 API'
+  if (source === 'built_in_official') return settings.value?.telegram.effectiveApiName || '内置官方 API'
   if (source === 'api_profile') return settings.value?.telegram.effectiveApiName || 'API 池'
   if (source === 'custom_default') return '旧版单 API'
   if (source === 'invalid') return '配置不可用'
@@ -447,15 +450,53 @@ function canAssignApi(platform?: TelegramApiPlatform | null) {
   return platform === 'desktop' || platform === 'android' || platform === 'ios' || platform === 'macos'
 }
 
+function platformLabel(platform?: TelegramApiPlatform | null) {
+  return apiPlatforms.find(choice => choice.value === platform)?.label || '待补选'
+}
+
+function apiInputError(profile: ApiCard) {
+  if (!profile.weight) return '请填写 1 到 1000 之间的整数权重。'
+  if (profile.key) return ''
+  const id = profile.apiId?.trim() || ''
+  if (!/^[0-9]+$/.test(id) || Number(id) < 1 || Number(id) > 2147483647) return 'ApiId 应为正整数。'
+  if (!/^[a-f0-9]{32}$/i.test(profile.apiHash?.trim() || '')) return 'ApiHash 应为 32 位十六进制字符串。'
+  return ''
+}
+
+function summarizeApis(cards: ApiCard[]) {
+  const labels = { android: 'Android', desktop: 'Desktop', macos: 'macOS', ios: 'iOS' }
+  const weights = new Map<string, number>()
+  const seen = new Set<string>()
+  let total = 0
+  for (const card of cards) {
+    const platform = card.platform
+    if (!card.enabled || !platform || !canAssignApi(platform) || apiInputError(card)) continue
+    // 同凭据仅首项参与分配，内置 Hash 由服务端比对。
+    const identity = card.key || card.matchesOfficial
+      ? 'official:' + Number(card.apiId)
+      : Number(card.apiId) + ':' + card.apiHash?.trim().toLowerCase()
+    if (seen.has(identity)) continue
+    seen.add(identity)
+    weights.set(platform, (weights.get(platform) || 0) + card.weight)
+    total += card.weight
+  }
+  const shares = Object.entries(labels).map(([key, label]) => ({
+    label,
+    percent: total ? Number(((weights.get(key) || 0) * 100 / total).toFixed(1)) : 0,
+  }))
+  return { count: seen.size, shares }
+}
+
 function normalizeTelegramSettings(source: TelegramApiSettings) {
   const knownApiPlatforms = source.knownApiPlatforms || {}
   const profiles = (source.profiles || []).map<TelegramApiProfile>((profile) => ({
     name: profile.name || '',
     apiId: profile.apiId || '',
     apiHash: profile.apiHash || '',
+    matchesOfficial: profile.matchesOfficial,
     platform: knownApiPlatforms[String(Number(profile.apiId))] || profile.platform || 'unknown',
     enabled: profile.enabled !== false,
-    weight: profile.weight || 1,
+    weight: Math.max(1, Math.min(1000, profile.weight || 1)),
     notes: profile.notes || '',
   }))
   const legacyApiId = !source.apiId || source.apiId === '0' ? '' : source.apiId.trim()
@@ -465,13 +506,18 @@ function normalizeTelegramSettings(source: TelegramApiSettings) {
       name: '旧版单 API',
       apiId: legacyApiId,
       apiHash: legacyApiHash,
+      matchesOfficial: source.matchesOfficial,
       platform: knownApiPlatforms[String(Number(legacyApiId))] || source.apiPlatform || 'unknown',
       enabled: true,
       weight: 1,
       notes: '从旧版单 API 自动带入。',
     })
   }
-  return { officialApiEnabled: source.officialApiEnabled !== false, profiles, knownApiPlatforms }
+  const officialApiProfiles = source.officialApiProfiles?.map(profile => ({ ...profile })) ?? [{
+    key: 'android', platform: 'android' as const, name: source.officialApiName || 'Telegram 官方 Android API',
+    apiId: source.officialApiId || '6', enabled: source.officialApiEnabled !== false, weight: 1,
+  }]
+  return { officialApiProfiles, profiles, knownApiPlatforms }
 }
 
 function sameApi(profile: TelegramApiProfile, apiId: string, apiHash: string) {
@@ -479,19 +525,36 @@ function sameApi(profile: TelegramApiProfile, apiId: string, apiHash: string) {
     && (profile.apiHash || '').trim().toLowerCase() === apiHash.toLowerCase()
 }
 
+function toggleApi(profile: ApiCard) {
+  if (!expandedApis.delete(profile)) expandedApis.add(profile)
+}
+
+function expandAllApis() {
+  apiCards.value.forEach(profile => expandedApis.add(profile))
+}
+
 function addApiProfile() {
-  telegram.profiles.push({ name: '', apiId: '', apiHash: '', platform: 'unknown', enabled: true, weight: 1, notes: '' })
+  const profile: TelegramApiProfile = { name: '', apiId: '', apiHash: '', platform: 'unknown', enabled: true, weight: 1, notes: '' }
+  telegram.profiles.push(profile)
+  expandedApis.add(profile)
 }
 
-function removeApiProfile(index: number) {
-  telegram.profiles.splice(index, 1)
+function removeApiProfile(profile: TelegramApiProfile) {
+  expandedApis.delete(profile)
+  telegram.profiles.splice(telegram.profiles.indexOf(profile), 1)
 }
 
-function saveTelegram() {
+async function saveTelegram() {
+  const invalid = apiCards.value.find(apiInputError)
+  if (invalid) {
+    expandedApis.add(invalid)
+    return { success: false, message: apiInputError(invalid) }
+  }
   return panelApi.saveTelegramApiSettings({
     apiId: '',
     apiHash: '',
-    officialApiEnabled: telegram.officialApiEnabled,
+    officialApiEnabled: telegram.officialApiProfiles.some(profile => profile.enabled),
+    officialApiProfiles: telegram.officialApiProfiles.map(({ key, enabled, weight }) => ({ key, enabled, weight })),
     profiles: telegram.profiles,
   })
 }
@@ -535,7 +598,7 @@ const items = computed<SettingItem[]>(() => {
   const data = settings.value
   if (!data) return []
   const pool = normalizeTelegramSettings(data.telegram)
-  const enabledCount = Number(pool.officialApiEnabled) + pool.profiles.filter(profile => profile.enabled && canAssignApi(profile.platform)).length
+  const enabledCount = data.telegram.availableApiCount ?? summarizeApis([...pool.officialApiProfiles, ...pool.profiles]).count
   const apiUnavailable = data.telegram.hasUsableApi === false
   return [
     {
@@ -634,8 +697,10 @@ function openEditor(key: SettingKey) {
   const data = settings.value
   if (!data) return
   if (key === 'onlineMode') accountOnlineMode.value = data.accountOnlineMode
-  else if (key === 'telegram') Object.assign(telegram, normalizeTelegramSettings(data.telegram))
-  else if (key === 'cloudMail') Object.assign(cloudMail, data.cloudMail)
+  else if (key === 'telegram') {
+    Object.assign(telegram, normalizeTelegramSettings(data.telegram))
+    expandedApis.clear()
+  } else if (key === 'cloudMail') Object.assign(cloudMail, data.cloudMail)
   else if (key === 'bucketBackup') {
     Object.assign(bucketBackup, backup.value, { authorizationHeader: '', clearAuthorizationHeader: false })
   } else if (key !== 'info' && key !== 'security') {
@@ -833,6 +898,7 @@ nav {
 }
 
 nav button,
+.api-toggle,
 .setting-row {
   border: 0;
   background: transparent;
@@ -842,6 +908,7 @@ nav button,
 }
 
 nav button:focus-visible,
+.api-toggle:focus-visible,
 .setting-row:focus-visible {
   outline: 2px solid var(--tp-accent);
   outline-offset: -2px;
@@ -1050,17 +1117,55 @@ details[open] summary {
 .api-profile-row {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
-  padding: 12px;
+  padding: 0 12px;
+  margin-bottom: 8px;
+}
+
+.api-overview,
+.api-profile-title,
+.api-toggle,
+.api-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.api-overview {
+  flex-wrap: wrap;
   margin-bottom: 12px;
 }
 
-.api-profile-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-  font-weight: 600;
+.api-expand-actions {
+  margin-left: auto;
+}
+
+.api-toggle {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.api-toggle strong,
+.api-toggle span:not(.material-icons, .el-tag) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.api-toggle strong {
+  flex: 1;
+  font-size: 14px;
+}
+
+.api-fields {
+  padding: 14px 0 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.api-footer {
+  justify-content: flex-end;
 }
 
 .built-in-api-profile {
@@ -1069,6 +1174,24 @@ details[open] summary {
 }
 
 @media (max-width: 760px) {
+  .api-overview,
+  .api-toggle {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .api-toggle strong {
+    flex-basis: calc(100% - 110px);
+  }
+
+  .api-toggle span:nth-child(4) {
+    margin-left: 30px;
+  }
+
+  .api-expand-actions {
+    width: 100%;
+  }
+
   h1 {
     font-size: 20px;
   }

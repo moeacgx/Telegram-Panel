@@ -446,6 +446,9 @@ export interface TelegramApiSettings {
   knownApiPlatforms?: Record<string, TelegramApiPlatform>
   profiles?: TelegramApiProfile[] | null
   officialApiEnabled?: boolean | null
+  officialApiProfiles?: OfficialApiProfile[]
+  availableApiCount?: number
+  matchesOfficial?: boolean
   deviceProfiles?: TelegramDeviceProfile[] | null
   defaultDeviceProfileKey?: string | null
   effectiveApiId?: string | null
@@ -456,7 +459,21 @@ export interface TelegramApiSettings {
   hasUsableApi?: boolean | null
 }
 
+export interface OfficialApiProfile {
+  key: string
+  platform: TelegramApiPlatform
+  name: string
+  apiId: string
+  enabled: boolean
+  weight: number
+}
+
+export type TelegramApiSettingsInput = Omit<TelegramApiSettings, 'officialApiProfiles'> & {
+  officialApiProfiles?: Pick<OfficialApiProfile, 'key' | 'enabled' | 'weight'>[]
+}
+
 export interface TelegramApiProfile {
+  matchesOfficial?: boolean
   name?: string | null
   apiId?: string | null
   apiHash?: string | null
@@ -468,6 +485,7 @@ export interface TelegramApiProfile {
 
 export interface TelegramDeviceProfile {
   key: string
+  matchingApis?: { name: string; apiId: string }[]
   name: string
   family: string
   appVersion: string
@@ -678,6 +696,15 @@ export interface CleanupWasteResult {
   skipped: number
   failed: number
   items: AccountOperationItem[]
+}
+
+export interface ChangePhoneResult extends OperationResult {
+  phone: string
+  displayPhone: string
+  changed: boolean
+  codeDeliverySummary?: string | null
+  nextCodeDeliverySummary?: string | null
+  timeoutSeconds: number
 }
 
 export interface EmailOperationResult {
@@ -984,6 +1011,10 @@ export interface AccessTokenItem {
   replyPolicy?: AccessTokenReplyPolicy | null
   createdAtUtc: string
   revokedAtUtc: string | null
+  revocationReason?: string | null
+  lastBindingChange?: string | null
+  expiresAtUtc?: string | null
+  revision: number
   lastUsedAtUtc: string | null
 }
 
@@ -1031,6 +1062,7 @@ export interface CreateAccessTokenRequest {
   name: string
   accountIds: number[]
   scopes: string[]
+  expiresAtUtc?: string | null
   panelAdmin?: boolean
   messageTargets?: AccessTokenMessageTarget[]
   replyPolicy?: AccessTokenReplyPolicy

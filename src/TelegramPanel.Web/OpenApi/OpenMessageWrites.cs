@@ -107,6 +107,8 @@ internal static class OpenMessageWrites
             policy = active.ReplyPolicy ?? throw MissingPolicy();
             denial = CheckPolicy(store, policy, text) ?? denial;
         }
+        if (active.Revision != call.Token.Revision && denial == null)
+            throw new OpenApiException(409, "authorization_changed", "发送前令牌授权已变化，请重新核对权限");
         call.CancellationToken.ThrowIfCancellationRequested();
         long entryId = 0;
         if (denial == null)

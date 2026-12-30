@@ -484,7 +484,7 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
             : null;
     }
 
-    private static bool IsPublicAddress(IPAddress address)
+    internal static bool IsPublicAddress(IPAddress address)
     {
         if (IPAddress.IsLoopback(address)
             || address.IsIPv6LinkLocal

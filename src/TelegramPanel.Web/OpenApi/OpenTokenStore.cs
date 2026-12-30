@@ -16,21 +16,67 @@ internal sealed record OpenAccountIdentity(int Id, long UserId, string? Nickname
         : !string.IsNullOrWhiteSpace(Username) ? "@" + Username.Trim().TrimStart('@') : "未命名账号";
 }
 
+internal sealed record OpenAuthorization(OpenToken Token, IReadOnlyDictionary<int, OpenAccountIdentity> Accounts);
+internal sealed record OpenBindingChange(long Revision, string Reason);
+
 internal sealed record OpenToken(string Id, string Name, string Prefix, byte[] Digest, Dictionary<int, long>? Bindings,
     string[] Scopes, DateTime CreatedAtUtc, DateTime? RevokedAtUtc = null,
-    OpenMessageTarget[]? MessageTargets = null, OpenReplyPolicy? ReplyPolicy = null)
+    OpenMessageTarget[]? MessageTargets = null, OpenReplyPolicy? ReplyPolicy = null,
+    DateTime? ExpiresAtUtc = null, string? RevocationReason = null, long Revision = 0, OpenBindingChange? LastBindingChange = null)
 {
     [JsonIgnore]
     public int[] AccountIds => Bindings?.Keys.ToArray() ?? [];
 
-    public bool Matches(IReadOnlyDictionary<int, OpenAccountIdentity> current) => Bindings is { Count: > 0 }
-        && Bindings.All(pair => pair.Value > 0 && current.TryGetValue(pair.Key, out var account) && account.UserId == pair.Value);
+    [JsonIgnore]
+    public bool IsActive => RevokedAtUtc == null && (ExpiresAtUtc == null || ExpiresAtUtc > DateTime.UtcNow);
+
+    public OpenToken CheckBindings(IReadOnlyDictionary<int, OpenAccountIdentity> current)
+    {
+        if (Bindings is not { Count: > 0 })
+            return this with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = "旧令牌缺少授权账号的身份记录" };
+
+        // 只保留原始身份，不能把复用同一面板编号的新账号带入授权。
+        var removed = new List<string>();
+        Dictionary<int, long>? kept = null;
+        foreach (var (id, userId) in Bindings)
+        {
+            if (userId <= 0) removed.Add($"账号 ID {id} 缺少原始身份记录");
+            else if (!current.TryGetValue(id, out var account)) removed.Add($"账号 ID {id} 已删除");
+            else if (account.UserId <= 0) removed.Add($"账号 ID {id} 缺少 Telegram 用户 ID");
+            else if (account.UserId != userId) removed.Add($"账号 ID {id} 的 Telegram 用户 ID 已变化");
+            else continue;
+            kept ??= new(Bindings);
+            kept.Remove(id);
+        }
+        if (kept == null) return this;
+        var reason = string.Join("；", removed);
+        if (kept.Count == 0)
+            return this with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = reason };
+
+        var targets = MessageTargets?.Where(t => kept.ContainsKey(t.AccountId)).ToArray() ?? [];
+        var groups = targets.Any(t => t.GroupId.HasValue);
+        var direct = targets.Any(t => t.UserId != null);
+        var scopes = Scopes.Where(scope => scope switch
+        {
+            MessageScopes.Groups => groups,
+            MessageScopes.Direct => direct,
+            MessageScopes.Send or MessageScopes.Reply => groups || direct,
+            _ => true
+        }).ToArray();
+        return this with
+        {
+            Bindings = kept, Scopes = scopes, MessageTargets = targets.Length == 0 ? null : targets,
+            ReplyPolicy = scopes.Contains(MessageScopes.Reply) ? ReplyPolicy : null,
+            Revision = Revision + 1, LastBindingChange = new(Revision + 1, reason)
+        };
+    }
 }
 internal sealed record OpenLog(DateTime TimeUtc, string TokenId, string Operation, int Status);
 internal sealed record OpenResponse(int Status, object Body);
 
 internal sealed class OpenTokenStore
 {
+    private const string ManualRevocation = "管理员手动撤销";
     private readonly object _gate = new();
     private readonly string _path;
     private readonly string _replyPausePath;
@@ -84,6 +130,7 @@ internal sealed class OpenTokenStore
                 tokens = _tokens.Select(t => new
                 {
                     t.Id, t.Name, t.Prefix, t.AccountIds, t.Scopes, t.CreatedAtUtc, t.RevokedAtUtc,
+                    t.ExpiresAtUtc, t.RevocationReason, t.Revision, lastBindingChange = t.LastBindingChange?.Reason,
                     messageTargets = t.MessageTargets?.Select(m => new OpenMessageTargetDto(m.AccountId, m.GroupId, m.UserId)).ToArray() ?? [],
                     t.ReplyPolicy,
                     lastUsedAtUtc = _lastUsed.TryGetValue(t.Id, out var time) ? time : (DateTime?)null
@@ -98,18 +145,41 @@ internal sealed class OpenTokenStore
     }
 
     public string Create(string name, Dictionary<int, long> bindings, string[] scopes,
-        OpenMessageTarget[]? messageTargets = null, OpenReplyPolicy? replyPolicy = null)
+        OpenMessageTarget[]? messageTargets = null, OpenReplyPolicy? replyPolicy = null, DateTime? expiresAtUtc = null)
     {
         var secret = "tp_" + WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var token = new OpenToken(Guid.NewGuid().ToString("N"), name, secret[..11], Hash(secret),
             new(bindings), scopes, DateTime.UtcNow, MessageTargets: messageTargets,
-            ReplyPolicy: scopes.Contains(MessageScopes.Reply) ? replyPolicy ?? new OpenReplyPolicy() : null);
+            ReplyPolicy: scopes.Contains(MessageScopes.Reply) ? replyPolicy ?? new OpenReplyPolicy() : null,
+            ExpiresAtUtc: expiresAtUtc);
         lock (_gate)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             SaveTokens([token, .. _tokens]);
         }
         return secret;
+    }
+
+    public OpenToken? Editable(string id)
+    {
+        lock (_gate) return _tokens.FirstOrDefault(t => t.Id == id && t.RevokedAtUtc == null);
+    }
+
+    public bool Update(OpenToken original, string name, Dictionary<int, long> bindings, string[] scopes,
+        OpenMessageTarget[]? targets, OpenReplyPolicy? policy, DateTime? expiresAtUtc)
+    {
+        lock (_gate)
+        {
+            // 校验账号和消息目标期间可能发生了撤销、暂停回复或其他管理员的编辑。
+            if (!ReferenceEquals(Editable(original.Id), original)) return false;
+            ReplaceToken(original with
+            {
+                Name = name, Bindings = bindings, Scopes = scopes, MessageTargets = targets,
+                ReplyPolicy = scopes.Contains(MessageScopes.Reply) ? policy ?? new OpenReplyPolicy() : null,
+                ExpiresAtUtc = expiresAtUtc, Revision = original.Revision + 1
+            });
+            return true;
+        }
     }
 
     public bool Revoke(string id)
@@ -119,7 +189,7 @@ internal sealed class OpenTokenStore
             var token = _tokens.FirstOrDefault(t => t.Id == id);
             if (token == null) return false;
             if (token.RevokedAtUtc == null)
-                ReplaceToken(token with { RevokedAtUtc = DateTime.UtcNow });
+                ReplaceToken(token with { RevokedAtUtc = DateTime.UtcNow, RevocationReason = ManualRevocation });
             return true;
         }
     }
@@ -128,10 +198,10 @@ internal sealed class OpenTokenStore
     {
         lock (_gate)
         {
-            var token = _tokens.FirstOrDefault(t => t.Id == id && t.RevokedAtUtc == null);
+            var token = Active(id);
             if (token?.ReplyPolicy is not { } policy || !token.Scopes.Contains(MessageScopes.Reply)) return false;
             if (policy.Paused != paused)
-                ReplaceToken(token with { ReplyPolicy = policy with { Paused = paused } });
+                ReplaceToken(token with { ReplyPolicy = policy with { Paused = paused }, Revision = token.Revision + 1 });
             return true;
         }
     }
@@ -152,34 +222,56 @@ internal sealed class OpenTokenStore
         if (secret.Length != 46 || !secret.StartsWith("tp_", StringComparison.Ordinal)) return null;
         var digest = Hash(secret);
         lock (_gate)
-            return _tokens.FirstOrDefault(t => t.RevokedAtUtc == null && CryptographicOperations.FixedTimeEquals(digest, t.Digest));
+            return _tokens.FirstOrDefault(t => t.IsActive && CryptographicOperations.FixedTimeEquals(digest, t.Digest));
     }
 
     public OpenToken? Active(string id)
     {
         lock (_gate)
-            return _tokens.FirstOrDefault(t => t.Id == id && t.RevokedAtUtc == null);
+            return _tokens.FirstOrDefault(t => t.Id == id && t.IsActive);
     }
 
     internal static Task<Dictionary<int, OpenAccountIdentity>> ReadAccountsAsync(AppDbContext db, int[] ids, CancellationToken ct) =>
-        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id) && a.UserId > 0)
+        db.Accounts.AsNoTracking().Where(a => ids.Contains(a.Id))
             .Select(a => new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username)
             {
                 CanOperate = a.IsActive && (a.Category == null || !a.Category.ExcludeFromOperations)
             }).ToDictionaryAsync(a => a.Id, ct);
 
-    // 手机号重新注册后面板会复用主键。旧令牌缺少身份快照时同样要求重新授权。
-    public async Task<Dictionary<int, OpenAccountIdentity>?> GetAuthorizedAccountsAsync(
-        OpenToken token, AppDbContext db, CancellationToken ct)
+    // 列表、编辑、调用和任务共用同一份核对结果。旧快照不能覆盖并发编辑或撤销。
+    public async Task<OpenToken?> ReconcileAsync(OpenToken token, IReadOnlyDictionary<int, OpenAccountIdentity> current, AppDbContext db)
     {
-        var current = await ReadAccountsAsync(db, token.AccountIds, ct);
-        if (token.Matches(current)) return Active(token.Id) != null ? current : null;
-        await RevokeAsync(token.Id, db);
-        return null;
+        var updated = token.CheckBindings(current);
+        lock (_gate)
+        {
+            var stored = Editable(token.Id);
+            if (stored == null) return null;
+            if (stored.Revision != token.Revision)
+            {
+                // 并发请求核对出同一批失效账号时，复用已保存的结果。管理员的修改仍要重新鉴权。
+                if (stored.Revision == updated.Revision && stored.LastBindingChange?.Revision == stored.Revision
+                    && stored.AccountIds.SequenceEqual(updated.AccountIds)) return stored;
+                return null;
+            }
+            if (ReferenceEquals(updated, token)) return token;
+            ReplaceToken(updated);
+        }
+        var removed = updated.RevokedAtUtc.HasValue ? null : token.AccountIds.Except(updated.AccountIds).ToArray();
+        await OpenTaskOperations.CancelPendingAsync(db, token.Id, removed);
+        return updated;
     }
 
-    public async Task<bool> ValidateAsync(OpenToken token, AppDbContext db, CancellationToken ct) =>
-        await GetAuthorizedAccountsAsync(token, db, ct) != null;
+    public async Task<OpenAuthorization?> AuthorizeAsync(OpenToken token, AppDbContext db, CancellationToken ct)
+    {
+        var current = await ReadAccountsAsync(db, token.AccountIds, ct);
+        var updated = await ReconcileAsync(token, current, db);
+        if (updated == null || Active(token.Id)?.Revision != updated.Revision) return null;
+        if (updated.Revision != token.Revision)
+        {
+            foreach (var id in token.AccountIds.Except(updated.AccountIds)) current.Remove(id);
+        }
+        return new(updated, current);
+    }
 
     public async Task<bool> RevokeAsync(string id, AppDbContext db)
     {
@@ -190,7 +282,7 @@ internal sealed class OpenTokenStore
 
     public OpenToken[] ActiveTokens()
     {
-        lock (_gate) return _tokens.Where(t => t.RevokedAtUtc == null).ToArray();
+        lock (_gate) return _tokens.Where(t => t.IsActive).ToArray();
     }
 
     public void Log(string tokenId, string operation, int status)
@@ -238,7 +330,7 @@ internal sealed class OpenTokenStore
     }
 
     private static byte[] Hash(string text) => SHA256.HashData(Encoding.UTF8.GetBytes(text));
-    private sealed record Receipt(string Fingerprint, OpenResponse? Result);
+    private sealed record Receipt(string Fingerprint, OpenResponse? Result, long Revision = 0);
 
     // 先持久化占位，再执行外部写操作。中途退出时保留“结果待核对”，避免重发。
     public async Task<OpenResponse> ExecuteOnceAsync(OpenCall call, OpenOperation operation,
@@ -250,6 +342,8 @@ internal sealed class OpenTokenStore
             values.OrderBy(k => k.Key, StringComparer.Ordinal))));
         lock (_gate)
         {
+            if (Active(call.TokenId)?.Revision != call.Token.Revision)
+                throw new OpenApiException(401, "unauthorized", "令牌授权已变化或失效");
             Directory.CreateDirectory(_requests);
             if (_nextSweep < DateTime.UtcNow)
             {
@@ -263,9 +357,12 @@ internal sealed class OpenTokenStore
                 var prior = JsonSerializer.Deserialize<Receipt>(File.ReadAllBytes(path))!;
                 if (prior.Fingerprint != fingerprint)
                     throw new OpenApiException(409, "request_id_conflict", "请求编号已用于其他操作或参数");
+                // 缩小授权后不能重新返回旧范围的结果，也不能重复执行原来的写操作。
+                if (prior.Revision != call.Token.Revision)
+                    throw new OpenApiException(409, "authorization_changed", "令牌授权已变化，请在面板核对原操作结果");
                 return prior.Result ?? throw new OpenApiException(409, "outcome_unknown", "请求正在执行或结果待核对，请沿用原请求编号查询");
             }
-            AtomicWrite(path, new Receipt(fingerprint, null));
+            AtomicWrite(path, new Receipt(fingerprint, null, call.Token.Revision));
         }
         var response = await execute();
         // 登录二维码仅返回给本次调用，重复请求仍由占位回执阻止二次登录。
@@ -277,7 +374,7 @@ internal sealed class OpenTokenStore
         {
             // 与重放读取共用锁，避免 Windows 上读取占位文件时拒绝替换。执行外部操作期间仍然释放锁。
             lock (_gate)
-                AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }));
+                AtomicWrite(path, new Receipt(fingerprint, response with { Body = result }, call.Token.Revision));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

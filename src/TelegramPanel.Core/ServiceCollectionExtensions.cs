@@ -31,6 +31,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<AccountTelegramToolsService>();
         services.AddScoped<IAgentMessageSource>(sp => sp.GetRequiredService<AccountTelegramToolsService>());
         services.AddSingleton<AccountLoginEmailService>();
+        services.AddSingleton<AccountChangePhoneService>();
         services.AddScoped<BotTelegramService>();
         services.AddScoped<ProxyEgressProbeService>();
         services.AddScoped<IProxyEgressProbeService>(sp =>

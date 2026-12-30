@@ -29,6 +29,7 @@ public partial class AccountTelegramToolsService
     private readonly TelegramAccountUpdateHub _updateHub;
     private readonly ISessionPathResolver _sessionPathResolver;
     private readonly AccountLoginEmailService _loginEmails;
+    private readonly AccountChangePhoneService _phoneChanges;
     private readonly TelegramAvatarCache _avatars;
 
     public AccountTelegramToolsService(
@@ -40,6 +41,7 @@ public partial class AccountTelegramToolsService
         TelegramAccountUpdateHub updateHub,
         ISessionPathResolver sessionPathResolver,
         AccountLoginEmailService loginEmails,
+        AccountChangePhoneService phoneChanges,
         TelegramAvatarCache avatars)
     {
         _accountManagement = accountManagement;
@@ -50,6 +52,7 @@ public partial class AccountTelegramToolsService
         _updateHub = updateHub;
         _sessionPathResolver = sessionPathResolver;
         _loginEmails = loginEmails;
+        _phoneChanges = phoneChanges;
         _avatars = avatars;
     }
 
@@ -967,6 +970,38 @@ public partial class AccountTelegramToolsService
             return (false, msg);
         }
     }
+
+    public Task<ChangePhoneResult> SendChangePhoneCodeAsync(int id, string? phone, CancellationToken token) =>
+        _phoneChanges.SendAsync(id, phone, async number =>
+        {
+            var client = await GetOrCreateConnectedClientAsync(id, token);
+            return await client.Account_SendChangePhoneCode(number, new CodeSettings());
+        }, token);
+
+    public Task<ChangePhoneResult> ResendChangePhoneCodeAsync(int id, CancellationToken token) =>
+        _phoneChanges.ResendAsync(id, async (number, hash) =>
+        {
+            var client = await GetOrCreateConnectedClientAsync(id, token);
+#pragma warning disable CS0618 // 换号需要沿用当前会话的验证码哈希，不能改走登录流程。
+            return await client.Auth_ResendCode(number, hash);
+#pragma warning restore CS0618
+        }, token);
+
+    public Task<ChangePhoneResult> ConfirmChangePhoneAsync(int id, string? code, CancellationToken token) =>
+        _phoneChanges.ConfirmAsync(id, code, async (number, hash, verificationCode) =>
+        {
+            var client = await GetOrCreateConnectedClientAsync(id, token);
+            return await client.Account_ChangePhone(number, hash, verificationCode);
+        }, token);
+
+    public Task CancelChangePhoneAsync(int id, CancellationToken token) =>
+        _phoneChanges.CancelAsync(id, async (number, hash) =>
+        {
+            var client = await GetOrCreateConnectedClientAsync(id, token);
+#pragma warning disable CS0618 // 仅取消换号验证码，保留当前登录会话。
+            await client.Auth_CancelCode(number, hash);
+#pragma warning restore CS0618
+        });
 
     /// <summary>
     /// 更新当前账号的昵称/简介（Bio）。

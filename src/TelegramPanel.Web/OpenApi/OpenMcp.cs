@@ -19,10 +19,11 @@ internal static class OpenMcp
         if (http.Request.Headers.TryGetValue("MCP-Protocol-Version", out var version) && !Protocols.Contains(version.ToString()))
             return Results.BadRequest(new { error = "unsupported_protocol_version" });
         JsonElement message;
-        IReadOnlyDictionary<int, OpenAccountIdentity> accounts;
+        OpenAuthorization authorization;
         try
         {
-            (message, accounts) = await OpenApiEndpoints.ReadBodyAsync(http, token);
+            (message, authorization) = await OpenApiEndpoints.ReadBodyAsync(http, token);
+            token = authorization.Token;
         }
         catch (JsonException)
         {
@@ -61,7 +62,7 @@ internal static class OpenMcp
                 var operation = OpenCatalog.All.FirstOrDefault(op => op.Name == name);
                 if (operation == null) return Error(id, -32602, "工具不存在");
                 args.TryGetProperty("arguments", out var arguments);
-                var response = await OpenApiEndpoints.InvokeAsync(http, token, accounts, operation, arguments);
+                var response = await OpenApiEndpoints.InvokeAsync(http, token, authorization.Accounts, operation, arguments);
                 return Success(new
                 {
                     content = new[] { new { type = "text", text = JsonSerializer.Serialize(response.Body, JsonOptions) } },

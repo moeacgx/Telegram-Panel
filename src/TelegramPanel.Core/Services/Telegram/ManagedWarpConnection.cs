@@ -101,7 +101,7 @@ internal sealed class ManagedWarpConnection(
         TcpClient? candidate = null;
         try
         {
-            var route = await recovery.RecoverAsync(accountId, _proxy, TryConnectAsync, CloseOldConnections, ct);
+            var route = await recovery.RecoverAsync(accountId, _proxy, (host, port), TryConnectAsync, CloseOldConnections, ct);
             if (route == null) return null;
             _proxy = route;
             var connected = candidate;

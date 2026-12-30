@@ -132,8 +132,43 @@ public sealed class OpenMessageAccessTests : IAsyncLifetime
         await account.ExecuteUpdateAsync(s => s.SetProperty(a => a.IsActive, true).SetProperty(a => a.CategoryId, 1));
         await DeniedAsync(call, null, "12345", 409);
         await Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2008L));
-        await DeniedAsync(call, null, "12345", 401);
-        Assert.Null(_panel.ReloadStore().Authenticate(secret));
+        await DeniedAsync(call, null, "12345", 409);
+        Assert.Equal(new[] { 7 }, _panel.ReloadStore().Authenticate(secret)!.AccountIds);
+    }
+
+    [Fact]
+    public async Task ReplacedIdentityLosesItsTargetsAndOnlyUnusedMessageScopes()
+    {
+        var issued = await CreateAsync(["accounts:read", MessageScopes.Groups, MessageScopes.Direct, MessageScopes.Reply],
+            [new { accountId = 7, groupId = 36 }, new { accountId = 8, userId = "12345" }]);
+        var secret = issued.Body.GetProperty("token").GetString()!;
+        var stale = Call(Store.Authenticate(secret)!, 8);
+        await Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 2008L));
+        await DeniedAsync(stale, null, "12345", 403);
+        var updated = _panel.ReloadStore().Authenticate(secret)!;
+        Assert.Equal(7, Assert.Single(updated.MessageTargets!).AccountId);
+        Assert.Contains(MessageScopes.Groups, updated.Scopes);
+        Assert.Contains(MessageScopes.Reply, updated.Scopes);
+        Assert.DoesNotContain(MessageScopes.Direct, updated.Scopes);
+        Assert.NotNull(updated.ReplyPolicy);
+        Assert.Contains("ID 8", updated.LastBindingChange!.Reason);
+        await Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 1008L));
+        await DeniedAsync(stale, null, "12345", 403);
+    }
+
+    [Fact]
+    public async Task FirstHttpCallDropsLastMessageTargetAndPolicyWithoutDisablingReadAccess()
+    {
+        var issued = await CreateAsync(["accounts:read", MessageScopes.Direct, MessageScopes.Reply],
+            [new { accountId = 8, userId = "12345" }]);
+        var secret = issued.Body.GetProperty("token").GetString()!;
+        await Db.Accounts.Where(a => a.Id == 8).ExecuteUpdateAsync(s => s.SetProperty(a => a.UserId, 0L));
+        var context = await _panel.Call("GET", "/api/v1/context", secret);
+        Assert.Equal(200, context.Status);
+        Assert.Equal(new[] { 7 }, context.Body.GetProperty("account_ids").Deserialize<int[]>());
+        Assert.Equal(new[] { "accounts:read" }, context.Body.GetProperty("scopes").Deserialize<string[]>());
+        Assert.Empty(context.Body.GetProperty("message_targets").EnumerateArray());
+        Assert.Null(_panel.ReloadStore().Authenticate(secret)!.ReplyPolicy);
     }
 
     [Fact]

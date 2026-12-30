@@ -36,10 +36,20 @@ internal static class OpenTaskOperations
             && t.Config != null && t.Config.StartsWith(prefix));
     }
 
-    public static Task<int> CancelPendingAsync(AppDbContext db, string tokenId) =>
-        Owned(db, tokenId).Where(t => t.Status == "pending" || t.Status == "paused" || t.Status == "pausing")
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, "canceled")
-                .SetProperty(t => t.CompletedAt, DateTime.UtcNow).SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null));
+    public static async Task<int> CancelPendingAsync(AppDbContext db, string tokenId, int[]? removedAccounts = null)
+    {
+        var pending = Owned(db, tokenId).Where(t => t.Status == "pending" || t.Status == "paused" || t.Status == "pausing");
+        if (removedAccounts != null)
+        {
+            var candidates = await pending.Select(t => new { t.Id, t.Config }).ToListAsync();
+            var ids = candidates.Where(t => removedAccounts.Contains(JsonSerializer.Deserialize<OpenCreation>(t.Config!)!.Account))
+                .Select(t => t.Id).ToArray();
+            if (ids.Length == 0) return 0;
+            pending = pending.Where(t => ids.Contains(t.Id));
+        }
+        return await pending.ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, "canceled")
+            .SetProperty(t => t.CompletedAt, DateTime.UtcNow).SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null));
+    }
 
     private static async Task<object> CreateAsync(OpenCall call, string kind)
     {
@@ -57,16 +67,23 @@ internal static class OpenTaskOperations
             throw OpenCall.Invalid("at 必须是带时区的未来时间，例如 2030-01-01T09:00:00+08:00");
         var config = new OpenCreation(call.TokenId, call.AccountId, kind, title, about, at);
         await CheckAccountAsync(call.Get<AppDbContext>(), call.Get<AccountRiskService>(), config, call.TelegramUserId, call.CancellationToken);
-        var task = await call.Get<BatchTaskManagementService>().CreateTaskAsync(new BatchTask
+        var tasks = call.Get<BatchTaskManagementService>();
+        var task = await tasks.CreateTaskAsync(new BatchTask
         {
             Name = $"开放接口 · {(kind == "channel" ? "频道" : "群组")} · {title[..Math.Min(title.Length, 70)]}",
             TaskType = BatchTaskTypes.OpenApiCreate, OwnerModuleId = "builtin.tasks", Total = 1,
             Config = JsonSerializer.Serialize(config), NextEligibleAtUtc = at.UtcDateTime
         });
-        if (call.Get<OpenTokenStore>().Active(call.TokenId) == null)
+        var current = call.Get<OpenTokenStore>().Active(call.TokenId);
+        if (current == null)
         {
             await CancelPendingAsync(call.Get<AppDbContext>(), call.TokenId);
             throw new OpenApiException(401, "token_revoked", "令牌已撤销");
+        }
+        if (current.Bindings?.GetValueOrDefault(call.AccountId) != call.TelegramUserId || !current.Scopes.Contains(config.Scope))
+        {
+            await tasks.CancelTaskAsync(task.Id);
+            throw new OpenApiException(403, "account_denied", "任务授权已变化");
         }
         return new OpenResponse(202, Describe(task));
     }

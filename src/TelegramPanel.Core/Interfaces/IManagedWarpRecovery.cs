@@ -8,6 +8,7 @@ public interface IManagedWarpRecovery
     Task<ProxyConnectionOptions?> RecoverAsync(
         int accountId,
         ProxyConnectionOptions failed,
+        (string Host, int Port) telegramTarget,
         Func<ProxyConnectionOptions, CancellationToken, Task<bool>> tryConnect,
         Action closeOldConnections,
         CancellationToken cancellationToken);

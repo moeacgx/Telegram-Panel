@@ -364,7 +364,7 @@ public sealed class ProxyLifecycleRegressionTests
             new GroupRepository(db), pool, config, NullLogger<AccountManagementService>.Instance,
             CreateProxyService(db, pool), paths);
         var tools = new AccountTelegramToolsService(accounts, pool, config, null!,
-            NullLogger<AccountTelegramToolsService>.Instance, null!, paths, null!, null!);
+            NullLogger<AccountTelegramToolsService>.Instance, null!, paths, null!, null!, null!);
         try
         {
             await File.WriteAllTextAsync(account.SessionPath, "mock-session");

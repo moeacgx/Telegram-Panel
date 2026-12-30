@@ -126,7 +126,7 @@ public static class TelegramDeviceProfileCatalog
     internal static TelegramClientDeviceProfile ResolveForPlatform(
         IConfiguration configuration, string platform, string key, string stableKey)
     {
-        if (key == RandomProfileKey && platform != TelegramApiPlatform.Ios)
+        if (key == RandomProfileKey)
             return TelegramClientDeviceProfile.ForPlatform(platform, stableKey);
 
         var profiles = ReadProfiles(configuration);
@@ -137,11 +137,7 @@ public static class TelegramDeviceProfileCatalog
             var compatible = profiles.Where(p => TelegramApiPlatform.Supports(platform, p.Family.ToLowerInvariant())).ToList();
             if (compatible.Count == 0)
                 throw new ArgumentException("申请平台缺少可用的设备指纹，请检查设备指纹配置");
-            // iOS 使用目录中的 iPhone 模板，避免落到旧版的 Android 随机池。
-            if (key == RandomProfileKey)
-                selected = TelegramClientDeviceProfile.PickProfile(compatible, stableKey);
-            else
-                selected = compatible.FirstOrDefault(p => p.Key == preferredKey) ?? compatible[0];
+            selected = compatible.FirstOrDefault(p => p.Key == preferredKey) ?? compatible[0];
         }
         else
         {
@@ -149,13 +145,17 @@ public static class TelegramDeviceProfileCatalog
                 ?? throw new ArgumentException("设备指纹不存在或已停用，请重新选择");
         }
 
-        var family = selected.Family.ToLowerInvariant();
-        var system = TelegramApiPlatform.SystemFamily(selected.SystemVersion);
-        if (!TelegramApiPlatform.Supports(platform, family)
-            || system != null && (family == TelegramApiPlatform.Desktop
-                ? !TelegramApiPlatform.Supports(platform, system) : system != family))
+        if (!TelegramApiPlatform.Supports(platform, selected.Family.ToLowerInvariant()) || !HasConsistentSystem(selected))
             throw new ArgumentException("设备指纹的系统与 API 申请平台不匹配，请核对设备模板或选择「跟随 API 申请平台」");
         return selected.ToClientProfile();
+    }
+
+    internal static bool HasConsistentSystem(TelegramDeviceProfileDefinition profile)
+    {
+        var family = profile.Family.ToLowerInvariant();
+        var system = TelegramApiPlatform.SystemFamily(profile.SystemVersion);
+        return system == null || system == family
+            || family == TelegramApiPlatform.Desktop && TelegramApiPlatform.Supports(family, system);
     }
 
     public static string NormalizeKey(string? value) =>

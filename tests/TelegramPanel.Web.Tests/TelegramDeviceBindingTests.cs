@@ -32,6 +32,25 @@ public sealed class TelegramDeviceBindingTests
         Assert.Equal("Windows 11", TelegramDeviceBinding.Create(configuration, new(2040, ApiHash), null).Profile.SystemVersion);
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(9)]
+    public void 新识别的平台仍按旧随机规则固化历史设备(int apiId)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var account = NewAccount("12025550113");
+        account.ApiId = apiId;
+        account.DeviceProfileKey = "random";
+        var binding = TelegramDeviceBinding.ForAccount(account, config);
+        Assert.StartsWith("Android ", binding.Profile.SystemVersion);
+        binding.Bind(account);
+        config["Telegram:OfficialApiEnabled"] = "false";
+        var login = new TelegramApiProfilePool(config).PrepareLogin(account, "auto");
+        Assert.Equal(binding, login.Device);
+        Assert.Equal(apiId, login.Api.ApiId);
+        Assert.Equal(account.ApiHash, login.Api.ApiHash);
+    }
+
     [Fact]
     public void 旧账号自定义的自动模板名仍可原样固化()
     {
@@ -205,7 +224,9 @@ public sealed class TelegramDeviceBindingTests
         var pool = new TelegramApiProfilePool(config);
         Assert.Equal(2040, pool.PrepareLogin(null, null).Api.ApiId);
         Assert.Equal(6, pool.PrepareLogin(null, "android-default").Api.ApiId);
-        Assert.Equal(2040, pool.PrepareLogin(null, "macos-default").Api.ApiId);
+        Assert.Equal(9, pool.PrepareLogin(null, "macos-default").Api.ApiId);
+        Assert.Equal(8, pool.PrepareLogin(null, "ios-default").Api.ApiId);
+        config["Telegram:OfficialApiProfiles:ios:Enabled"] = "false";
         Assert.Throws<InvalidOperationException>(() => pool.PrepareLogin(null, "ios-default"));
         Assert.Throws<ArgumentException>(() => pool.PrepareLogin(null, "missing"));
         Assert.Throws<ArgumentException>(() => TelegramDeviceBinding.Create(config, new(2040, ApiHash), "android-default"));

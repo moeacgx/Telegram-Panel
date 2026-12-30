@@ -27,9 +27,9 @@ internal sealed class OpenCreationHandler : IModuleTaskHandler
                 throw new OpenApiException(409, "outcome_unknown", "上次执行中断，请先检查 Telegram 是否已创建");
             var db = host.Services.GetRequiredService<AppDbContext>();
             var store = host.Services.GetRequiredService<OpenTokenStore>();
-            var token = store.Active(request.TokenId);
-            if (token == null || !await store.ValidateAsync(token, db, cancellationToken)
-                || !token.Bindings!.TryGetValue(request.Account, out var telegramUserId) || !token.Scopes.Contains(request.Scope))
+            var active = store.Active(request.TokenId);
+            var token = active == null ? null : (await store.AuthorizeAsync(active, db, cancellationToken))?.Token;
+            if (token == null || !token.Bindings!.TryGetValue(request.Account, out var telegramUserId) || !token.Scopes.Contains(request.Scope))
             {
                 await tasks.CancelTaskAsync(host.TaskId);
                 return;
@@ -41,7 +41,9 @@ internal sealed class OpenCreationHandler : IModuleTaskHandler
             request = request with { Started = true };
             await tasks.UpdateTaskConfigAsync(host.TaskId, JsonSerializer.Serialize(request));
             cancellationToken.ThrowIfCancellationRequested();
-            if (store.Active(request.TokenId) == null)
+            var current = store.Active(request.TokenId);
+            if (current == null || !current.Scopes.Contains(request.Scope)
+                || current.Bindings?.GetValueOrDefault(request.Account) != telegramUserId)
             {
                 await tasks.CancelTaskAsync(host.TaskId);
                 return;

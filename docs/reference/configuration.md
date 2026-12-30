@@ -133,12 +133,20 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 
 ### Telegram API 配置池
 
-适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。`Telegram:OfficialApiEnabled` 控制内置 Android API（ID `6`）是否参与新账号分配，默认 `true`。在「系统设置 → Telegram API 池」为每个自建 API 选择申请时填写的平台。旧版单项使用 `Telegram:ApiId`、`Telegram:ApiHash` 和 `Telegram:ApiPlatform`，在新版设置中保存时一并转入 `Telegram:ApiProfiles`。下例使用模拟凭据。
+适用于「系统设置 → Telegram API 池」顶部有四张官方卡片的版本。管理员可分别调整 Android（`6`）、Desktop（`2040`）、macOS（`9`）、iOS（`8`）的开关和权重。名称、凭据和平台由后端固定。`Telegram:OfficialApiProfiles` 按平台键保存 `Enabled` 和 `Weight`，权重为 1 到 1000 的整数，默认 1。未单独设置的开关继承 `Telegram:OfficialApiEnabled`。因此旧配置为 `false` 时四项全关，为 `true` 或缺省时四项全开。新版保存后旧字段表示至少有一项启用。
+
+自建 API 请按申请时填写的平台设置。旧版单项使用 `Telegram:ApiId`、`Telegram:ApiHash` 和 `Telegram:ApiPlatform`，在新版设置中保存时一并转入 `Telegram:ApiProfiles`。下例使用模拟凭据。
 
 ```json
 {
   "Telegram": {
     "OfficialApiEnabled": true,
+    "OfficialApiProfiles": {
+      "android": { "Enabled": true, "Weight": 1 },
+      "desktop": { "Enabled": true, "Weight": 2 },
+      "macos": { "Enabled": true, "Weight": 1 },
+      "ios": { "Enabled": false, "Weight": 1 }
+    },
     "ApiId": 0,
     "ApiHash": "",
     "ApiProfiles": [
@@ -149,11 +157,13 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 }
 ```
 
-`Platform` 支持 `desktop`、`android`、`ios` 和 `macos`。`desktop` 默认选择 Windows，支持手选 Windows、Linux 和 macOS，`macos` 仅支持 macOS。已知 API `6`、`2040`、`2834` 分别固定为 Android、Desktop 和 macOS。自建 API 缺少平台时显示「待补选」。`unknown`、`web` 和 `other` 可保存，暂时跳过新账号轮询。
+`Platform` 支持 `desktop`、`android`、`ios` 和 `macos`。上述四个 ID 及兼容的 macOS ID `2834` 自动识别平台。自建 API 缺少平台时显示「待补选」。`unknown`、`web` 和 `other` 可保存，暂时跳过新账号轮询。卡片上方的占比按各平台可分配权重之和除以全池总权重计算。指定模板会缩小候选范围。
 
 新账号手机号登录、扫码及普通导入按启用项的 `Weight` 轮询。没有可分配项时，启用内置 API 或补选自建 API 的申请平台。自带凭据的包按原 API 核对，允许使用已停用但已标注的平台配置。已有账号重登从本地读取原 API 与设备快照。
 
 ### Telegram 设备指纹画像
+
+在支持四套官方 API 的版本中，「当前匹配的可用 API」列按已保存的池展示名称与 ID。Windows、Linux 使用 Desktop，macOS 只在启用的 `macos` 项中轮询，缺少可分配的原生项时才使用 Desktop。Android、iOS 分别只匹配本平台。随机 iOS 会从 iPhone 15、15 Pro、14 等机型中选取。看到「暂无匹配 API」时，点击该行链接检查平台、凭据和开关，保存后重新打开目录核对。要恢复旧版仅分配官方 Android 的行为，将其他三项关闭并把 Android 权重调回 1。降级前按[更新指南](../getting-started/update.md)恢复升级前的配置。
 
 适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。在侧栏「设备指纹」选择新账号默认画像。内置模板有 `android-default`、`ios-default`、`macos-default`、`linux-default` 和 `windows-default`，可通过 `Telegram:DeviceProfiles` 覆盖或添加模板。
 
@@ -349,9 +359,11 @@ v1.32.0 中，内置轻量 WARP 和手动检测都使用 `Proxy:Egress:MetadataU
 `warp=plus`。存量出口连续失败时用轻量探针区分链路故障和检测服务异常，明确返回 `warp=off`
 或链路也不通才触发监听中出口的静默重连。重连后以再次检测的 IP 为准。
 
-v1.32.0 在两次全量巡检之间，每轮结束约 10 秒后只复检失败或等待首次验证的内置 WARP。
+当前开发版在两次全量巡检之间，每轮结束约 10 秒后复检失败、等待首次验证或备用试拨待确认的内置 WARP。
 一对一创建由原请求持有租约，每轮间隔 3 秒。首次验证中的全新独立出口复测失败后直接原位重连，
-直至获得验证通过的公网 IP。旧版已有失败记录且从未绑定、没有全局引用的空闲出口也适用此重连规则。
+直至获得验证通过的公网 IP。旧版已有失败记录且从未绑定、没有全局引用的空闲出口在快速复检时也可重连。
+全量巡检会先排除单独的 Trace 站点故障。Trace 正常而 Telegram 连接失败时，已就绪的空闲出口
+在快速复检中只试拨，在全量巡检中才重连。
 以上间隔均另加探测、排队与重连耗时。健康出口仍按全量间隔检测。
 
 主 Compose 使用 `TP_PROXY_EGRESS_MAINTENANCE_ENABLED`、`TP_PROXY_EGRESS_MAINTENANCE_INITIAL_DELAY_SECONDS`
@@ -360,9 +372,11 @@ v1.32.0 在两次全量巡检之间，每轮结束约 10 秒后只复检失败�
 检查对应代理认证、运行器或 Resin 控制面。将巡检开关设为 `false` 并重启服务可关闭存量巡检。
 如需停止首次验证，在原页面取消一对一请求，或在代理管理中停止刚创建的空闲出口。
 
-v1.32.0 的 Telegram 运行中断线恢复由账号连接触发，独立于上述定时开关。内置专属 WARP
-优先使用空闲池中的不同 IP，候选通过 Trace 和实际 Telegram 目标验证后才换绑。无可用候选时
-原位重连，结果以实际 IP 为准。回退整个功能时保留持久卷并一起回退面板和运行器，已完成的
+当前开发版的 Telegram 断线恢复由账号连接触发，独立于上述定时开关。专属出口先重拨原目标，
+再重连原隧道。仍失败时才选择不同 IP 的备用出口，候选须通过 Trace 和实际 Telegram 目标验证。
+存量巡检开启时，原已就绪、无账号和全局占用的空闲出口连续 3 轮全量巡检重连失败会自动停止。
+快速复检不累计轮次，验证通过重置计数。关闭存量巡检后，待确认的备用出口可用手动检测恢复。
+回退整个功能时保留持久卷并一起回退面板和运行器，已完成的
 换绑会保存在数据库中。如需恢复旧绑定，先验证旧出口可用，再通过账号代理设置换回。
 
 ## 外部 WireGuard WARP 端点

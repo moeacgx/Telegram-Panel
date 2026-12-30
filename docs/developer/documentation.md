@@ -217,6 +217,19 @@ Telegram 错误类型和返回原因。回滚时恢复上一版前后端，无�
 失败排查先检查部署版本与浏览器缓存，再检查账号和分类读取接口的响应；数量错误时核对账号的
 分类关联。回滚到本次调整前的程序版本即可恢复旧页面，无需回滚数据库或清除账号分类数据。
 
+## 单账号更换手机号合同
+
+适用于当前开发版的[管理员换号接口](../reference/api.md#change-phone)。复用账号现有连接，按内部 ID 串行执行。
+发码前用 `PhoneNumberFormatter.NormalizeToDigits` 规范化，检查同号及 `Accounts.Phone` 唯一性，重发和确认前再查一次。
+服务器仅在内存中保存新号码、验证码哈希、渠道、下次渠道、重发等待秒数和创建时间。重发成功替换原哈希，
+15 分钟后或进程重启即失效。哈希只供服务端调用 Telegram。取消先清本地状态，再尝试撤销远端验证码。
+
+验收时检查发码和错码后原号码仍在，成功确认后只写 `Account.Phone`。优先取 Telegram 返回的 `User.phone`，
+为空时使用本次目标号码。`Auth_SentCodeSuccess` 只在返回的用户 ID 和手机号都匹配时直接完成。
+保持 `SessionPath`、`DeviceProfileKey`、`DeviceProfileSnapshot`、`ApiId`、`ApiHash` 及会话文件名原值。
+Telegram 成功后即使浏览器断开也要完成本地写入。若保存失败，按账号 ID 查错误日志并核实官方客户端号码和数据库占用。
+无需新增配置或迁移。回退程序前取消待确认请求，已完成的换号需通过 Telegram 再次验证才能换回。
+
 ## 账号详情密码与登录邮箱合同
 
 适用版本：v1.31.78 及后续版本。前置条件是管理员已登录，数据库迁移完成，
@@ -349,6 +362,8 @@ WTelegram 的 `FloodRetryThreshold` 设为 `0`，池内所有账号客户端收�
 - 首次连接前确定 `TelegramLoginParameters`。`TelegramApiProfilePool` 按权重选择启用且已标注可用平台的 API。`auto` 根据申请平台选择对应模板，`random` 在该平台内一次选定设备，显式模板按 `Family` 筛选 API。选中的 `TelegramApiCredentials.Platform` 随首次登录参数传递，配置重载只影响后续新分配。已有账号从数据库读取原凭据和设备，允许模板或池项已经停用。
 - `TelegramApiPlatform.Known` 统一维护已知平台。自建 API 通过 `Telegram:ApiProfiles` 的 `Platform` 声明，旧单项读取 `Telegram:ApiPlatform`。显式传入凭据和导入包按 ID、Hash 匹配本地声明，停用项可用于核对。新账号恢复包内快照时校验实际系统，未知平台、系统无法识别或平台冲突时在首次联网前返回错误。
 - 自动分配和手选设备按可选平台集合分别轮询。可选集合一致的模板共享权重进度。一次分配只读取一次默认模板键。
+- 四套官方 API 版本由 `TelegramApiProfilePool.ReadOfficialProfiles` 合并只读定义和各平台的开关、权重。基础配置保留空对象，让旧配置的 `OfficialApiEnabled=false` 能关闭四项。设置接口只映射公开字段，写入时只接受键、开关和权重。官方、旧单项、自建项依次按 ID 和 Hash 去重。
+- 设备目录与实际分配共用 `MatchPlatform`，预览不消耗轮次。手选 macOS 且有原生候选时排除 Desktop，保留 Desktop 对已有 macOS 快照和导入包的兼容性。新账号随机 iOS 使用 `IosProfiles`。首次固化旧随机设备时，ID `8`、`9` 仍按旧版 Android 回退规则还原，已绑定的快照优先。
 - 手机号登录先查账号，重登时先停用原客户端，在候选文件上恢复原会话或重新授权。扫码重登应在生成二维码前传入原账号的内部 `accountId`。重发验证码和刷新二维码复用登录状态里的 API、设备和路由。授权后核对手机号、Telegram 用户编号与所选账号，再持有连接锁原子替换会话。取消或保存失败时保留原文件。账号入库后由同一个登录租约交接代理绑定，成功后启用。
 - Session 文件、StringSession、TData、SQLite 转换和独立导出传递具体参数。导入时先按所选账号、手机号或可读取的本地用户编号匹配。验证原会话前先断开常驻客户端，身份与参数检查通过后才替换正式文件。TData 复用首次验证结果。面板导出包携带 `device_profile`。已有账号优先使用本地绑定，包内 API 冲突时拒绝覆盖。
 - 已有账号重新导入并替换会话后，清除旧会话的检测结论，标为「待复查」。用本次替换时间阻止更早的废号复查结果回写。导入保留原登录时间，登录时长仍按原规则计算。

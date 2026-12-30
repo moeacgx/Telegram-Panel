@@ -30,6 +30,7 @@ import type {
   DashboardSummary,
   DataDictionary,
   DataDictionarySummary,
+  ChangePhoneResult,
   EmailOperationResult,
   ImportAccountsResponse,
   LoginEmailStatus,
@@ -82,7 +83,8 @@ import type {
   TaskCenter,
   TaskAssetUploadResult,
   TelegramAuthorization,
-  TelegramApiSettings,
+  TelegramApiSettingsInput,
+  OfficialApiProfile,
   TelegramDeviceProfile,
   TelegramStatus,
   TelegramSystemMessage,
@@ -293,6 +295,14 @@ export const panelApi = {
     api.post<EmailOperationResult>(`/accounts/${id}/login-email`, { email }, { timeout: 120_000 }).then((r) => r.data),
   confirmLoginEmail: (id: number, code: string) =>
     api.post<OperationResult>(`/accounts/${id}/login-email/confirm`, { code }).then((r) => r.data),
+  sendChangePhoneCode: (id: number, phone: string) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/send-code`, { phone }, { timeout: 120_000 }).then((r) => r.data),
+  resendChangePhoneCode: (id: number) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/resend`, {}, { timeout: 120_000 }).then((r) => r.data),
+  confirmChangePhone: (id: number, code: string) =>
+    api.post<ChangePhoneResult>(`/accounts/${id}/change-phone/confirm`, { code }, { timeout: 120_000 }).then((r) => r.data),
+  cancelChangePhone: (id: number) =>
+    api.post<OperationResult>(`/accounts/${id}/change-phone/cancel`, {}).then((r) => r.data),
   batchChangeRecoveryEmail: (payload: BatchChangeRecoveryEmailRequest) =>
     api.post<AccountBatchOperationResult>('/accounts/batch/recovery-email', payload, { timeout: 900_000 }).then((r) => r.data),
   importAccountsZip: (form: FormData, signal?: AbortSignal) =>
@@ -347,8 +357,8 @@ export const panelApi = {
     api.post<OperationResult>('/accounts/login/reset', { loginId }).then((r) => r.data),
 
   settings: () => api.get<SettingsPayload>('/settings').then((r) => r.data),
-  saveTelegramApiSettings: (payload: TelegramApiSettings) =>
-    api.post<OperationResult>('/settings/telegram-api', payload).then((r) => r.data),
+  saveTelegramApiSettings: (payload: TelegramApiSettingsInput) =>
+    api.post<OperationResult & { officialApiEnabled: boolean; officialApiProfiles: OfficialApiProfile[] }>('/settings/telegram-api', payload).then((r) => r.data),
   deviceProfiles: () => api.get<{
     localConfigPath: string
     items: TelegramDeviceProfile[]
@@ -481,6 +491,8 @@ export const panelApi = {
   accessTokens: (signal?: AbortSignal) => api.get<AccessTokenOverview>('/access-tokens', { signal }).then((r) => r.data),
   createAccessToken: (payload: CreateAccessTokenRequest) =>
     api.post<CreateAccessTokenResult>('/access-tokens', payload).then((r) => r.data),
+  updateAccessToken: (id: string, payload: CreateAccessTokenRequest & { revision: number }) =>
+    api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/edit`, payload).then((r) => r.data),
   setAccessTokenReplyPaused: (id: string, paused: boolean) =>
     api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/reply-pause`, { paused }).then((r) => r.data),
   setGlobalReplyPaused: (paused: boolean) =>
