@@ -20,13 +20,103 @@ public sealed class TelegramApiProfilePoolTests
     {
         var pool = CreatePool(true, ("primary", 1001, HashA, true, 1), ("secondary", 1002, HashB, true, 1));
 
-        var first = pool.SelectForNewAccount(Array.Empty<Account>());
-        var second = pool.SelectForNewAccount(Array.Empty<Account>());
-        var third = pool.SelectForNewAccount(Array.Empty<Account>());
+        var ids = Enumerable.Range(0, 7).Select(_ => pool.SelectForNewAccount(Array.Empty<Account>()).ApiId);
+        Assert.Equal(new[] { 6, 2040, 9, 8, 1001, 1002, 6 }, ids);
+    }
 
-        Assert.Equal(TelegramApiProfilePool.OfficialAndroidApiId, first.ApiId);
-        Assert.Equal(1001, second.ApiId);
-        Assert.Equal(1002, third.ApiId);
+    [Fact]
+    public void 四套内置默认启用且旧总开关可全部关闭()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var pool = new TelegramApiProfilePool(config);
+        var profiles = pool.GetEnabledProfiles();
+        Assert.Equal(new[] { 6, 2040, 9, 8 }, profiles.Select(p => p.ApiId));
+        Assert.Equal(new[] { "android", "desktop", "macos", "ios" }, profiles.Select(p => p.Platform));
+        Assert.All(profiles, p =>
+        {
+            Assert.True(p.Enabled);
+            Assert.Equal(1, p.Weight);
+            Assert.True(TelegramApiProfilePool.TryNormalizeCredentials(p.ApiId, p.ApiHash, out _, out _));
+        });
+        config["Telegram:OfficialApiEnabled"] = "false";
+        Assert.Empty(pool.GetEnabledProfiles());
+        Assert.False(TelegramApiProfilePool.TryGetGlobalFallback(config, out _));
+    }
+
+    [Fact]
+    public void 旧单项和自建凭据与官方相同时只分配一次()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var desktop = TelegramApiProfilePool.ReadOfficialProfiles(config).Single(p => p.ApiId == 2040);
+        config["Telegram:ApiId"] = "2040";
+        config["Telegram:ApiHash"] = desktop.ApiHash;
+        config["Telegram:ApiProfiles:0:ApiId"] = "2040";
+        config["Telegram:ApiProfiles:0:ApiHash"] = desktop.ApiHash.ToUpperInvariant();
+        Assert.True(new TelegramApiSettingsDto("2040", desktop.ApiHash).MatchesOfficial);
+        Assert.True(Assert.Single(PanelAdminApiEndpoints.ReadTelegramApiProfiles(config)).MatchesOfficial);
+        Assert.Equal(4, TelegramApiProfilePool.GetEnabledPoolProfiles(config).Count);
+        config["Telegram:ApiProfiles:0:ApiHash"] = HashA;
+        Assert.False(Assert.Single(PanelAdminApiEndpoints.ReadTelegramApiProfiles(config)).MatchesOfficial);
+        Assert.Equal(5, TelegramApiProfilePool.GetEnabledPoolProfiles(config).Count);
+    }
+
+    [Theory]
+    [InlineData("android", 6)]
+    [InlineData("desktop", 2040)]
+    [InlineData("macos", 9)]
+    [InlineData("ios", 8)]
+    public void 独立启用的官方项作为运行态与回退来源(string platform, int id)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["Telegram:OfficialApiEnabled"] = "false";
+        config[$"Telegram:OfficialApiProfiles:{platform}:Enabled"] = "true";
+        var status = PanelAdminApiEndpoints.ReadTelegramApiRuntimeStatus(config);
+        Assert.Equal("built_in_official", status.EffectiveApiSource);
+        Assert.Equal(id.ToString(), status.EffectiveApiId);
+        Assert.True(TelegramApiProfilePool.TryGetGlobalFallback(config, out var fallback));
+        Assert.Equal(id, fallback.ApiId);
+        Assert.Equal(fallback.ProfileName, status.EffectiveApiName);
+    }
+
+    [Fact]
+    public void 苹果桌面优先原生平台且预览不消耗权重轮次()
+    {
+        var config = CustomApi("macos");
+        config["Telegram:OfficialApiEnabled"] = "true";
+        config["Telegram:OfficialApiProfiles:macos:Weight"] = "2";
+        var pool = new TelegramApiProfilePool(config);
+        var template = TelegramDeviceProfileCatalog.Find(config, "macos-default")!;
+        IEnumerable<string> Preview() => PanelAdminApiEndpoints.MatchDeviceApis(pool.GetEnabledProfiles(), template).Select(p => p.ApiId);
+        Assert.Equal(new[] { "9", "8001" }, Preview());
+        Assert.Equal(new[] { 9, 9, 8001, 9 }, Enumerable.Range(0, 4).Select(_ => pool.SelectForDevice(template.Key).ApiId));
+        config["Telegram:OfficialApiProfiles:macos:Enabled"] = "false";
+        Assert.Equal(8001, pool.SelectForDevice(template.Key).ApiId);
+        config["Telegram:ApiProfiles:0:Enabled"] = "false";
+        Assert.Equal("2040", Assert.Single(Preview()));
+        Assert.Equal(2040, pool.SelectForDevice(template.Key).ApiId);
+        config["Telegram:OfficialApiProfiles:desktop:Enabled"] = "false";
+        Assert.Empty(Preview());
+        Assert.Throws<InvalidOperationException>(() => pool.SelectForDevice(template.Key));
+    }
+
+    [Fact]
+    public void 随机手机使用多款苹果机型且相同种子稳定()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["Telegram:OfficialApiEnabled"] = "false";
+        config["Telegram:OfficialApiProfiles:ios:Enabled"] = "true";
+        var pool = new TelegramApiProfilePool(config);
+        var models = new HashSet<string>();
+        for (var i = 0; i < 30; i++)
+        {
+            var phone = $"120255501{i:00}";
+            var login = pool.PrepareLogin(null, "random", phone);
+            Assert.Equal(8, login.Api.ApiId);
+            Assert.StartsWith("iOS ", login.Device.Profile.SystemVersion);
+            Assert.Equal(TelegramClientDeviceProfile.ForPlatform("ios", $"8:{phone}"), login.Device.Profile);
+            models.Add(login.Device.Profile.DeviceModel);
+        }
+        Assert.True(models.Count >= 3);
     }
 
     [Fact]
@@ -193,7 +283,7 @@ public sealed class TelegramApiProfilePoolTests
         Assert.Throws<ArgumentException>(() => TelegramDeviceBinding.Create(configuration, new(8001, HashA), "android-default"));
         configuration["Telegram:OfficialApiEnabled"] = "true";
         Assert.Equal(6, pool.PrepareLogin(null, "auto").Api.ApiId);
-        Assert.Equal(6, pool.PrepareLogin(null, "random").Api.ApiId);
+        Assert.Equal(2040, pool.PrepareLogin(null, "random").Api.ApiId);
     }
 
     [Fact]
@@ -281,6 +371,26 @@ public sealed class TelegramApiProfilePoolTests
             }
 
             Assert.Equal(200, await Save(request));
+            var official = new TelegramApiSettingsDto
+            {
+                OfficialApiProfiles = [new("ios", true, 2, "覆盖名称", "123", "desktop"), new("desktop", true, 0)]
+            };
+            Assert.Equal(200, await Save(official));
+            var entries = PanelAdminApiEndpoints.ReadOfficialApiProfiles(config);
+            Assert.Equal(4, entries.Count);
+            Assert.Equal(new OfficialApiProfileDto("ios", true, 2, "Telegram 官方 iOS API", "8", "ios"), entries.Single(p => p.Key == "ios"));
+            Assert.Equal(1, entries.Single(p => p.Key == "desktop").Weight);
+            Assert.DoesNotContain("ApiHash", System.Text.Json.JsonSerializer.Serialize(entries));
+            Assert.True(TelegramApiProfilePool.IsOfficialApiEnabled(config));
+            var pool = new TelegramApiProfilePool(config);
+            Assert.Equal(new[] { 2040, 8, 8, 8001, 2834, 2040 }, Enumerable.Range(0, 6).Select(_ => pool.SelectForDevice("auto").ApiId));
+            Assert.Equal(400, await Save(official with { OfficialApiProfiles = [new("ios"), new("IOS")] }));
+            Assert.Equal(400, await Save(official with { OfficialApiProfiles = [new("other")] }));
+            Assert.Equal(200, await Save(new TelegramApiSettingsDto(OfficialApiEnabled: false)));
+            Assert.False(TelegramApiProfilePool.IsOfficialApiEnabled(config));
+            Assert.Equal(200, await Save(new TelegramApiSettingsDto(OfficialApiEnabled: true)));
+            Assert.All(PanelAdminApiEndpoints.ReadOfficialApiProfiles(config), p => Assert.True(p.Enabled));
+            Assert.Equal(2, pool.GetEnabledProfiles().Single(p => p.ApiId == 8).Weight);
             var read = PanelAdminApiEndpoints.ReadTelegramApiProfiles(config);
             Assert.Equal("desktop", read[0].Platform);
             Assert.Equal("macos", read[1].Platform);
