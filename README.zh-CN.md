@@ -20,7 +20,7 @@
 
 <p align="center">
   📚 <b><a href="https://moeacgx.github.io/Telegram-Panel/">文档站</a></b> |
-  🖼️ <b><a href="screenshot/">截图</a></b>
+  🖼️ <b><a href="#截图">截图</a></b>
 </p>
 
 ## 项目简介
@@ -94,11 +94,76 @@ dotnet run --project src/TelegramPanel.Web
 
 ## 截图
 
-更多截图见：`screenshot/`
+截图来自本地运行的 Telegram Panel v1.32.0，使用虚构的「城市漫游」编辑部数据。点击图片可查看原图。
 
-| | | |
-|---|---|---|
-| <img src="screenshot/Dashboard.png" width="300" /> | <img src="screenshot/account.png" width="300" /> | <img src="screenshot/Import account.png" width="300" /> |
+[![仪表盘，账号状态、频道数量、网络出口与最近任务进度](screenshot/Dashboard.png)](screenshot/Dashboard.png)
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/account.png"><img src="screenshot/account.png" alt="按分类查看账号、代理绑定和状态"><br>账号列表</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/proxies.png"><img src="screenshot/proxies.png" alt="查看 WARP 和普通代理的出口 IP、延迟与占用情况"><br>代理管理</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/channels.png"><img src="screenshot/channels.png" alt="频道分类、成员数和创建账号"><br>频道列表</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/tasks.png"><img src="screenshot/tasks.png" alt="深色模式下的计划任务、执行进度与历史记录"><br>任务中心</a></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>账号导入、登录与安全</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Import%20account.png"><img src="screenshot/Import%20account.png" alt="为导入的账号选择空闲 WARP、账号分类和设备指纹" loading="lazy"><br>批量导入账号</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Login%20with%20mobile%20phone%20number.png"><img src="screenshot/Login%20with%20mobile%20phone%20number.png" alt="选择一对一 WARP 并填写演示手机号" loading="lazy"><br>手机号登录</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/qr-login.png"><img src="screenshot/qr-login.png" alt="扫码登录前选择自动分配空闲 WARP" loading="lazy"><br>扫码登录</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/account-details.png"><img src="screenshot/account-details.png" alt="查看账号备注、登录邮箱和固定设备参数" loading="lazy"><br>账号详情</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/equipment.png"><img src="screenshot/equipment.png" alt="账号在桌面端、Android 和 iOS 上的登录设备" loading="lazy"><br>在线设备</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/System%20notification.png"><img src="screenshot/System%20notification.png" alt="账号的新登录提醒和安全通知" loading="lazy"><br>系统通知</a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><b>设备指纹、WARP 与 API 设置</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/api-platforms.png"><img src="screenshot/api-platforms.png" alt="在 Telegram API 池中选择申请 API 时填写的平台" loading="lazy"><br>API 申请平台</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/device-profiles.png"><img src="screenshot/device-profiles.png" alt="按 API 申请平台匹配内置或自定义设备参数" loading="lazy"><br>设备指纹</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/warp-batch.png"><img src="screenshot/warp-batch.png" alt="设置要创建的 WARP 出口数量和名称" loading="lazy"><br>批量创建 WARP</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/api-center.png"><img src="screenshot/api-center.png" alt="深色模式下的Codex 连接配置示例" loading="lazy"><br>MCP 接入</a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><b>频道、群组与机器人管理</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Create%20channel.png"><img src="screenshot/Create%20channel.png" alt="设置创建账号、频道分类、名称和简介" loading="lazy"><br>创建频道</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/groups.png"><img src="screenshot/groups.png" alt="深色模式下的群组分类、成员数和最后同步时间" loading="lazy"><br>群组列表</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/bots.png"><img src="screenshot/bots.png" alt="添加机器人并查看可管理的聊天数量" loading="lazy"><br>机器人列表</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/BOT%20management%20channel.png"><img src="screenshot/BOT%20management%20channel.png" alt="查看频道关联的机器人、状态和同步时间" loading="lazy"><br>机器人管理的频道</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Invite%20users%20in%20batches.png"><img src="screenshot/Invite%20users%20in%20batches.png" alt="使用用户名预设为所选频道邀请成员" loading="lazy"><br>批量邀请成员</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Set%20up%20administrators%20in%20batches.png"><img src="screenshot/Set%20up%20administrators%20in%20batches.png" alt="为多个频道设置管理员头衔和权限" loading="lazy"><br>批量设置管理员</a></td>
+  </tr>
+</table>
+
+</details>
 
 ## ⭐ Star History
 
