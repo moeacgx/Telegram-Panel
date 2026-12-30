@@ -32,16 +32,15 @@ internal static class OpenApiEndpoints
         group.MapGet("", async (OpenTokenStore store, OpenPanelCatalog catalog, AppDbContext db, CancellationToken ct) =>
         {
             var active = store.ActiveTokens();
-            var accounts = await db.Accounts.AsNoTracking().Where(a => a.UserId > 0).OrderBy(a => a.DisplayNumber)
+            var accounts = await db.Accounts.AsNoTracking().OrderBy(a => a.DisplayNumber)
                 .Select(a => new { a.DisplayNumber, Identity = new OpenAccountIdentity(a.Id, a.UserId, a.Nickname, a.Username) })
                 .ToListAsync(ct);
             var current = accounts.ToDictionary(a => a.Identity.Id, a => a.Identity);
             foreach (var token in active)
-            {
-                if (token.IdentityError(current) is { } reason)
-                    await store.RevokeAsync(token.Id, db, reason, token.Revision);
-            }
-            return Results.Ok(store.Overview(accounts.Select(a => new { a.Identity.Id, a.DisplayNumber, name = a.Identity.DisplayName }), catalog));
+                await store.ReconcileAsync(token, current, db);
+            var selectable = accounts.Where(a => a.Identity.UserId > 0)
+                .Select(a => new { a.Identity.Id, a.DisplayNumber, name = a.Identity.DisplayName });
+            return Results.Ok(store.Overview(selectable, catalog));
         });
         group.MapPost("", (TokenRequest input, OpenTokenStore store, AppDbContext db, CancellationToken ct) =>
             SaveTokenAsync(null, input, store, db, ct));
@@ -95,12 +94,9 @@ internal static class OpenApiEndpoints
 
         // 同时核对旧绑定，禁止借编辑把已失效的授权交给复用同一面板编号的新身份。
         var current = await OpenTokenStore.ReadAccountsAsync(db, original == null ? ids : ids.Union(original.AccountIds).ToArray(), ct);
-        if (original?.IdentityError(current) is { } reason)
-        {
-            await store.RevokeAsync(original.Id, db, reason, original.Revision);
-            return Results.Conflict(new { message = $"{reason}，请刷新后重新授权" });
-        }
-        if (ids.Any(i => !current.ContainsKey(i)))
+        if (original != null && !ReferenceEquals(await store.ReconcileAsync(original, current, db), original))
+            return Results.Conflict(new { message = "授权账号已变化，请刷新列表后核对授权范围" });
+        if (ids.Any(i => !current.TryGetValue(i, out var account) || account.UserId <= 0))
             return Results.BadRequest(new { message = "所选账号已变化或缺少 Telegram 用户 ID，请刷新账号状态" });
         if (scopes.Contains(OpenPanelOperations.Scope) &&
             (!input.PanelAdmin || await db.Accounts.AnyAsync(a => !ids.Contains(a.Id), ct)))
@@ -134,8 +130,8 @@ internal static class OpenApiEndpoints
         var api = app.MapGroup("/api/v1").AllowAnonymous();
         api.MapGet("/openapi.json", (HttpContext http, OpenTokenStore store) => WithToken(http, store, async token =>
         {
-            await ValidateIdentityAsync(http, token);
-            return Results.Json(OpenSpecification.Build(token));
+            var authorization = await ValidateIdentityAsync(http, token);
+            return Results.Json(OpenSpecification.Build(authorization.Token));
         }));
         foreach (var op in OpenCatalog.All)
         {
@@ -146,10 +142,10 @@ internal static class OpenApiEndpoints
                     throw OpenCall.Invalid("写操作请将参数放在 JSON 请求体中");
                 if (!op.Write)
                     route = route.Concat(http.Request.Query.SelectMany(p => p.Value.Select(v => KeyValuePair.Create(p.Key, v))));
-                var (body, accounts) = op.Write
+                var (body, authorization) = op.Write
                     ? await ReadBodyAsync(http, token)
                     : (default(JsonElement), await ValidateIdentityAsync(http, token));
-                var response = await InvokeAsync(http, token, accounts, op, body, route);
+                var response = await InvokeAsync(http, authorization.Token, authorization.Accounts, op, body, route);
                 if (response.Body is OpenError { RetryAfter: int seconds })
                     http.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return Results.Json(response.Body, statusCode: response.Status);
@@ -185,17 +181,17 @@ internal static class OpenApiEndpoints
     }
 
     // 授权摘要复用本次身份快照，避免换绑时读到另一个账号的昵称。
-    private static async Task<IReadOnlyDictionary<int, OpenAccountIdentity>> ValidateIdentityAsync(HttpContext http, OpenToken token)
+    private static async Task<OpenAuthorization> ValidateIdentityAsync(HttpContext http, OpenToken token)
     {
         var store = http.RequestServices.GetRequiredService<OpenTokenStore>();
         var db = http.RequestServices.GetRequiredService<AppDbContext>();
-        var accounts = await store.GetAuthorizedAccountsAsync(token, db, http.RequestAborted);
-        if (accounts != null) return accounts;
+        var authorization = await store.AuthorizeAsync(token, db, http.RequestAborted);
+        if (authorization != null) return authorization;
         http.Response.Headers.WWWAuthenticate = "Bearer";
         throw new OpenApiException(401, "unauthorized", "授权已变化、到期或撤销，请重新核对令牌");
     }
 
-    internal static async Task<(JsonElement Body, IReadOnlyDictionary<int, OpenAccountIdentity> Accounts)> ReadBodyAsync(
+    internal static async Task<(JsonElement Body, OpenAuthorization Authorization)> ReadBodyAsync(
         HttpContext http, OpenToken token)
     {
         if (!http.Request.HasJsonContentType())

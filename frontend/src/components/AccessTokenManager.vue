@@ -33,6 +33,7 @@
               <div v-if="account.userIds.length" class="cell-sub">私聊用户 ID {{ account.userIds.join('、') }}</div>
             </div>
             <div v-if="row.accountIds.length === 0" class="cell-sub">未授权账号</div>
+            <div v-if="row.lastBindingChange" class="cell-sub">最近自动移除的授权：{{ row.lastBindingChange }}</div>
           </template>
         </el-table-column>
         <el-table-column label="操作权限" min-width="220">
@@ -151,7 +152,7 @@
               :value="account.id"
             />
           </el-select>
-          <div class="field-hint">授权账号被删除或 Telegram 身份变化时，整枚令牌会自动撤销。删除账号前可先将它移出授权范围。</div>
+          <div class="field-hint">账号被删除、缺少 Telegram 用户 ID 或身份变化时，自动移除该账号的授权。全部账号失效后才自动撤销令牌。</div>
         </el-form-item>
 
         <el-form-item v-if="availableMessages.length" label="消息助手权限" for="">

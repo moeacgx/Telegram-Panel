@@ -109,10 +109,12 @@ internal static class OpenMessageAccess
             peer = new AgentPeer(accountId, ownerId, AgentPeerKind.User, peerId, null, userId!);
         }
 
-        // 排队或等待后再次解析时，按数据库现值核对整枚令牌，最后一次查询结束后再检查撤销状态。
-        var accounts = await call.Get<OpenTokenStore>().GetAuthorizedAccountsAsync(token, db, ct);
-        if (accounts == null) throw new OpenApiException(401, "unauthorized", "授权账号已变化或令牌已撤销，请重新授权");
-        if (!accounts[accountId].CanOperate)
+        // 排队期间本账号可能已从授权中移除，其余账号仍能继续使用。
+        var authorization = await call.Get<OpenTokenStore>().AuthorizeAsync(token, db, ct);
+        if (authorization == null) throw new OpenApiException(401, "unauthorized", "授权账号已变化或令牌已撤销，请重新授权");
+        if (!authorization.Accounts.TryGetValue(accountId, out var account))
+            throw new OpenApiException(403, "account_denied", "账号未授权");
+        if (!account.CanOperate)
             throw new OpenApiException(409, "account_unavailable", "账号不可用或已排除操作");
         return peer;
     }

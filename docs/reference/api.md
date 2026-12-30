@@ -19,7 +19,7 @@
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
 
 自 v1.32.1 起，创建时可附加 `expiresAtUtc`，例如 `"2030-01-01T00:00:00Z"`。指定时必须为未来的 UTC 时间，省略或 `null` 表示长期有效。
-概览内每枚令牌返回 `revision`、`expiresAtUtc` 和 `revocationReason`。先看 `revokedAtUtc` 判断是否撤销，再比较到期时间。旧撤销记录可能缺少原因。
+概览内每枚令牌返回 `revision`、`expiresAtUtc` 和 `revocationReason`。`lastBindingChange` 为最近一次自动移除部分账号的原因，未发生时为空。先看 `revokedAtUtc` 判断是否撤销，再比较到期时间。旧撤销记录可能缺少原因。
 
 管理员通过 `POST /api/panel/access-tokens/{id}/edit` 提交概览中的 `revision` 和完整的创建参数，携带登录 Cookie 和 `X-TelegramPanel-CSRF`。
 省略 `expiresAtUtc` 保留原期限，显式传 `null` 恢复长期有效。账号、操作权限、管理权限、消息目标及回复策略按本次表单整体替换。
@@ -258,7 +258,7 @@ curl -sS "$TGPANEL_URL/api/v1/accounts/128/channels" \
 HTTP 202 表示已受理。凭 `task_id` 到面板任务中心查看执行结果或取消待执行的创建操作。
 
 返回 400 时检查参数和时区，401 检查令牌，403 核对账号范围和操作权限，404 检查资源归属。
-面板会核对每个授权账号的 Telegram 用户 ID。检测到账号缺失、身份变更或旧令牌没有身份记录时，整枚令牌失效并取消其待执行任务。
+自 v1.32.1 起，账号被删除、缺少 Telegram 用户 ID 或身份变化时，面板自动移除对应账号、消息目标和已无目标的消息权限，推进 `revision`，并取消该令牌下对应账号待执行的创建任务。原密钥可继续访问其余账号，调用被移除的账号返回 403。全部绑定失效或旧令牌没有身份记录时才自动撤销整枚令牌，返回 401。通过 `GET /api/v1/context` 或 `telegram_context` 核对最新范围。
 遇到 409 查看 `error`。`request_id_conflict` 表示编号对应的参数有变化，`outcome_unknown` 表示仍在执行或上次中断，请先核对结果。
 编号和结果保留至少 7 天，期间相同请求会返回原结果。网络中断后用原编号和参数重试，避免重复发送。MCP 工具失败时 `isError=true`。
 已记录的业务错误也会复用原结果。修改参数或确认风控提示后，用新编号提交新请求。
