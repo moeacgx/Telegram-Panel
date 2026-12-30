@@ -149,6 +149,7 @@
             <el-dropdown-item command="two-factor" :icon="Lock" :disabled="isStatusRefreshing(row.id)">修改二级密码</el-dropdown-item>
             <el-dropdown-item command="recovery-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑找回邮箱</el-dropdown-item>
             <el-dropdown-item command="login-email" :icon="Message" :disabled="isStatusRefreshing(row.id)">绑定/换绑登录邮箱</el-dropdown-item>
+            <el-dropdown-item command="change-phone" :icon="Phone" :disabled="isStatusRefreshing(row.id)">更换手机号</el-dropdown-item>
             <li class="menu-group" role="presentation">账号管理</li>
             <el-dropdown-item command="toggle" :icon="SwitchButton" :disabled="isStatusRefreshing(row.id)">{{ row.isActive ? '停用' : '启用' }}</el-dropdown-item>
             <el-dropdown-item class="danger" command="delete" :icon="Delete" :disabled="filters.onlyWaste || isStatusRefreshing(row.id)">删除账号</el-dropdown-item>
@@ -417,6 +418,56 @@
         <el-button @click="twoFactor.visible = false">关闭</el-button>
         <el-button v-if="!twoFactor.setupPhone" type="warning" plain :loading="twoFactor.running" @click="requestTwoFactorReset()">忘记密码（申请重置）</el-button>
         <el-button type="primary" :loading="twoFactor.running" @click="submitTwoFactor">{{ twoFactor.setupPhone ? '设置新密码' : '开始修改' }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="phoneDialog.visible"
+      title="更换手机号"
+      width="520px"
+      :before-close="closePhoneDialog"
+      :show-close="!phoneDialog.busy"
+      :close-on-click-modal="!phoneDialog.busy"
+      :close-on-press-escape="!phoneDialog.busy"
+    >
+      <el-form v-if="phoneDialog.row" label-position="top" @submit.prevent="submitPhoneChange">
+        <div class="dialog-account tg-identity compact">
+          <TelegramAvatar kind="account" :id="phoneDialog.row.id" :name="accountAvatarName(phoneDialog.row)" :version="phoneDialog.row.lastSyncAt" :size="24" />
+          <div>当前账号：{{ accountLabel(phoneDialog.row) }}</div>
+        </div>
+        <el-alert
+          class="mb-3" type="info" :closable="false" show-icon
+          title="新登录会话在 24 小时内可能被 Telegram 拒绝换号。"
+          description="换号后保留原 Session、API 和设备指纹，无需重新登录。"
+        />
+        <el-form-item v-if="!phoneDialog.pending" label="新手机号（含国际区号）">
+          <el-input v-model="phoneDialog.phone" type="tel" placeholder="例如 +86 13800138000" :disabled="!!phoneDialog.busy" />
+        </el-form-item>
+        <template v-else>
+          <div class="mb-3">
+            新手机号：<strong>{{ phoneDialog.pending.displayPhone }}</strong>
+            <div class="field-help">
+              收码方式：{{ phoneDialog.pending.codeDeliverySummary }}
+              <span v-if="phoneDialog.pending.nextCodeDeliverySummary"> · 下次可用：{{ phoneDialog.pending.nextCodeDeliverySummary }}</span>
+            </div>
+          </div>
+          <el-form-item label="验证码">
+            <el-input v-model="phoneDialog.code" placeholder="请输入最新验证码" autocomplete="one-time-code" :disabled="!!phoneDialog.busy">
+              <template #append>
+                <el-button :loading="phoneDialog.busy === 'resend'" :disabled="!!phoneDialog.busy || phoneDialog.seconds > 0" @click="sendPhoneCode(true)">
+                  {{ phoneDialog.seconds > 0 ? phoneDialog.seconds + ' 秒后重发' : '重新发送' }}
+                </el-button>
+              </template>
+            </el-input>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="!!phoneDialog.busy" @click="closePhoneDialog()">取消</el-button>
+        <el-button v-if="phoneDialog.pending" :disabled="!!phoneDialog.busy" @click="cancelPhoneCode()">返回修改手机号</el-button>
+        <el-button type="primary" :loading="phoneDialog.busy === 'submit'" :disabled="!!phoneDialog.busy" @click="submitPhoneChange">
+          {{ phoneDialog.pending ? '确认更换' : '发送验证码' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -717,6 +768,7 @@ import {
   Lock,
   Message,
   Monitor,
+  Phone,
   Picture,
   Position,
   Promotion,
@@ -749,6 +801,7 @@ import type {
   AccountOperationItem,
   AccountProxyBatchStrategy,
   BatchTask,
+  ChangePhoneResult,
   DataDictionarySummary,
   OutboundProxy,
   ProxyKind,
@@ -1806,6 +1859,108 @@ async function requestTwoFactorReset(row?: Row) {
   }
 }
 
+const phoneDialog = reactive({
+  visible: false,
+  row: null as Row | null,
+  phone: '',
+  code: '',
+  pending: null as ChangePhoneResult | null,
+  seconds: 0,
+  busy: '' as '' | 'submit' | 'resend' | 'cancel',
+})
+let phoneTimer: number | undefined
+
+function openPhoneDialog(row: Row) {
+  phoneDialog.row = row
+  phoneDialog.phone = ''
+  phoneDialog.visible = true
+}
+
+function resetPhoneCode() {
+  window.clearInterval(phoneTimer)
+  phoneDialog.pending = null
+  phoneDialog.seconds = 0
+  phoneDialog.code = ''
+}
+
+async function finishPhoneChange(result: ChangePhoneResult) {
+  resetPhoneCode()
+  phoneDialog.visible = false
+  ElMessage.success('手机号已更换为 ' + result.displayPhone)
+  await load()
+}
+
+async function sendPhoneCode(resend: boolean) {
+  const row = phoneDialog.row
+  if (!row || phoneDialog.busy || (resend && phoneDialog.seconds > 0)) return
+  const phone = phoneDialog.phone.trim()
+  if (!phone) return ElMessage.warning('请填写新手机号')
+  phoneDialog.busy = resend ? 'resend' : 'submit'
+  try {
+    const result = resend
+      ? await panelApi.resendChangePhoneCode(row.id)
+      : await panelApi.sendChangePhoneCode(row.id, phone)
+    if (!phoneDialog.visible) return
+    if (result.changed) return await finishPhoneChange(result)
+    resetPhoneCode()
+    phoneDialog.pending = result
+    phoneDialog.seconds = result.timeoutSeconds
+    if (phoneDialog.seconds > 0) {
+      const deadline = Date.now() + phoneDialog.seconds * 1000
+      phoneTimer = window.setInterval(() => {
+        phoneDialog.seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+        if (!phoneDialog.seconds) window.clearInterval(phoneTimer)
+      }, 1000)
+    }
+    ElMessage.success('验证码已发送')
+  } finally {
+    phoneDialog.busy = ''
+  }
+}
+
+async function submitPhoneChange() {
+  if (!phoneDialog.row || phoneDialog.busy) return
+  if (!phoneDialog.pending) return sendPhoneCode(false)
+  const code = phoneDialog.code.trim()
+  if (!code) return ElMessage.warning('请填写验证码')
+  phoneDialog.busy = 'submit'
+  try {
+    const result = await panelApi.confirmChangePhone(phoneDialog.row.id, code)
+    await finishPhoneChange(result)
+  } finally {
+    phoneDialog.busy = ''
+  }
+}
+
+async function cancelPhoneCode() {
+  if (!phoneDialog.row || phoneDialog.busy || !phoneDialog.pending) return
+  phoneDialog.busy = 'cancel'
+  try {
+    await panelApi.cancelChangePhone(phoneDialog.row.id)
+  } finally {
+    resetPhoneCode()
+    phoneDialog.busy = ''
+  }
+}
+
+async function closePhoneDialog() {
+  if (phoneDialog.busy) return
+  try {
+    await cancelPhoneCode()
+  } finally {
+    phoneDialog.visible = false
+  }
+}
+
+onBeforeUnmount(() => {
+  if (!phoneDialog.visible || !phoneDialog.row) return
+  phoneDialog.visible = false
+  if (phoneDialog.busy !== 'cancel' && (phoneDialog.pending || phoneDialog.busy)) {
+    void panelApi.cancelChangePhone(phoneDialog.row.id).catch(() => {})
+  }
+  resetPhoneCode()
+})
+
 async function openEmailDialog(kind: 'recovery' | 'login', row: Row) {
   emailDialog.kind = kind
   emailDialog.row = row
@@ -2217,6 +2372,9 @@ function handleRowCommand(command: string, row: Row) {
       break
     case 'login-email':
       openEmailDialog('login', row)
+      break
+    case 'change-phone':
+      openPhoneDialog(row)
       break
     case 'toggle':
       toggleActive(row)

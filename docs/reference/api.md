@@ -416,6 +416,42 @@ HTTP `400`，`success=false`、`nextStep=null`、`account=null`，`message` 返�
 最终登录是否放行由 Telegram 决定。验收和问题排查见[常见问题](../getting-started/faq.md)。
 此改动不改变 DTO、数据库或配置；回滚应用仅恢复旧错误提示与日志行为。
 
+<a id="change-phone"></a>
+
+### 单账号手动更换手机号
+
+适用于包含此功能的开发版。四个接口均需面板管理员登录、账号 Session 有效，路径中的 `{id}` 为账号内部 ID。
+新会话登录后 24 小时内可能收到 `FRESH_CHANGE_PHONE_FORBIDDEN`。请求使用 JSON。
+
+| POST 路径 | 请求体 | 成功响应 |
+| --- | --- | --- |
+| `/api/panel/accounts/{id}/change-phone/send-code` | `{"phone":"+86 13800138000"}` | 目标号码、收码方式及重发等待时间，见下例 |
+| `/api/panel/accounts/{id}/change-phone/resend` | `{}` | 使用本次目标号码重发，返回新的渠道和倒计时 |
+| `/api/panel/accounts/{id}/change-phone/confirm` | `{"code":"01234"}` | `{"success":true,"changed":true,"phone":"8613800138000","displayPhone":"+86 13800138000","message":"手机号已更换"}`（主要字段） |
+| `/api/panel/accounts/{id}/change-phone/cancel` | `{}` | `{"success":true,"message":"已取消换号验证"}`，重复取消也成功 |
+
+发码和重发的待确认响应示例
+
+```json
+{
+  "success": true,
+  "changed": false,
+  "phone": "8613800138000",
+  "displayPhone": "+86 13800138000",
+  "codeDeliverySummary": "短信",
+  "nextCodeDeliverySummary": "语音电话",
+  "timeoutSeconds": 60
+}
+```
+
+号码含国际区号，规范化后为 7 至 15 位数字，首位非零。当前号码或面板已有号码会在发码前被拒绝。
+`changed=false` 时 `phone` 是待验证的号码，`nextCodeDeliverySummary` 可以为空。
+`timeoutSeconds` 是重发等待秒数。换号验证在当前进程内保留 15 分钟，重发成功后重新计时。
+发码或重发也可能直接返回 `changed=true`，此时按确认成功处理，刷新列表即可。
+
+业务失败返回 HTTP 400、`success=false` 和中文 `message`。验证码错误可重新输入，过期或服务重启后需重新发码。
+取消时服务端清除待确认状态并尝试撤销验证码。换号成功后需再次验证才能换回，见[操作和排查](../getting-started/installation.md#change-phone)。
+
 ### 登录邮箱持久化与核验
 
 适用版本：v1.31.78 及后续版本，需要管理员鉴权与数据库迁移
