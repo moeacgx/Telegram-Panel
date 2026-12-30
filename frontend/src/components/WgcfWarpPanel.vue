@@ -1,10 +1,10 @@
 <template>
     <el-dialog v-model="createDialog.visible" title="一键创建 WARP" width="min(480px, calc(100vw - 24px))"
       :before-close="beforeCreateClose" :close-on-click-modal="!createDialog.running" :close-on-press-escape="!createDialog.running" :show-close="!createDialog.running">
-      <el-form label-position="top" :disabled="createDialog.running || !!createDialog.submission" @submit.prevent="createProfile">
+      <el-form label-position="top" :disabled="createDialog.running || !!createDialog.submission || !remainingProfiles" @submit.prevent="createProfile">
         <el-form-item label="创建数量">
           <el-input-number v-model="createDialog.count" :min="1" :max="createDialog.submission?.requestIds.length ?? Math.max(1, remainingProfiles)"
-            :step="1" step-strictly :precision="0" :disabled="!remainingProfiles" aria-label="创建数量" />
+            :step="1" step-strictly :precision="0" aria-label="创建数量" />
           <span v-if="!createDialog.submission" class="wgcf-capacity">还可创建 {{ remainingProfiles }} 个</span>
         </el-form-item>
         <el-form-item :label="createDialog.count > 1 ? '出口名称前缀' : '出口名称'">
@@ -168,7 +168,7 @@ function beforeCreateClose(done: () => void) {
 }
 
 async function createProfile() {
-  if (!status.value?.available || loadError.value || createDialog.running || createValidation.value) return
+  if (!createDialog.visible || !status.value?.available || loadError.value || createDialog.running || createValidation.value) return
   const retry = !!createDialog.submission
   createDialog.running = true
   createDialog.error = ''
