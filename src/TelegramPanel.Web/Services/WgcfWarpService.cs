@@ -36,6 +36,8 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
         public bool Temporary { get; init; }
         public bool StopRequested { get; init; }
         public bool Deleting { get; init; }
+        public string? TelegramCheckTarget { get; init; }
+        public int IdleFailureRounds { get; init; }
     }
     private readonly IServiceScopeFactory _scopes;
     private readonly IConfiguration _configuration;
@@ -262,7 +264,10 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
             await CommandAsync(new[] { "stop", profile }, ct);
             await WaitRuntimeAsync(profile, "stopped", ct);
         }
-        Persist(GetEntry(profile) with { Phase = "stopped", StopRequested = true, Error = null });
+        var entry = GetEntry(profile);
+        var reason = entry.IdleFailureRounds >= MaxIdleFailureRounds
+            ? $"空闲出口连续 {MaxIdleFailureRounds} 轮巡检重连失败，已自动停止，可手动启动" : null;
+        Persist(entry with { Phase = "stopped", StopRequested = true, Error = reason, IdleFailureRounds = 0 });
     }
 
     private bool HasDependencies => _hasDependencies();
@@ -417,12 +422,14 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
                 var proxy = await service.SetManagedWgcfEnabledAsync(profile, enabled, ct, claim.Token);
                 await CommandAsync(new[] { enabled ? "start" : "stop", profile }, ct);
                 var phase = "stopped";
-                if (enabled) phase = await VerifyStartedProxyAsync(service, proxy, ct);
+                if (enabled) phase = await VerifyStartedProxyAsync(scope.ServiceProvider, proxy, ct);
                 else await WaitRuntimeAsync(profile, "stopped", ct);
                 PersistState(entry with
                 {
                     Phase = phase,
                     Error = null,
+                    IdleFailureRounds = 0,
+                    TelegramCheckTarget = phase == "ready" ? null : entry.TelegramCheckTarget,
                     // 公开启用是新的明确意图，清除之前持久化的停止请求。
                     StopRequested = !enabled
                 }, preserveStopRequested: false);
@@ -464,13 +471,15 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
 
         // 探测期间让运行中断线恢复优先，落库时再检查档案归属和记录版本。
         var probe = scope.ServiceProvider.GetRequiredService<IProxyEgressProbeService>();
-        var result = await probe.ProbeProxyAsync(proxy, $"telegram_panel_probe_{proxy.Id}", ct);
+        var checkTarget = CheckTarget(entry, proxy);
+        var result = await ProbeExitAsync(probe, proxy, checkTarget, ct);
         using var claim = _claims.TryClaimManagedProfile(profile)
             ?? throw new ProxyInUseException("检测期间出口已被占用，请刷新后重试");
         var service = scope.ServiceProvider.GetRequiredService<ProxyManagementService>();
         if (!ReferenceEquals(entry, GetEntry(profile)) || !await service.TrySaveProbeAsync(proxy, result, ct))
             throw new ProxyBindingConflictException("检测期间出口状态已变化，请刷新后重试");
-        CompleteVerification(entry, proxy);
+        if (!result.Success && checkTarget != null) RequireTelegramCheck(entry, checkTarget);
+        else CompleteVerification(entry, proxy);
         return proxy;
     }
 
@@ -577,9 +586,10 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
     private async Task RestoreEntryAsync(Entry entry, CancellationToken ct)
     {
         _entries[entry.Profile] = entry;
-        if (entry.Deleting)
+        if (entry.StopRequested && entry.Phase == "stopped") return;
+        if (entry.Deleting || (entry.StopRequested && !entry.Temporary))
         {
-            // 崩溃可能发生在停止命令之前，重启先完成停止，不能重新创建或注册。
+            // 受管删除或自动停止可能中断在命令之前，重启只完成停止。
             _queue.Writer.TryWrite(entry.Profile);
             return;
         }
@@ -625,11 +635,15 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
                 // stop 会先关闭数据库路由，再确认运行器退出。恢复同一档案时必须重新启用
                 // 路由，不能仅让 wireproxy 监听后就标记为 ready。
                 proxy = await service.SetManagedWgcfEnabledAsync(profile, true, ct, token);
-                var phase = await VerifyStartedProxyAsync(service, proxy, ct);
+                var phase = await VerifyStartedProxyAsync(scope.ServiceProvider, proxy, ct);
                 if (GetEntry(profile).StopRequested)
                     await StopProfileAsync(profile, token, ct);
                 else
-                    Persist(GetEntry(profile) with { Phase = phase, Error = null });
+                    Persist(GetEntry(profile) with
+                    {
+                        Phase = phase, Error = null, IdleFailureRounds = 0,
+                        TelegramCheckTarget = phase == "ready" ? null : entry.TelegramCheckTarget
+                    });
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception)
@@ -723,11 +737,14 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
     }
 
     // 注册和配置已完成。监听或联网暂时失败时只重连该档案，绝不重新注册。
-    private async Task<string> VerifyStartedProxyAsync(ProxyManagementService service, OutboundProxy proxy, CancellationToken ct)
+    private async Task<string> VerifyStartedProxyAsync(IServiceProvider services, OutboundProxy proxy, CancellationToken ct)
     {
         if (!await TryWaitRuntimeAsync(proxy.ManagedWgcfProfile!, "listening", ct)) return "verifying";
-        var tested = await service.TestAsync(proxy.Id, ct);
-        return HasVerifiedExit(tested) ? "ready" : "verifying";
+        var probe = services.GetRequiredService<IProxyEgressProbeService>();
+        var service = services.GetRequiredService<ProxyManagementService>();
+        var entry = GetEntry(proxy.ManagedWgcfProfile!);
+        var result = await ProbeExitAsync(probe, proxy, CheckTarget(entry, proxy), ct);
+        return await service.TrySaveProbeAsync(proxy, result, ct) && HasVerifiedExit(proxy) ? "ready" : "verifying";
     }
 
     private static bool HasVerifiedExit(OutboundProxy proxy) =>
@@ -735,8 +752,8 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
 
     private void CompleteVerification(Entry entry, OutboundProxy proxy)
     {
-        if (entry.Phase == "verifying" && HasVerifiedExit(proxy))
-            Persist(entry with { Phase = "ready", Error = null });
+        if (HasVerifiedExit(proxy) && (entry.Phase == "verifying" || entry.TelegramCheckTarget != null || entry.IdleFailureRounds > 0))
+            Persist(entry with { Phase = "ready", Error = null, TelegramCheckTarget = null, IdleFailureRounds = 0 });
     }
 
     private async Task WaitRuntimeAsync(string profile, string state, CancellationToken ct)
@@ -822,18 +839,22 @@ public sealed partial class WgcfWarpService : BackgroundService, IManagedWarpPro
         catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException) { }
         var isGlobal = proxy != null && GlobalTelegramProxyConfiguration.GetSelectedProxyId(_configuration) == proxy.Id;
         var claimed = _claims.IsManagedProfileClaimed(entry.Profile) && !_claims.OwnsManagedProfile(entry.Profile, claimToken);
+        // 备用试拨未通过时，数据库仍保留上一次成功快照；独立复检前暂停领取和共享。
+        var pending = entry.Phase == "ready" && entry.TelegramCheckTarget != null && proxy?.TestStatus == "ok";
+        var phase = pending ? "verifying" : entry.Phase;
         // 落库后以代理名称为准，档案名称仅用于首次创建，避免恢复覆盖用户重命名。
-        return new(entry.Profile, proxy?.Name ?? entry.Name, entry.Phase, registered, generated, desired, runtime,
-            proxy?.Id, boundAccounts, proxy?.TestStatus ?? "unknown", proxy?.EgressIp, entry.Error ?? proxy?.LastError)
+        return new(entry.Profile, proxy?.Name ?? entry.Name, phase, registered, generated, desired, runtime,
+            proxy?.Id, boundAccounts, pending ? "unknown" : proxy?.TestStatus ?? "unknown",
+            pending ? null : proxy?.EgressIp, entry.Error ?? proxy?.LastError)
         {
             IsGlobal = isGlobal,
             UsageCount = boundAccounts,
             LastTestedAtUtc = proxy?.LastTestedAtUtc,
-            LastLatencyMs = proxy?.LastLatencyMs,
-            ShareEligible = !entry.Deleting && !entry.StopRequested && !claimed && entry.Phase == "ready" && desired && runtime == "listening"
+            LastLatencyMs = pending ? null : proxy?.LastLatencyMs,
+            ShareEligible = !entry.Deleting && !entry.StopRequested && !claimed && phase == "ready" && desired && runtime == "listening"
                 && proxy is { IsEnabled: true, TestStatus: "ok" } && !string.IsNullOrWhiteSpace(proxy.EgressIp),
             PoolEligible = !entry.Deleting && IsPoolEligible(entry.Temporary, entry.StopRequested, claimed,
-                entry.Phase, desired, runtime, proxy, isGlobal, boundAccounts)
+                phase, desired, runtime, proxy, isGlobal, boundAccounts)
         };
     }
 

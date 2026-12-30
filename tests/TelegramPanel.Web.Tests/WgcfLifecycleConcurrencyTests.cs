@@ -29,12 +29,14 @@ namespace TelegramPanel.Web.Tests;
 
 public sealed class WgcfLifecycleConcurrencyTests
 {
+    private static readonly (string Host, int Port) TelegramTarget = ("149.154.175.50", 443);
+
     [Theory]
     [InlineData("connect")]
     [InlineData("reconnect")]
     [InlineData("request")]
     [InlineData("timeout")]
-    public async Task 账号运行中断线直接切换已打通同一目标的新出口(string failure)
+    public async Task 账号原路重拨和原位重连都失败才切换已打通同一目标的新出口(string failure)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         using var oldProxy = new TcpListener(IPAddress.Loopback, 0);
@@ -56,6 +58,12 @@ public sealed class WgcfLifecycleConcurrencyTests
         Assert.IsType<ManagedWarpConnection>(client.TcpHandler.Target);
 
         var initialHandshake = AcceptSocksAsync(oldProxy, failure != "connect", timeout.Token);
+        var retryHandshake = RejectRetryAsync();
+        async Task RejectRetryAsync()
+        {
+            await initialHandshake;
+            await AcceptSocksAsync(oldProxy, false, timeout.Token);
+        }
         var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<int>? oldRequest = null;
         if (failure != "connect")
@@ -90,7 +98,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         }
         var spareHandshake = AcceptSocksAsync(spare, true, timeout.Token);
         using var connected = await client.TcpHandler("203.0.113.42", 443).WaitAsync(timeout.Token);
-        await Task.WhenAll(initialHandshake, spareHandshake);
+        await Task.WhenAll(retryHandshake, spareHandshake);
         if (oldRequest != null)
         {
             pending.SetException(new IOException("旧连接迟到的异常"));
@@ -101,12 +109,13 @@ public sealed class WgcfLifecycleConcurrencyTests
         var profiles = (await f.Service.ListAsync(default)).Profiles;
         Assert.Contains(profiles, x => x.ProxyId == original.Id && x.TestStatus == "fail" && x.AccountCount == 0);
         Assert.Contains(profiles, x => x.ProxyId == backup.Id && x.EgressIp == "203.0.113.96" && x.AccountCount == 1);
-        Assert.Empty(f.Commands);
+        Assert.Equal(new[] { "restart" }, f.Commands);
         Assert.Empty(f.Pool.Removed);
         Assert.False(f.Provider.GetRequiredService<TemporaryWarpClaimStore>().IsManagedProfileClaimed(f.Profile));
     }
 
-    private static async Task AcceptSocksAsync(TcpListener listener, bool success, CancellationToken ct)
+    private static async Task AcceptSocksAsync(TcpListener listener, bool success, CancellationToken ct,
+        string expectedHost = "203.0.113.42")
     {
         using var client = await listener.AcceptTcpClientAsync(ct);
         var stream = client.GetStream();
@@ -116,8 +125,132 @@ public sealed class WgcfLifecycleConcurrencyTests
         await stream.WriteAsync(new byte[] { 5, 0 }, ct);
         var request = new byte[10];
         await stream.ReadExactlyAsync(request, ct);
-        Assert.Equal(new byte[] { 5, 1, 0, 1, 203, 0, 113, 42, 1, 187 }, request);
+        Assert.Equal(new byte[] { 5, 1, 0, 1 }, request[..4]);
+        Assert.Equal(IPAddress.Parse(expectedHost).GetAddressBytes(), request[4..8]);
+        Assert.Equal(new byte[] { 1, 187 }, request[8..]);
         await stream.WriteAsync(new byte[] { 5, success ? (byte)0 : (byte)5, 0, 1, 127, 0, 0, 1, 0, 0 }, ct);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 原线路重拨或重连成功保留绑定且不检查备用(bool retryWorks)
+    {
+        await using var f = await Fixture.CreateAsync();
+        var (account, original) = await f.BindAsync();
+        var backup = await f.AddReadyCandidateAsync(default);
+        f.Probe.OnProbe = proxy =>
+        {
+            Assert.Equal(original.Id, proxy.Id);
+            return Probe.Success("203.0.113.12");
+        };
+        var dials = 0;
+        var closed = false;
+        var route = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
+            TelegramTarget, (options, _) =>
+            {
+                Assert.Equal(original.Id, options.ProxyId);
+                dials++;
+                return Task.FromResult(retryWorks || dials == 2);
+            }, () => closed = true, default);
+
+        Assert.Equal(original.Id, route?.ProxyId);
+        Assert.Equal(retryWorks ? 1 : 2, dials);
+        Assert.Equal(!retryWorks, closed);
+        Assert.Equal(retryWorks ? Array.Empty<string>() : new[] { "restart" }, f.Commands);
+        var saved = await f.ProxyAsync();
+        Assert.Equal("ok", saved.TestStatus);
+        Assert.Equal(retryWorks ? original.EgressIp : "203.0.113.12", saved.EgressIp);
+        var profiles = (await f.Service.ListAsync(default)).Profiles;
+        Assert.Contains(profiles, x => x.ProxyId == backup.Id && x.PoolEligible);
+        Assert.Contains(profiles, x => x.ProxyId == original.Id && x.AccountCount == 1);
+    }
+
+    [Fact]
+    public async Task 重连命令失败仍可换绑且原出口必须复测同一数据中心才能再次分配()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await using var f = await Fixture.CreateAsync(port: ((IPEndPoint)listener.LocalEndpoint).Port);
+        var (account, original) = await f.BindAsync();
+        var backup = await f.AddReadyCandidateAsync(timeout.Token);
+        f.FailRestart = true;
+        f.Probe.OnProbe = _ => Probe.Success("203.0.113.96");
+        var route = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
+            TelegramTarget, (options, _) => Task.FromResult(options.ProxyId == backup.Id), () => { }, timeout.Token);
+        Assert.Equal(backup.Id, route?.ProxyId);
+        await f.RestoreEntryAsync(timeout.Token);
+
+        var blocked = AcceptSocksAsync(listener, false, timeout.Token, TelegramTarget.Host);
+        await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+        await blocked;
+        var failed = await f.ProxyAsync();
+        Assert.Equal("fail", failed.TestStatus);
+        Assert.Equal("轻量 WARP 无法连接 Telegram", failed.LastError);
+        Assert.Null(failed.EgressIp);
+        Assert.Equal(new[] { "restart" }, f.Commands);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.AcquireAsync(original.Id));
+
+        var reachable = AcceptSocksAsync(listener, true, timeout.Token, TelegramTarget.Host);
+        var verified = await f.Service.TestAsync(f.Profile, timeout.Token);
+        await reachable;
+        Assert.True(verified.PoolEligible);
+        using var lease = await f.Service.AcquireAsync(original.Id, timeout.Token);
+        Assert.Equal(original.Id, lease.Proxy.Id);
+    }
+
+    [Fact]
+    public async Task 备用单次试拨失败后经独立快速复检恢复分配()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await using var f = await Fixture.CreateAsync();
+        var (account, original) = await f.BindAsync();
+        var spare = await f.AddReadyCandidateAsync(timeout.Token, ((IPEndPoint)listener.LocalEndpoint).Port);
+        f.Probe.OnProbe = proxy => proxy.Id == original.Id ? Probe.Failure() : Probe.Success("203.0.113.96");
+        var route = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
+            TelegramTarget, (_, _) => Task.FromResult(false), () => Assert.Fail("没有可替换线路"), timeout.Token);
+        Assert.Null(route);
+        var pending = (await f.Service.ListAsync(timeout.Token)).Profiles.Single(x => x.ProxyId == spare.Id);
+        Assert.Equal("verifying", pending.Phase);
+        Assert.Equal("unknown", pending.TestStatus);
+        Assert.False(pending.PoolEligible);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.AcquireSharedAsync(spare.Id));
+
+        using var held = f.Provider.GetRequiredService<TemporaryWarpClaimStore>().ClaimManagedProfile(f.Profile);
+        var verified = AcceptSocksAsync(listener, true, timeout.Token, TelegramTarget.Host);
+        await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+        await verified;
+        var ready = (await f.Service.ListAsync(timeout.Token)).Profiles.Single(x => x.ProxyId == spare.Id);
+        Assert.True(ready.PoolEligible);
+        Assert.Equal("203.0.113.96", ready.EgressIp);
+        Assert.Equal("ok", ready.TestStatus);
+    }
+
+    [Fact]
+    public async Task 旧版无目标的故障经出口检测失败后仍需验证默认数据中心()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await using var f = await Fixture.CreateAsync(port: ((IPEndPoint)listener.LocalEndpoint).Port);
+        f.Probe.OnProbe = async _ => (await Probe.Failure()) with { Error = "轻量 WARP 无法连接 Telegram" };
+        await f.Service.TestAsync(f.Profile, timeout.Token);
+        f.Probe.OnProbe = _ => Probe.Failure();
+        await f.Service.TestAsync(f.Profile, timeout.Token);
+        f.Probe.OnProbe = _ => Probe.Success();
+        var rejected = AcceptSocksAsync(listener, false, timeout.Token, "149.154.167.50");
+        var failed = await f.Service.TestAsync(f.Profile, timeout.Token);
+        await rejected;
+        Assert.False(failed.ShareEligible);
+        Assert.False(failed.PoolEligible);
+        Assert.Equal("fail", failed.TestStatus);
+        var accepted = AcceptSocksAsync(listener, true, timeout.Token, "149.154.167.50");
+        await f.Service.MaintainEgressAsync(timeout.Token, failedOnly: true);
+        await accepted;
+        Assert.True((await f.Service.ListAsync(default)).Profiles.Single().PoolEligible);
     }
 
     [Theory]
@@ -125,7 +258,7 @@ public sealed class WgcfLifecycleConcurrencyTests
     [InlineData("unreachable")]
     [InlineData("global")]
     [InlineData("reserved")]
-    public async Task 备用不可用时立即重连原出口并复测(string scenario)
+    public async Task 原位重连失败后不会换到同地址不可达或已占用的备用出口(string scenario)
     {
         await using var f = await Fixture.CreateAsync();
         var (account, original) = await f.BindAsync();
@@ -133,18 +266,28 @@ public sealed class WgcfLifecycleConcurrencyTests
         if (scenario == "global") f.SelectGlobal(backup.Id, "true");
         using var held = scenario == "reserved" ? await f.Service.AcquireAsync(backup.Id) : null;
         var dialed = new List<int>();
-        f.Probe.OnProbe = proxy => proxy.Id == backup.Id && scenario == "same-ip"
-            ? Probe.Success("::ffff:203.0.113.2") : Probe.Success("203.0.113.12");
+        f.Probe.OnProbe = proxy => proxy.Id == original.Id ? Probe.Failure() :
+            scenario == "same-ip" ? Probe.Success("::ffff:203.0.113.2") : Probe.Success("203.0.113.12");
         var restored = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
+            TelegramTarget,
             (options, _) =>
             {
                 dialed.Add(options.ProxyId);
-                return Task.FromResult(options.ProxyId == original.Id);
-            }, () => { }, default);
-        Assert.Equal(original.Id, restored?.ProxyId);
-        Assert.Equal("203.0.113.12", restored?.EgressIp);
+                return Task.FromResult(false);
+            }, () => Assert.Fail("不应提交新路由"), default);
+        Assert.Null(restored);
         Assert.Equal(new[] { "restart" }, f.Commands);
-        Assert.Equal(scenario == "unreachable" ? new[] { backup.Id, original.Id } : new[] { original.Id }, dialed);
+        Assert.Equal(scenario == "unreachable" ? new[] { original.Id, backup.Id } : new[] { original.Id }, dialed);
+        var profiles = (await f.Service.ListAsync(default)).Profiles;
+        Assert.Equal(1, profiles.Single(x => x.ProxyId == original.Id).AccountCount);
+        var spare = profiles.Single(x => x.ProxyId == backup.Id);
+        Assert.Equal(scenario == "unreachable" ? "unknown" : "ok", spare.TestStatus);
+        if (scenario == "unreachable")
+        {
+            Assert.False(spare.PoolEligible);
+            Assert.False(spare.ShareEligible);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.AcquireAsync(backup.Id));
+        }
     }
 
     [Fact]
@@ -157,8 +300,9 @@ public sealed class WgcfLifecycleConcurrencyTests
         await using var scope = f.Provider.CreateAsyncScope();
         var management = scope.ServiceProvider.GetRequiredService<ProxyManagementService>();
         var result = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
-            async (_, token) =>
+            TelegramTarget, async (options, token) =>
             {
+                if (options.ProxyId == original.Id) return false;
                 await management.BindAccountsAsync([account.Id], new AccountProxyBindingInput("direct"), token);
                 return true;
             }, () => Assert.Fail("过期故障不应清理新路由"), default);
@@ -166,7 +310,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         var saved = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Accounts.AsNoTracking().SingleAsync();
         Assert.Null(saved.ProxyId);
         Assert.True(saved.IsActive);
-        Assert.Empty(f.Commands);
+        Assert.Equal(new[] { "restart" }, f.Commands);
     }
 
     [Theory]
@@ -197,7 +341,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         f.Probe.OnProbe = async proxy =>
         {
             if (proxy.Id == backup.Id) return await Probe.Success("203.0.113.85");
-            started.TrySetResult();
+            if (!started.TrySetResult()) return await Probe.Failure();
             await finish.Task.WaitAsync(timeout.Token);
             return await Probe.Success();
         };
@@ -206,7 +350,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         try
         {
             var route = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
-                (_, _) => Task.FromResult(true), () => { }, timeout.Token);
+                TelegramTarget, (options, _) => Task.FromResult(options.ProxyId == backup.Id), () => { }, timeout.Token);
             Assert.Equal(backup.Id, route?.ProxyId);
         }
         finally { finish.TrySetResult(); }
@@ -232,7 +376,7 @@ public sealed class WgcfLifecycleConcurrencyTests
         });
         await db.SaveChangesAsync();
         var route = await f.Service.RecoverAsync(account.Id, AccountProxyResolver.BuildConnectionOptions(original, "test"),
-            (_, _) => throw new InvalidOperationException("不应拨号"), () => Assert.Fail("不应断开其它账号"), default);
+            TelegramTarget, (_, _) => throw new InvalidOperationException("不应拨号"), () => Assert.Fail("不应断开其它账号"), default);
         Assert.Null(route);
         Assert.Equal(2, await db.Accounts.CountAsync(x => x.ProxyId == original.Id));
         Assert.Equal("ok", (await f.ProxyAsync()).TestStatus);
@@ -327,6 +471,73 @@ public sealed class WgcfLifecycleConcurrencyTests
         Assert.False(profile.PoolEligible);
         Assert.False(profile.ShareEligible);
         Assert.Equal("模拟出口失败", profile.Error);
+    }
+
+    [Fact]
+    public async Task 仅检测站点失败不累计空闲出口自动停止次数()
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Probe.OnProbe = _ => Probe.Failure();
+        f.Probe.HttpHealthy = true;
+        await f.Service.TestAsync(f.Profile, default);
+        for (var i = 0; i < 3; i++) await f.Service.MaintainEgressAsync(default);
+        Assert.Empty(f.Commands);
+        Assert.True((await f.ProxyAsync()).IsEnabled);
+    }
+
+    [Fact]
+    public async Task 空闲出口连续三轮全量重连失败才自动停止且可再次启动()
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Probe.OnProbe = _ => Probe.Failure("off");
+        await f.Service.TestAsync(f.Profile, default);
+        await f.Service.MaintainEgressAsync(default);
+        for (var i = 0; i < 3; i++) await f.Service.MaintainEgressAsync(default, failedOnly: true);
+        await f.Service.MaintainEgressAsync(default);
+        Assert.True((await f.ProxyAsync()).IsEnabled);
+        Assert.DoesNotContain("stop", f.Commands);
+        await f.RestoreEntryAsync(default);
+        await f.Service.MaintainEgressAsync(default);
+        var stopped = Assert.Single((await f.Service.ListAsync(default)).Profiles);
+        Assert.Equal("stopped", stopped.Phase);
+        Assert.Contains("已自动停止", stopped.Error);
+        Assert.False(stopped.Desired);
+        Assert.False((await f.ProxyAsync()).IsEnabled);
+        Assert.Equal("stop", f.Commands.Last());
+        Assert.DoesNotContain("delete", f.Commands);
+
+        f.Probe.OnProbe = _ => Probe.Success();
+        var enabled = await f.Service.SetEnabledAsync(f.Profile, true, default);
+        Assert.True(enabled.PoolEligible);
+        Assert.Equal(stopped.ProxyId, enabled.ProxyId);
+        Assert.Null(enabled.Error);
+    }
+
+    [Theory]
+    [InlineData("bound")]
+    [InlineData("global")]
+    [InlineData("recovered")]
+    [InlineData("verifying")]
+    public async Task 已占用首次验证或中途恢复的出口不自动停止(string scenario)
+    {
+        await using var f = await Fixture.CreateAsync();
+        if (scenario == "bound") await f.BindAsync();
+        if (scenario == "global") f.SelectGlobal((await f.ProxyAsync()).Id, "true");
+        if (scenario == "verifying") f.PersistPhase("verifying");
+        f.Probe.OnProbe = _ => Probe.Failure("off");
+        await f.Service.TestAsync(f.Profile, default);
+        await f.Service.MaintainEgressAsync(default);
+        if (scenario == "recovered")
+        {
+            f.Probe.OnProbe = _ => Probe.Success();
+            await f.Service.MaintainEgressAsync(default, failedOnly: true);
+            f.Probe.OnProbe = _ => Probe.Failure("off");
+            await f.Service.TestAsync(f.Profile, default);
+        }
+        await f.Service.MaintainEgressAsync(default);
+        await f.Service.MaintainEgressAsync(default);
+        Assert.DoesNotContain("stop", f.Commands);
+        Assert.True((await f.ProxyAsync()).IsEnabled);
     }
 
     [Fact]
