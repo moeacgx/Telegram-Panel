@@ -22,6 +22,8 @@ public static class WgcfWarpApiEndpoints
             // 请求已持久化并可由 GET 轮询恢复。返回 200 保持与 Vue/Axios 管理操作的
             // 响应合同一致，避免 202 被中间层或客户端作为未完成重试。
             await HandleAsync(() => service.CreateAsync(request.RequestId, request.Name, request.AcceptTerms, ct)));
+        group.MapPost("/proxies/wgcf/batch", (WgcfBatchCreateRequest request, WgcfWarpService service, CancellationToken ct) =>
+            HandleAsync(() => service.CreateBatchAsync(request.RequestIds, request.Name, request.AcceptTerms, ct)));
         group.MapPost("/proxies/wgcf/{profile}/resume", async (string profile, WgcfWarpService service, CancellationToken ct) =>
             await HandleAsync(() => service.ResumeAsync(profile, ct), accepted: true));
         group.MapPost("/proxies/wgcf/{profile}/start", async (string profile, WgcfWarpService service, CancellationToken ct) =>
@@ -33,7 +35,7 @@ public static class WgcfWarpApiEndpoints
         return group;
     }
 
-    private static async Task<IResult> HandleAsync(Func<Task<WgcfProfileDto>> operation, bool accepted = false)
+    private static async Task<IResult> HandleAsync<T>(Func<Task<T>> operation, bool accepted = false)
     {
         try
         {
@@ -47,3 +49,4 @@ public static class WgcfWarpApiEndpoints
 }
 
 public sealed record WgcfCreateRequest(string RequestId, string Name, bool AcceptTerms);
+public sealed record WgcfBatchCreateRequest(string[] RequestIds, string Name, bool AcceptTerms);

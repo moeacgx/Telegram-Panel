@@ -35,6 +35,9 @@
         <el-radio-button value="global">全局设置</el-radio-button>
         <el-radio-button value="direct">直连（确认风险）</el-radio-button>
       </el-radio-group>
+      <div v-if="!busy && (!proxyStrategy || proxyStrategy === 'warp_pool')" class="proxy-route-notice cell-sub" role="status">
+        {{ warpPoolHint }}
+      </div>
       <el-select
         v-if="proxyStrategy === 'existing'"
         v-model="proxyId"
@@ -51,6 +54,9 @@
           :disabled="!proxy.isEnabled"
         />
       </el-select>
+      <div v-if="proxyStrategy === 'existing' && proxyId && proxySelectionInvalid" class="proxy-route-notice warning">
+        所选代理当前不可用，请重新选择。
+      </div>
       <div v-if="!proxyStrategy" class="proxy-route-notice warning">
         为防止首个 Telegram 请求使用面板直连 IP，请明确选择已有代理或自动分配空闲 WARP。
       </div>
@@ -61,14 +67,18 @@
         仅在已配置全局代理时可用；未配置会在首次连接前拒绝，请改选已有代理、自动分配空闲 WARP 或明确直连。
       </div>
       <div v-else-if="proxyStrategy === 'warp_pool'" class="proxy-route-notice warning">
-        每个账号独占分配一个已检测通过的空闲 WARP；不会创建新容器。当前可分配 {{ availableWarpPoolCount }} 个出口。
+        每个账号独占分配一个已检测通过的空闲 WARP，不会创建新容器。
       </div>
       <div v-else-if="proxyStrategy === 'warp_per_account'" class="proxy-route-notice warning">
-        将为每个成功导入账号创建并绑定一个轻量 WARP；单次最多 {{ WARP_PER_ACCOUNT_IMPORT_LIMIT }} 个账号，失败会在账号首次连接前停止。
+        将为每个成功导入账号创建并绑定一个轻量 WARP，单次最多 {{ WARP_PER_ACCOUNT_IMPORT_LIMIT }} 个账号。出口验证失败会自动重连。
       </div>
       <div v-if="proxyStrategy === 'warp_per_account'" class="proxy-route-notice warning">
         <el-checkbox v-model="acceptWarpTerms" :disabled="busy">我已阅读并接受</el-checkbox>
         <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">Cloudflare WARP 条款</a>
+        <div v-if="waitingForWarp" role="status">
+          正在处理导入，取消后会保留已导入的账号。
+          <el-button link type="danger" @click="cancelWarpRequest">取消后续导入</el-button>
+        </div>
       </div>
       <div v-else-if="proxyStrategy === 'proxy_per_account'" class="proxy-route-notice warning">
         批量代理一对一仅适用于 Zip 导入；Session 文件和 StringSession 导入在此模式下不可用。
@@ -420,7 +430,8 @@ import {
   UploadFilled,
 } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
-import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import { useFirstConnectionProxies } from '@/utils/useFirstConnectionProxies'
+import { useWarpRequest } from '@/utils/useWarpRequest'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import StoredAccountSelect from '@/components/StoredAccountSelect.vue'
 import type {
@@ -429,9 +440,7 @@ import type {
   AccountImportProxyStrategy,
   ImportAccountsResponse,
   ImportResult,
-  OutboundProxy,
   TelegramDeviceProfile,
-  WgcfRuntimeStatus,
   ZipImportProxyStrategy,
 } from '@/api/types'
 import { formatTime } from '@/utils/format'
@@ -459,13 +468,12 @@ const importingString = ref(false)
 const importResults = ref<ImportResult[]>([])
 const rows = ref<Row[]>([])
 const categories = ref<AccountCategory[]>([])
-const proxies = ref<OutboundProxy[]>([])
 const proxyStrategy = ref<ZipImportProxyStrategy | ''>('')
 const proxyId = ref<number | null>(null)
 const telegramApiChecked = ref(false)
 const telegramApiConfigured = ref(true)
 const effectiveApiId = ref('')
-const warpStatus = ref<WgcfRuntimeStatus | null>(null)
+const { waitingForWarp, cancelWarpRequest, runWarpRequest } = useWarpRequest()
 const acceptWarpTerms = ref(false)
 const warpRequestId = ref('')
 const warpRequestKind = ref('')
@@ -481,8 +489,7 @@ watch(proxyStrategy, () => { acceptWarpTerms.value = false }, { flush: 'sync' })
 
 const busy = computed(() => importingZip.value || importingSessions.value || importingString.value)
 const shouldBlockApiImport = computed(() => telegramApiChecked.value && !telegramApiConfigured.value)
-const selectableProxies = computed(() => proxies.value.filter((proxy) => canShareProxy(proxy, warpStatus.value)))
-const availableWarpPoolCount = computed(() => countAvailableWgcfPool(proxies.value, warpStatus.value))
+const { warpStatus, selectableProxies, availableWarpPoolCount, warpPoolHint } = useFirstConnectionProxies(busy)
 const warpCreateAvailable = computed(() => Boolean(
   warpStatus.value?.available,
 ))
@@ -491,7 +498,7 @@ const perAccountProxyCount = computed(() => countEffectiveProxyLines(perAccountP
 const perAccountProxyLimitExceeded = computed(() => perAccountProxyCount.value > PER_ACCOUNT_PROXY_LIMIT)
 const proxySelectionInvalid = computed(() =>
   !proxyStrategy.value
-  || (proxyStrategy.value === 'existing' && !proxyId.value)
+  || (proxyStrategy.value === 'existing' && !selectableProxies.value.some(proxy => proxy.id === proxyId.value))
   || (proxyStrategy.value === 'warp_pool' && availableWarpPoolCount.value === 0)
   || (proxyStrategy.value === 'warp_per_account' && (!warpCreateAvailable.value || !acceptWarpTerms.value))
   || (isPerAccountProxyBatch.value
@@ -638,14 +645,14 @@ async function importZip() {
   const operationToken = ++importOperationToken
   importingZip.value = true
   try {
-    let response: ImportAccountsResponse
+    let response: ImportAccountsResponse | undefined
     try {
-      response = await panelApi.importAccountsZip(form)
+      response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsZip(form, signal))
     } catch {
       // 响应拦截器已展示错误；禁止把含 proxyText 的 AxiosError 交给全局日志。
       return
     }
-    if (operationToken !== importOperationToken) return
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     if (zipFile.value === selectedZip) {
       zipFile.value = null
@@ -686,8 +693,8 @@ async function importSessionFiles() {
   const operationToken = ++importOperationToken
   importingSessions.value = true
   try {
-    const response = await panelApi.importAccountsSessionFiles(form)
-    if (operationToken !== importOperationToken) return
+    const response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsSessionFiles(form, signal))
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     const selectionUnchanged = sessionFiles.value.length === selectedUploadFiles.length
       && sessionFiles.value.every((file, index) => file.uid === selectedUploadFiles[index]?.uid)
@@ -717,7 +724,7 @@ async function importStringSession() {
   importingString.value = true
   if (selectedStrategy === 'warp_per_account') ensureWarpRequestId('string-session')
   try {
-    const response = await panelApi.importAccountsStringSession({
+    const response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsStringSession({
       sessionString: selectedSessionString,
       accountId: stringAccountId.value || null,
       proxyStrategy: selectedStrategy,
@@ -726,8 +733,8 @@ async function importStringSession() {
       proxyId: selectedStrategy === 'existing' ? selectedProxyId : null,
       categoryId: importCategoryId.value,
       deviceProfileKey: stringAccountId.value ? null : deviceProfileKey.value || null,
-    })
-    if (operationToken !== importOperationToken) return
+    }, signal))
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     if (response.results.some((x) => x.success) && sessionString.value === selectedSessionString) {
       sessionString.value = ''
@@ -776,18 +783,6 @@ async function loadCategories() {
   categories.value = await panelApi.accountCategories()
 }
 
-async function loadProxies() {
-  proxies.value = await panelApi.proxies()
-}
-
-async function loadWarpStatus() {
-  try {
-    warpStatus.value = await panelApi.wgcfStatus()
-  } catch {
-    warpStatus.value = null
-  }
-}
-
 async function loadTelegramApiStatus() {
   try {
     const data = await panelApi.deviceProfiles()
@@ -805,9 +800,7 @@ async function loadTelegramApiStatus() {
 onMounted(() => {
   void Promise.allSettled([
     loadCategories(),
-    loadProxies(),
     loadTelegramApiStatus(),
-    loadWarpStatus(),
   ])
 })
 

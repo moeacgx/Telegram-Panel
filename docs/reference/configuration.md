@@ -100,9 +100,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 - `Telegram__Proxy__Secret`：MTProxy Secret（仅 `mtproto` 使用）
 - `Proxy__Egress__ProbeUrl`：普通代理、外部 WireGuard WARP 和 Resin 后台巡检使用的轻量探针 URL，默认 `https://208.67.222.222/`
 - `Proxy__Egress__MetadataUrl`：手动检测和内置轻量 WARP 巡检使用的 URL，默认 `https://cloudflare.com/cdn-cgi/trace`
-- `Proxy__Egress__Maintenance__Enabled`：后台巡检开关，默认开启，当前开发版同时控制内置轻量 WARP 的检测和故障重连
-- `Proxy__Egress__Maintenance__InitialDelaySeconds`：服务启动后首次巡检延迟，默认 30 秒
-- `Proxy__Egress__Maintenance__IntervalMinutes`：各类代理每轮巡检结束到下一轮的间隔，默认 5 分钟
+- `Proxy__Egress__Maintenance__Enabled`：存量代理巡检开关，默认开启，同时控制已有轻量 WARP 的快速复检。显式创建和启用仍会完成出口验证
+- `Proxy__Egress__Maintenance__InitialDelaySeconds`：服务启动后首次全量巡检延迟，默认 30 秒。失败和待验证的轻量 WARP 可提前复检
+- `Proxy__Egress__Maintenance__IntervalMinutes`：各类代理每轮全量巡检结束到下一轮全量巡检的间隔，默认 5 分钟
 - `AdminAuth__CredentialsPath`：后台密码文件（默认 `/data/admin_auth.json`）
 
 ### 后台认证安全（v1.31.87 起）
@@ -344,17 +344,23 @@ v1.31.83 起，内置轻量 WARP 可显式共享给多个账号或用作全局�
 `TP_PROXY_EGRESS_PROBE_URL=https://208.67.222.222/`。该请求只用于确认出站 HTTP/SOCKS 链路仍可用，
 不会调用 Cloudflare Trace，也不会刷新出口 IP、地理位置或 WARP 状态。
 
-当前开发版中，内置轻量 WARP 和手动检测都使用 `Proxy:Egress:MetadataUrl`，默认
+v1.32.0 中，内置轻量 WARP 和手动检测都使用 `Proxy:Egress:MetadataUrl`，默认
 `https://cloudflare.com/cdn-cgi/trace`。轻量 WARP 要求返回公网 IP 和 `warp=on` 或
-`warp=plus`。连续失败时用轻量探针区分链路故障和检测服务异常，明确返回 `warp=off`
+`warp=plus`。存量出口连续失败时用轻量探针区分链路故障和检测服务异常，明确返回 `warp=off`
 或链路也不通才触发监听中出口的静默重连。重连后以再次检测的 IP 为准。
+
+v1.32.0 在两次全量巡检之间，每轮结束约 10 秒后只复检失败或等待首次验证的内置 WARP。
+一对一创建由原请求持有租约，每轮间隔 3 秒。首次验证中的全新独立出口复测失败后直接原位重连，
+直至获得验证通过的公网 IP。旧版已有失败记录且从未绑定、没有全局引用的空闲出口也适用此重连规则。
+以上间隔均另加探测、排队与重连耗时。健康出口仍按全量间隔检测。
 
 主 Compose 使用 `TP_PROXY_EGRESS_MAINTENANCE_ENABLED`、`TP_PROXY_EGRESS_MAINTENANCE_INITIAL_DELAY_SECONDS`
 和 `TP_PROXY_EGRESS_MAINTENANCE_INTERVAL_MINUTES`，默认分别为 `true`、`30` 和 `5`。
 检查代理行的最近检测时间是否推进。多行同时失败时先核对两个探针地址和容器网络，单行失败
-检查对应代理认证、运行器或 Resin 控制面。将巡检开关设为 `false` 并重启服务可关闭定时检测。
+检查对应代理认证、运行器或 Resin 控制面。将巡检开关设为 `false` 并重启服务可关闭存量巡检。
+如需停止首次验证，在原页面取消一对一请求，或在代理管理中停止刚创建的空闲出口。
 
-当前开发版的 Telegram 运行中断线恢复由账号连接触发，独立于上述定时开关。内置专属 WARP
+v1.32.0 的 Telegram 运行中断线恢复由账号连接触发，独立于上述定时开关。内置专属 WARP
 优先使用空闲池中的不同 IP，候选通过 Trace 和实际 Telegram 目标验证后才换绑。无可用候选时
 原位重连，结果以实际 IP 为准。回退整个功能时保留持久卷并一起回退面板和运行器，已完成的
 换绑会保存在数据库中。如需恢复旧绑定，先验证旧出口可用，再通过账号代理设置换回。

@@ -573,8 +573,10 @@ v1.31.82 起，`warp_pool` 只自动分配带 `managedWgcfProfile` 的空闲轻�
 `warp_per_account` 从 v1.31.81 起在每个账号首次 Telegram 验证前创建一个轻量 WARP，并在账号成功入库后把
 新 `ProxyId` 绑定到账号。Zip 和 Session 文件导入单次最多 10 个账号，StringSession 固定 1 个；
 请求必须明确提交 `acceptWarpTerms=true`，可提供本次操作 UUID `warpRequestId`。超过上限、
-运行器不可用或出口检测失败时，请求会在首次 Telegram 连接前失败。导入未成功绑定账号的
-新出口会停止，代理记录和注册材料保留用于核对；不会删除上游注册或降级直连。
+运行器不可用或注册材料生成失败时，请求会在首次 Telegram 连接前失败。v1.32.0 对已经生成的
+出口持续复测和原位重连，直到验证通过或调用方取消。登录、导入、逐账号绑定都沿用同一个在途请求，
+客户端应支持取消并避免重复提交。中断连接时服务端按请求取消处理，停止尚未绑定的临时出口，
+保留代理记录和注册材料。批量请求取消后可通过账号列表核对已完成的项。
 Zip 和 TData 导入会以压缩包内账号的规范化相对路径生成每个账号的稳定请求标识；多选 Session 导入
 会以批次内文件序号和文件名生成标识。不同目录中的同名 `account.json`、同名 TData 目录或同名
 Session 文件仍会分别创建并绑定独立 WARP。`warpRequestId` 只标识本次批量操作，不会让批次内账号共享
@@ -921,11 +923,11 @@ Telegram 限流和 Session/代理状态。该功能不引入数据库迁移，�
 
 ## 轻量 WARP 管理 API（v1.31.83）
 
-档案响应的 `poolEligible` 表示当前可被空闲池领取：排除内部临时归属、停止意图、
+档案响应的 `poolEligible` 表示当前可被空闲池领取：排除尚未交付的临时档案、停止意图、
 已有占用或账号绑定，且要求运行及联网检测就绪。这只是瞬时快照，领取时仍原子校验，
 不能作为客户端自行复用出口的授权。`shareEligible` 则用于显式共享绑定或全局选择：已有正式
 账号或全局引用不影响共享资格，未完成首连或失败清理的 claim 不可共享，运行状态仍需就绪。
-首次正式绑定后解除绑定，不会因为原临时归属标记而永久禁止复用。
+v1.32.0 起，已有 `FirstBoundAtUtc` 的专属出口解除全部绑定且通过检测后，可以重新进入空闲池。
 `isGlobal` 表示启用的全局引用，`usageCount` 包含全局继承使用情况；`accountCount` 和绑定账号
 查询端点仅表示显式 `ProxyId` 绑定，不能用它们判定是否没有全局使用。
 
@@ -937,11 +939,19 @@ Token、SOCKS 密码或上游原始输出。
 
 - `GET /proxies/wgcf`：返回环境是否可用及档案数组。档案包含 `profile`、`phase`、
   `registered`、`generated`、`desired`、`runtime`、`proxyId`、`accountCount`、检测状态和
-  脱敏错误。`runtime=listening` 只代表本地监听，不能替代 `testStatus=ok`。
+  脱敏错误。v1.32.0 还返回最近检测时间 `lastTestedAtUtc` 和延迟 `lastLatencyMs`，
+  检测失败时延迟为空。`phase=verifying` 表示已生成档案、正在复检或重连，
+  此时 `poolEligible` 与 `shareEligible` 都是 `false`。可分配时需要 `phase=ready`、
+  `runtime=listening`、`testStatus=ok`、有效的 `egressIp` 和相应的领取资格。
 - `POST /proxies/wgcf`：请求体为 `{ requestId, name, acceptTerms }`。`requestId` 为 UUID，
   `acceptTerms` 必须为 `true`；`name` 可为空，服务会按 requestId 生成稳定的“轻量 WARP-XXXXXXXX”
-  名称。返回已持久化的档案状态，后续以 GET 读取创建进度。同一 requestId 幂等。登录、导入和
-  账号绑定的创建流程仍须由调用方显式确认条款。
+  名称。返回已持久化的档案状态，后续以 GET 读取创建进度。同一 requestId 幂等。
+- `POST /proxies/wgcf/batch`（v1.32.0 起）接收 `{ requestIds, name, acceptTerms }`。
+  `requestIds` 为 1～100 个互不重复的非零 UUID 组成的数组，长度就是创建数量，`acceptTerms` 必须为 `true`。
+  空名称按各自 UUID 自动生成。多项非空名称追加 `-01` 起的序号，100 项时从 `-001` 起，含序号最多 80 个字符。
+  成功返回 200 和与请求顺序一致的档案数组，按档案轮询进度。无效参数返回 400，名称冲突、归属冲突、
+  运行器不可用或总数将超过 100 时返回 409。校验失败整批不入队。网络中断或写入异常时按原顺序、
+  原名称和原编号重试，只会补齐未写入的项，已经入队的项返回最新状态。
 - `POST /proxies/wgcf/{profile}/resume`、`start`、`stop`、`test`：恢复失败档案、切换期望
   启停或执行出口检测。停止被账号、启用的全局配置或临时 claim 引用的出口返回冲突，调用方需先解除占用。
 - `DELETE /proxies/wgcf/{profile}`：返回 `OperationResultDto`。检查账号、全局配置和 claim 后，
@@ -956,8 +966,9 @@ Token、SOCKS 密码或上游原始输出。
 当前开发版的 `POST /proxies/batch/test` 接收 `{"proxyIds":[8,12]}`，按去重后的有效代理编号
 顺序返回 `{ success, failed, items }`，每项包含 `proxyId`、`success`、`summary` 和 `error`。
 单次最多 500 个编号，空选择返回 400。单项已停用、不存在、首连占用或检测异常时，其余项目继续。
-内置 WARP 的批量检测和 `POST /proxies/{id}/test` 都复用档案检测入口，要求出口就绪且正在监听。
-按编号单项检测遇到档案占用时返回 409。手动检测仅更新检测结果，页面在每批提交前跳过已知不可检测项。
+内置 WARP 的批量检测和 `POST /proxies/{id}/test` 都复用档案检测入口，要求出口正在监听且
+阶段为 `ready` 或 `verifying`。按编号单项检测遇到档案占用时返回 409。手动检测通过可结束验证，
+页面在每批提交前跳过已知不可检测项。
 
 统一代理列表由 `GET /proxies` 和 `GET /proxies/wgcf` 合并，以
 `managedWgcfProfile` / `profile` 关联。未落库的创建中或失败档案仍需显示；同一档案
@@ -971,6 +982,7 @@ Token、SOCKS 密码或上游原始输出。
 
 账号登录（手机和二维码）、导入（表单或 StringSession）及单/批账号代理绑定的
 `warp_per_account` 新增 `acceptWarpTerms` 与可选 `warpRequestId`，前者必须显式为 `true`。
+v1.32.0 的手动登录页选择该策略时自动携带标志，导入和账号代理绑定仍要求勾选。
 `warpRequestId` 省略时由服务端生成；提供时必须为非零 UUID，空字符串、空白和非法值返回 400。
 登录清理失败会保留会话占用供后台重试；取消或重置返回明确失败，不能视为出口已停止。
 旧 `POST /proxies/warp` 请求改为 `{name, requestId, acceptWarpTerms, protocol:"socks5"}`，

@@ -24,7 +24,7 @@ test('账号列表批量代理一对一需要代理文本并走批量接口', ()
   assert.match(source, /function countEffectiveProxyLines\(text: string\)/)
   assert.match(source, /strategy === 'proxy_per_account' \? proxyDialog\.proxyText : null/)
   assert.match(source, /accountIds\.length === 1 && strategy !== 'proxy_per_account'/)
-  assert.match(source, /panelApi\.batchSetAccountProxy\(accountIds, payload\)/)
+  assert.match(source, /runWarpRequest\(strategy, signal => panelApi\.batchSetAccountProxy\(accountIds, payload, signal\)\)/)
 })
 
 test('账号列表使用代理编号作为主要标识并保留名称提示', () => {

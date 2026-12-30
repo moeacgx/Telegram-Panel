@@ -117,7 +117,7 @@ export interface ProxyImportRequest {
 export interface WgcfProfile {
   profile: string
   name: string
-  phase: 'creating' | 'ready' | 'failed' | 'stopped' | 'starting'
+  phase: 'creating' | 'verifying' | 'ready' | 'failed' | 'stopped' | 'starting'
   registered: boolean
   generated: boolean
   desired: boolean
@@ -129,6 +129,8 @@ export interface WgcfProfile {
   usageCount: number
   isGlobal: boolean
   testStatus: string
+  lastTestedAtUtc?: string | null
+  lastLatencyMs?: number | null
   egressIp: string | null
   error: string | null
 }
@@ -141,6 +143,12 @@ export interface WgcfRuntimeStatus {
 
 export interface CreateWgcfProfileRequest {
   requestId: string
+  name: string
+  acceptTerms: boolean
+}
+
+export interface CreateWgcfBatchRequest {
+  requestIds: string[]
   name: string
   acceptTerms: boolean
 }

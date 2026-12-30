@@ -527,6 +527,9 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
 
     private static string SanitizeError(Exception exception)
     {
+        if (exception is OperationCanceledException or TimeoutException
+            || exception.InnerException is OperationCanceledException or TimeoutException)
+            return "出口检测超时，请检查代理线路和检测地址的连通性";
         var message = exception.Message.Replace('\r', ' ').Replace('\n', ' ').Trim();
         return message.Length <= 500 ? message : message[..500];
     }

@@ -295,6 +295,101 @@ test('分类绑定跨页增减勾选只加载一次并提交全部范围', async
   assert.deepEqual(saved, [4, ids, [20, 80, 501]])
 })
 
+test('首连代理池在恢复和占用后自动更新，跳过后台与冻结阶段并丢弃旧快照', async () => {
+  const cleanups = []
+  let mount, tick, visibility
+  const onBeforeUnmount = fn => cleanups.push(fn)
+  const window = {
+    setInterval(fn, ms) { assert.equal(ms, 5000); tick = fn; return 1 },
+    clearInterval(id) { assert.equal(id, 1); tick = null },
+  }
+  const document = {
+    visibilityState: 'visible',
+    addEventListener(event, fn) { assert.equal(event, 'visibilitychange'); visibility = fn },
+    removeEventListener(event, fn) { assert.equal(fn, visibility); visibility = null },
+  }
+  const row = { id: 24, kind: 'wireguard_warp', managedWgcfProfile: 'web-24', isEnabled: true,
+    testStatus: 'ok', egressIp: '203.0.113.24', accountCount: 0 }
+  const profile = { profile: 'web-24', proxyId: 24, phase: 'ready', runtime: 'listening', desired: true,
+    poolEligible: true, shareEligible: true, testStatus: 'ok', egressIp: row.egressIp, accountCount: 0 }
+  let snapshot = { ...profile, phase: 'verifying', testStatus: 'fail', poolEligible: false }
+  let reads = 0
+  let delay, signal
+  const panelApi = {
+    async proxies(token, silent) {
+      assert.equal(silent, true)
+      reads++
+      signal = token
+      return [row]
+    },
+    async wgcfStatus(token, silent) {
+      assert.equal(silent, true)
+      assert.equal(token, signal)
+      if (!snapshot) throw new Error('运行器暂不可用')
+      return delay?.promise ?? { available: true, profiles: [snapshot] }
+    },
+  }
+  const { useLatestRequest } = await script('utils/useLatestRequest.ts', 'useLatestRequest', { onBeforeUnmount })
+  const helpers = await script('utils/proxyRows.ts', 'countAvailableWgcfPool, canShareProxy')
+  const { useFirstConnectionProxies } = await script('utils/useFirstConnectionProxies.ts', 'useFirstConnectionProxies', {
+    ...helpers, panelApi, useLatestRequest, window, document, onBeforeUnmount, onMounted: fn => { mount = fn },
+  })
+  const locked = ref(false)
+  const scope = effectScope()
+  const state = scope.run(() => useFirstConnectionProxies(locked))
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  mount()
+  await flush()
+  assert.equal(state.availableWarpPoolCount.value, 0)
+  assert.match(state.warpPoolHint.value, /重试检测/)
+  snapshot = profile
+  await tick()
+  assert.equal(state.availableWarpPoolCount.value, 1)
+  assert.equal(state.selectableProxies.value.length, 1)
+  delay = deferred()
+  const previous = tick()
+  const oldSignal = signal
+  await tick()
+  locked.value = true
+  await nextTick()
+  await tick()
+  assert.equal(reads, 3)
+  const delayed = delay
+  delay = null
+  snapshot = { ...profile, accountCount: 1, poolEligible: false }
+  locked.value = false
+  await flush()
+  assert.equal(oldSignal.aborted, true)
+  delayed.resolve({ available: true, profiles: [profile] })
+  await previous
+  assert.equal(state.availableWarpPoolCount.value, 0)
+  document.visibilityState = 'hidden'
+  await tick()
+  assert.equal(reads, 4)
+  document.visibilityState = 'visible'
+  snapshot = profile
+  visibility()
+  await flush()
+  assert.equal(state.availableWarpPoolCount.value, 1)
+  snapshot = null
+  await tick()
+  assert.equal(state.availableWarpPoolCount.value, 0)
+  assert.match(state.warpPoolHint.value, /读取失败/)
+  snapshot = profile
+  await tick()
+  assert.equal(state.availableWarpPoolCount.value, 1)
+  delay = deferred()
+  const last = tick()
+  cleanups.forEach(fn => fn())
+  scope.stop()
+  assert.equal(signal.aborted, true)
+  assert.equal(tick, null)
+  assert.equal(visibility, null)
+  delay.resolve({ available: true, profiles: [] })
+  await last
+  assert.equal(state.availableWarpPoolCount.value, 1)
+})
+
 test('扫码登录串行轮询，复用图片，重新生成后忽略原会话迟到的状态', async () => {
   const timers = new Set()
   const window = { setTimeout(fn) { timers.add(fn); return fn }, clearTimeout: fn => timers.delete(fn) }
@@ -321,7 +416,9 @@ test('扫码登录串行轮询，复用图片，重新生成后忽略原会话�
       return { success: true, status: 'authorized', loginId: 10 }
     },
   }
+  const { useWarpRequest } = await script('utils/useWarpRequest.ts', 'useWarpRequest', { onBeforeUnmount() {} })
   const state = await script('views/AccountLogin.vue', 'startQrLogin, proxyStrategy, qrStatus, qrDataUrl, qrStoredAccountId, deviceProfileKey', {
+    useWarpRequest, useFirstConnectionProxies: () => ({}),
     window, panelApi, useRouter: () => ({}), onMounted() {}, onBeforeUnmount() {}, ElMessage: { success() {} },
     QRCode: { async toDataURL(url) { images.push(url); return url } },
   })

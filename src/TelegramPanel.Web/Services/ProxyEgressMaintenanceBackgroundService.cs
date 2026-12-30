@@ -8,6 +8,7 @@ namespace TelegramPanel.Web.Services;
 /// </summary>
 public sealed class ProxyEgressMaintenanceBackgroundService : BackgroundService
 {
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(10);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly WgcfWarpService _warp;
     private readonly IConfiguration _configuration;
@@ -25,34 +26,32 @@ public sealed class ProxyEgressMaintenanceBackgroundService : BackgroundService
         _logger = logger;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(
+            RunAsync(RefreshNonWarpAsync, stoppingToken),
+            RunAsync(ct => _warp.MaintainEgressAsync(ct), stoppingToken,
+                ct => _warp.MaintainEgressAsync(ct, failedOnly: true)));
+
+    private async Task RunAsync(Func<CancellationToken, Task> sweep, CancellationToken stoppingToken,
+        Func<CancellationToken, Task>? retry = null)
     {
         var options = ProxyEgressMaintenanceOptions.From(_configuration);
-        if (!options.Enabled)
-        {
-            _logger.LogInformation("Proxy egress maintenance is disabled");
-            return;
-        }
-
-        if (options.InitialDelaySeconds > 0)
-            await Task.Delay(TimeSpan.FromSeconds(options.InitialDelaySeconds), stoppingToken);
-
-        await Task.WhenAll(
-            RunAsync(RefreshNonWarpAsync, stoppingToken),
-            RunAsync(_warp.MaintainEgressAsync, stoppingToken));
-    }
-
-    private async Task RunAsync(Func<CancellationToken, Task> sweep, CancellationToken stoppingToken)
-    {
+        var nextSweep = DateTime.UtcNow.AddSeconds(options.InitialDelaySeconds);
         while (!stoppingToken.IsCancellationRequested)
         {
-            var options = ProxyEgressMaintenanceOptions.From(_configuration);
-            if (!options.Enabled)
-                return;
+            if (!options.Enabled && retry == null) return;
+            // 两次全量巡检之间只复查失败档案。同一轮调度串行等待，避免两个循环同时重启同一出口。
+            var delay = nextSweep - DateTime.UtcNow;
+            var retryOnly = retry != null && (!options.Enabled || delay > RetryInterval);
+            if (retryOnly) delay = RetryInterval;
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, stoppingToken);
 
+            options = ProxyEgressMaintenanceOptions.From(_configuration);
+            if (!options.Enabled && !retryOnly) continue;
             try
             {
-                await sweep(stoppingToken);
+                if (retryOnly) await retry!(stoppingToken);
+                else await sweep(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -63,7 +62,7 @@ public sealed class ProxyEgressMaintenanceBackgroundService : BackgroundService
                 _logger.LogError(ex, "Proxy egress maintenance sweep failed");
             }
 
-            await Task.Delay(TimeSpan.FromMinutes(options.IntervalMinutes), stoppingToken);
+            if (!retryOnly) nextSweep = DateTime.UtcNow.AddMinutes(options.IntervalMinutes);
         }
     }
 

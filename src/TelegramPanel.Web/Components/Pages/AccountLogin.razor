@@ -1,9 +1,8 @@
 @page "/accounts/login"
 @inject IAccountService AccountService
 @inject AccountManagementService AccountManagement
-@inject TelegramPanel.Core.Services.Proxy.ProxyManagementService ProxyManagement
+@inject IServiceScopeFactory Scopes
 @inject TelegramPanel.Web.Services.AccountLoginProxyCoordinator LoginProxy
-@inject TelegramPanel.Web.Services.WgcfWarpService WgcfWarp
 @inject TelegramApiProfilePool ApiProfilePool
 @inject IConfiguration Configuration
 @inject ISnackbar Snackbar
@@ -42,6 +41,13 @@
                 直连（确认风险）
             </MudRadio>
         </MudRadioGroup>
+
+        @if (!logging && !ProxyRouteLocked)
+        {
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                @(warpEnvironment == null ? "正在刷新代理状态…" : warpEnvironment.Reason ?? $"可自动分配 {WarpPoolCount} 个空闲 WARP。")
+            </MudText>
+        }
 
         @if (proxyStrategy == "existing")
         {
@@ -90,7 +96,7 @@
         else if (proxyStrategy == "warp_pool")
         {
             <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                将独占分配一个已就绪的空闲轻量 WARP。当前有 @WarpPoolCount 个空闲出口。
+                将独占分配一个已通过检测的空闲轻量 WARP。
             </MudAlert>
         }
     </MudCardContent>
@@ -211,9 +217,9 @@
 
     private string proxyStrategy = "";
     private int? selectedProxyId;
-    private List<OutboundProxy> proxyOptions = new();
-    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Where(x =>
-        LegacyWarpPoolSelection.CanSelectExisting(x, warpEnvironment));
+    private IReadOnlyList<ProxyManagementService.ProxyListItem> proxyOptions = [];
+    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Select(item => item.Proxy)
+        .Where(proxy => LegacyWarpPoolSelection.CanSelectExisting(proxy, warpEnvironment));
     private WgcfEnvironmentDto? warpEnvironment;
     private int WarpPoolCount => LegacyWarpPoolSelection.Count(
         proxyOptions, warpEnvironment, GlobalTelegramProxyConfiguration.GetSelectedProxyId(Configuration));
@@ -254,45 +260,23 @@
         || (proxyStrategy == "warp_pool" && WarpPoolCount == 0)
         || (proxyStrategy == "global" && !GlobalProxyConfigured);
 
-    protected override async Task OnInitializedAsync()
+    private Task _proxyRefresh = Task.CompletedTask;
+
+    protected override void OnAfterRender(bool firstRender)
     {
-        var proxiesTask = ProxyManagement.ListAsync(_pageCts.Token);
-
-        try
+        if (!firstRender) return;
+        _proxyRefresh = LegacyWarpPoolSelection.WatchAsync(Scopes, () => logging || ProxyRouteLocked, (proxies, environment) =>
         {
-            proxyOptions = (await proxiesTask)
-                .Where(x => x.IsEnabled && x.Kind != OutboundProxyKinds.Warp)
-                .OrderByDescending(x => x.Id)
-                .ToList();
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载代理列表失败：{ex.Message}", Severity.Warning);
-        }
-
-        try
-        {
-            warpEnvironment = await WgcfWarp.ListAsync(_pageCts.Token);
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载轻量 WARP 状态失败：{ex.Message}", Severity.Warning);
-        }
-
-
+            proxyOptions = proxies;
+            warpEnvironment = environment;
+            StateHasChanged();
+        }, _pageCts.Token);
     }
 
     public async ValueTask DisposeAsync()
     {
         _pageCts.Cancel();
+        await _proxyRefresh;
         var loginId = accountId;
         accountId = 0;
         if (loginId > 0)

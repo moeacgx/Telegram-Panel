@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 const source = await readFile(new URL('../src/views/AccountImport.vue', import.meta.url), 'utf8')
+const pool = await readFile(new URL('../src/utils/useFirstConnectionProxies.ts', import.meta.url), 'utf8')
 const typesSource = await readFile(new URL('../src/api/types.ts', import.meta.url), 'utf8')
 
 function sourceSection(startMarker, endMarker) {
@@ -25,10 +26,11 @@ test('逐账号批量代理仅扩展 Zip 导入与账号批量绑定策略', () 
 test('账号导入支持已有 WARP 池和创建一对一 WARP', () => {
   assert.match(source, /value="warp_pool"[^>]*>自动分配空闲 WARP/)
   assert.match(source, /value="warp_per_account"[^>]*>创建一对一 WARP/)
-  assert.match(source, /countAvailableWgcfPool\(proxies\.value, warpStatus\.value\)/)
+  assert.match(source, /useFirstConnectionProxies\(busy\)/)
+  assert.match(pool, /countAvailableWgcfPool\(proxies\.value, warpStatus\.value\)/)
   assert.match(source, /不会创建新容器/)
   assert.match(source, /WARP_PER_ACCOUNT_IMPORT_LIMIT = 10/)
-  assert.match(source, /panelApi\.wgcfStatus\(\)/)
+  assert.match(pool, /panelApi\.wgcfStatus\(signal, true\)/)
 })
 
 test('有效代理计数忽略空行和注释并保留重复槽位', () => {
@@ -53,7 +55,7 @@ test('Zip 请求冻结并提交代理文本，成功后只清空未变化的凭�
   assert.match(importBody, /appendZipProxyFields\(form, selectedStrategy, selectedProxyId, selectedProxyText\)/)
   assert.match(
     importBody,
-    /response = await panelApi\.importAccountsZip\(form\)[\s\S]*?catch \{[\s\S]*?return[\s\S]*?\}/,
+    /response = await runWarpRequest\(selectedStrategy, signal => panelApi\.importAccountsZip\(form, signal\)\)[\s\S]*?catch \{[\s\S]*?return[\s\S]*?\}/,
   )
   assert.doesNotMatch(importBody, /console\.|throw\s/)
   assert.match(

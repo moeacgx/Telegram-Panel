@@ -2122,6 +2122,7 @@ public static class PanelAdminApiEndpoints
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await loginProxy.QuiesceExistingAccountAsync(loginId, phone, cancellationToken);
         }
         catch (Exception ex)
@@ -2140,11 +2141,14 @@ public static class PanelAdminApiEndpoints
         LoginResult result;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             result = await accountService.StartLoginAsync(
                 loginId,
                 phone,
                 proxyState.Resolution,
                 proxyState.Login!);
+            // 登录调用本身无法取消。页面已离开时，沿用下方清理流程回收尚未交付的登录会话。
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (IsLoginProxyInputError(ex))
         {
@@ -2261,10 +2265,12 @@ public static class PanelAdminApiEndpoints
         QrLoginResult result;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             result = await accountService.StartQrLoginAsync(
                 loginId,
                 proxyState.Resolution,
                 proxyState.Login!);
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch
         {

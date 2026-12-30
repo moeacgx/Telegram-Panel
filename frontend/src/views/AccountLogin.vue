@@ -31,6 +31,9 @@
           <el-radio-button value="global">全局设置</el-radio-button>
           <el-radio-button value="direct">直连（确认风险）</el-radio-button>
         </el-radio-group>
+        <div v-if="!proxyRouteLocked && (!proxyStrategy || proxyStrategy === 'warp_pool')" class="cell-sub" role="status">
+          {{ warpPoolHint }}
+        </div>
         <el-select
           v-if="proxyStrategy === 'existing'"
           v-model="proxyId"
@@ -47,6 +50,9 @@
             :disabled="!proxy.isEnabled"
           />
         </el-select>
+        <div v-if="proxyStrategy === 'existing' && proxyId && proxySelectionInvalid" class="login-proxy-notice warning">
+          所选代理当前不可用，请重新选择。
+        </div>
         <div v-if="!proxyStrategy" class="login-proxy-notice warning">
           为防止首个 Telegram 请求使用面板直连 IP，请明确选择已有代理或自动分配空闲 WARP。
         </div>
@@ -57,11 +63,11 @@
           仅在已配置全局代理时可用；未配置会在首次连接前拒绝，请改选已有代理、自动分配空闲 WARP 或明确直连。
         </div>
         <div v-else-if="proxyStrategy === 'warp_pool'" class="login-proxy-notice warning">
-          将独占分配一个已检测通过的空闲 WARP；不会创建新容器。当前可分配 {{ availableWarpPoolCount }} 个出口。
+          将独占分配一个已检测通过的空闲 WARP，不会创建新容器。
         </div>
-        <div v-if="proxyStrategy === 'warp_per_account'" class="login-proxy-notice warning">
-          <el-checkbox v-model="acceptWarpTerms" :disabled="proxyRouteLocked">我已阅读并接受</el-checkbox>
-          <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">Cloudflare WARP 条款</a>
+        <div v-if="waitingForWarp" class="login-proxy-notice warning" role="status">
+          正在准备登录，出口验证失败会自动重连。
+          <el-button link type="danger" @click="cancelWarpRequest">取消本次登录</el-button>
         </div>
       </section>
 
@@ -358,7 +364,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { panelApi } from '@/api/panel'
-import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import { useFirstConnectionProxies } from '@/utils/useFirstConnectionProxies'
+import { useWarpRequest } from '@/utils/useWarpRequest'
 import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import StoredAccountSelect from '@/components/StoredAccountSelect.vue'
 import type {
@@ -367,9 +374,7 @@ import type {
   AccountLoginResponse,
   AccountProxyStrategy,
   AccountQrLoginResponse,
-  OutboundProxy,
   TelegramDeviceProfile,
-  WgcfRuntimeStatus,
 } from '@/api/types'
 type LoginStep = 'phone' | 'code' | 'password' | 'done'
 type LoginMode = 'qr' | 'phone'
@@ -398,11 +403,9 @@ const phonePasswordLoading = ref(false)
 const phonePasswordSource = ref('')
 const savePhonePasswordToSystem = ref(false)
 const saveQrPasswordToSystem = ref(false)
-const proxies = ref<OutboundProxy[]>([])
 const proxyStrategy = ref<AccountProxyStrategy | ''>('')
 const proxyId = ref<number | null>(null)
-const warpStatus = ref<WgcfRuntimeStatus | null>(null)
-const acceptWarpTerms = ref(false)
+const { waitingForWarp, cancelWarpRequest, runWarpRequest } = useWarpRequest()
 const warpRequestId = ref('')
 const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const deviceProfileKey = ref('')
@@ -417,15 +420,14 @@ const modeOptions = [
 
 const activeLoginId = computed(() => (loginMode.value === 'qr' ? qrLoginId.value : loginId.value))
 const hasActiveLoginSession = computed(() => loginId.value > 0 || qrLoginId.value > 0)
-const selectableProxies = computed(() => proxies.value.filter((proxy) => canShareProxy(proxy, warpStatus.value)))
-const availableWarpPoolCount = computed(() => countAvailableWgcfPool(proxies.value, warpStatus.value))
+const proxyRouteLocked = computed(() => logging.value || hasActiveLoginSession.value)
+const { warpStatus, selectableProxies, availableWarpPoolCount, warpPoolHint } = useFirstConnectionProxies(proxyRouteLocked)
 const proxySelectionInvalid = computed(() =>
   !proxyStrategy.value
-  || (proxyStrategy.value === 'existing' && !proxyId.value)
+  || (proxyStrategy.value === 'existing' && !selectableProxies.value.some(proxy => proxy.id === proxyId.value))
   || (proxyStrategy.value === 'warp_pool' && availableWarpPoolCount.value === 0)
-  || (proxyStrategy.value === 'warp_per_account' && (!warpStatus.value?.available || !acceptWarpTerms.value)),
+  || (proxyStrategy.value === 'warp_per_account' && !warpStatus.value?.available),
 )
-const proxyRouteLocked = computed(() => logging.value || hasActiveLoginSession.value)
 const randomDeviceProfileSelected = computed(() => deviceProfileKey.value === 'random')
 const selectedDeviceProfile = computed(() => deviceProfiles.value.find((profile) => profile.key === deviceProfileKey.value))
 
@@ -479,7 +481,7 @@ function ensureProxySelected() {
     ElMessage.warning('请先明确选择本次登录首次连接使用的代理方式')
   } else {
     ElMessage.warning(proxyStrategy.value === 'warp_per_account'
-      ? !acceptWarpTerms.value ? '请先阅读并接受 Cloudflare WARP 条款' : warpStatus.value?.reason || '当前环境无法创建轻量 WARP'
+      ? warpStatus.value?.reason || '当前环境无法创建轻量 WARP'
       : proxyStrategy.value === 'warp_pool' ? '当前没有可自动分配的已有 WARP' : '请选择已有代理')
   }
   return false
@@ -491,27 +493,14 @@ function selectedProxyPayload() {
   return {
     proxyStrategy: strategy,
     proxyId: strategy === 'existing' ? proxyId.value : null,
-    acceptWarpTerms: strategy === 'warp_per_account' && acceptWarpTerms.value,
+    acceptWarpTerms: strategy === 'warp_per_account',
     warpRequestId: strategy === 'warp_per_account' ? warpRequestId.value : null,
-  }
-}
-
-async function loadLoginProxyOptions() {
-  proxies.value = await panelApi.proxies()
-}
-
-async function loadWarpStatus() {
-  try {
-    warpStatus.value = await panelApi.wgcfStatus()
-  } catch {
-    warpStatus.value = null
   }
 }
 
 watch([proxyStrategy, phone, deviceProfileKey, qrStoredAccountId], () => {
   if (!hasActiveLoginSession.value) warpRequestId.value = ''
 }, { flush: 'sync' })
-watch(proxyStrategy, () => { acceptWarpTerms.value = false }, { flush: 'sync' })
 
 async function next() {
   if (logging.value) return
@@ -524,13 +513,13 @@ async function next() {
         ElMessage.warning('请输入手机号（包含国家代码）')
         return
       }
-      const response = await panelApi.startAccountLogin({
+      const response = await runWarpRequest(proxyStrategy.value, signal => panelApi.startAccountLogin({
         phone: phone.value,
         loginId: loginId.value,
         deviceProfileKey: deviceProfileKey.value || null,
         ...selectedProxyPayload(),
-      })
-      await handleLoginResponse(response)
+      }, signal))
+      if (response) await handleLoginResponse(response)
       return
     }
 
@@ -603,12 +592,17 @@ async function startQrLogin() {
     qrStatus.value = 'pending'
     qrMessage.value = '正在生成二维码'
 
-    const response = await panelApi.startAccountQrLogin({
+    const response = await runWarpRequest(existingLoginId ? '' : proxyStrategy.value, signal => panelApi.startAccountQrLogin({
       loginId: existingLoginId || undefined,
       accountId: qrStoredAccountId.value || null,
       deviceProfileKey: qrStoredAccountId.value ? null : deviceProfileKey.value || null,
       ...selectedProxyPayload(),
-    })
+    }, signal))
+    if (!response) {
+      qrStatus.value = 'idle'
+      qrMessage.value = ''
+      return
+    }
     await handleQrResponse(response, generation)
   } finally {
     logging.value = false
@@ -920,13 +914,7 @@ onBeforeUnmount(() => {
   }
 })
 
-onMounted(async () => {
-  await Promise.allSettled([
-    loadTelegramApiStatus(),
-    loadLoginProxyOptions(),
-    loadWarpStatus(),
-  ])
-})
+onMounted(loadTelegramApiStatus)
 </script>
 
 <style scoped>
