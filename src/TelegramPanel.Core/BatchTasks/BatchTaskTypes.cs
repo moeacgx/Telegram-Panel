@@ -19,6 +19,7 @@ public static class BatchTaskTypes
     public const string ChannelInviteUsers = "channel_invite_users";
     public const string GroupInviteUsers = "group_invite_users";
     public const string ChannelGroupPrivateCreate = "channel_group_private_create";
+    public const string OpenApiCreate = "open_api_create";
     public const string ChannelGroupPublicize = "channel_group_publicize";
     public const string AutoChangeLoginEmail = "auto_change_login_email";
 

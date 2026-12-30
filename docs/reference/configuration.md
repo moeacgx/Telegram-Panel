@@ -1,5 +1,17 @@
 # 配置与数据目录
 
+## 系统设置入口
+
+在带分类标签的面板中，管理员可在「系统设置」顶部搜索设置名或字段名。点开一行，修改后点「保存修改」，刷新页面核对生效值。
+
+- **账号与同步** 管理在线模式、频道与群组同步、Bot 频道更新和账号状态复查。
+- **Telegram API** 管理内置官方 API 和自定义 API 池。
+- **任务与时区** 管理批量操作和面板时区。
+- **外部服务** 管理 Cloud Mail 和 AI 设置。
+- **系统维护** 提供修改密码、日志、存储桶备份和系统信息。展开「系统信息」可查看配置写入位置并清除缓存。
+
+找不到设置时可清空搜索并切换分类。保存后若数值与预期不符，请核对配置写入位置、文件权限和环境变量。需要恢复原值时，重新展开对应项，填回原值并保存。
+
 ## 在线模块仓库数据
 
 包含在线仓库功能的版本在模块根目录（`Modules:RootPath`，Docker 通常为 `/data/modules`）
@@ -20,6 +32,11 @@
 - WTelegramClient（MTProto）
 
 ## Docker 数据目录（强相关）
+
+v1.31.91 起提供独立验收示例 `docker/acceptance/issue190.compose.yml`，不与生产配置叠加。
+它仅使用 `TP_ACCEPTANCE_IMAGE` 指定不可变镜像摘要，固定回环端口 `18091`、专属数据目录、
+`image` 更新模式并关闭 Webhook 与出口巡检。此变量只供 Compose 插值，不是新的应用配置项。
+环境授权、数据目录前置条件、成功判据和回滚方式见[隔离验收部署](../deployment/isolated-acceptance.md)。
 
 `docker-compose.yml` 会把宿主机 `./docker-data` 挂载到容器 `/data`，核心文件包括：
 
@@ -42,17 +59,31 @@
 
 检测结果会持久化到数据库，避免刷新页面又变回“未检测”。
 
-## 清理废号（封禁/受限/未登录/session 失效）
+## 频道与群组管理入口
 
-在「账号列表」与「外置验证码链接」页面支持“清理废号”（多选批量）：
+在列表内创建和管理分类的版本中，登录后访问 `/ui/channels` 或 `/ui/groups`。追加 `?panel=create` 打开创建弹窗，追加 `?panel=categories` 打开分类抽屉。列表读取后移除 `panel`，保留 `accountId`、`embed` 等参数。
 
-- 会先执行 Telegram 状态检测（可选普通/深度）
-- 仅当判定为废号（封禁/受限/被冻结/需要 2FA/Session 失效或损坏）才会删除
-- `连接失败`、`请求超时`、`刷新失败`、`创建频道探测失败` 和 `无法获取账号资料` 属于不确定状态，不进入“只看废号”结果，也绝不会触发删除
-- 删除范围：数据库记录 + `*.session`（含常见备份/同名 json）
-- 若遇到 `*.session` 文件被占用，会先尝试从 `TelegramClientPool` 释放客户端并重试删除
+旧书签 `/ui/channels/create`、`/ui/groups/create` 直达创建弹窗，`/ui/channels/groups`、`/ui/groups/categories` 直达分类抽屉。若入口未打开，检查账号与分类请求是否成功。回退到旧面板后可继续用这些旧书签。
 
-另外，系统「账号列表」支持“一键清理所有废号”（扫描系统全部账号）。
+## 列表显示偏好
+
+带行内展开功能的版本沿用浏览器本地存储中的列偏好。账号、群组、频道和 Bot 频道分别使用 `telegram-panel.accounts.columns`、`telegram-panel.group.columns`、`telegram-panel.channel.columns`、`telegram-panel.bot-channels.columns`。每个值为勾选的字段名数组。自动折叠仅影响当前布局，关联 Bot 随频道名称显示。通过「显示列 → 恢复默认」可重置当前列表，刷新后应保留所选字段。
+
+<a id="account-cleanup"></a>
+
+## 清理废号（已确认封禁或注销）
+
+适用于基于 v1.31.91 的开发版。管理员登录后，在「账号列表 → 批量操作」选择复查范围。
+「已选」只检查已勾选的账号，「筛选」检查当前分类和搜索条件下的全部废号，
+「清理所有废号」会检查系统全部账号，包括筛选范围以外的账号。
+
+- 默认执行普通复查。需要检查创建频道能力时可勾选深度探测，该操作会创建并删除测试频道。
+- 只有本次复查确认账号已封禁或注销，并且清理前账号与结果仍匹配时，才会解绑代理、
+  删除账号记录以及对应的 `*.session`、常见备份和同名 JSON。会话文件被占用时会释放客户端并重试。
+- 网络或代理故障、限流、探测失败、账号受限、冻结、两步验证和 Session 问题都会跳过。
+  结果中可查看每个账号的保留原因。排查时先核对代理出口和登录状态，再用普通刷新复查。
+
+本次更新无需修改配置或迁移数据库。回滚到上一版会恢复旧的清理范围和判定规则。
 
 ## 配置项速查
 
@@ -68,10 +99,10 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 - `Telegram__Proxy__Username` / `Telegram__Proxy__Password`：SOCKS5 代理认证（可选）
 - `Telegram__Proxy__Secret`：MTProxy Secret（仅 `mtproto` 使用）
 - `Proxy__Egress__ProbeUrl`：普通代理、外部 WireGuard WARP 和 Resin 后台巡检使用的轻量探针 URL，默认 `https://208.67.222.222/`
-- `Proxy__Egress__MetadataUrl`：手动检测面板或代理出口元数据时使用的 URL，默认 `https://cloudflare.com/cdn-cgi/trace`
-- `Proxy__Egress__Maintenance__Enabled`：v1.31.44 起启用普通代理、外部 WireGuard WARP 和 Resin 出口健康巡检，默认开启
-- `Proxy__Egress__Maintenance__InitialDelaySeconds`：服务启动后首次巡检延迟，默认 30 秒
-- `Proxy__Egress__Maintenance__IntervalMinutes`：普通代理、外部 WireGuard WARP 和 Resin 巡检周期，默认 5 分钟
+- `Proxy__Egress__MetadataUrl`：手动检测和内置轻量 WARP 巡检使用的 URL，默认 `https://cloudflare.com/cdn-cgi/trace`
+- `Proxy__Egress__Maintenance__Enabled`：存量代理巡检开关，默认开启，同时控制已有轻量 WARP 的快速复检。显式创建和启用仍会完成出口验证
+- `Proxy__Egress__Maintenance__InitialDelaySeconds`：服务启动后首次全量巡检延迟，默认 30 秒。失败和待验证的轻量 WARP 可提前复检
+- `Proxy__Egress__Maintenance__IntervalMinutes`：各类代理每轮全量巡检结束到下一轮全量巡检的间隔，默认 5 分钟
 - `AdminAuth__CredentialsPath`：后台密码文件（默认 `/data/admin_auth.json`）
 
 ### 后台认证安全（v1.31.87 起）
@@ -86,7 +117,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 - 改密或改用户名轮换会话安全版本，其他浏览器会话失效，当前设置请求续发有效会话。旧版本 Cookie 升级后需重新登录。
 
 升级验收、失败排查、回滚见[后台认证安全](../developer/admin-auth-security.md)。
-- `Sync__AutoSyncEnabled`：账号创建的频道/群组自动同步（默认关闭）
+- `Sync__AutoSyncEnabled`：账号频道和群组数据自动同步（默认开启）
+- `TelegramStatus__AutoRefreshTransientFailures`：自动复查临时连接失败的账号（默认开启）
+- `Telegram__AccountOnlineMode`：全局账号在线模式，默认 `onDemand`，可选 `resident`。
 - `Telegram__BotAutoSyncEnabled`：Bot 频道自动同步（默认关闭）
 - `Telegram__WebhookEnabled`：Bot Webhook 模式开关（默认关闭，使用长轮询）
 - `Telegram__WebhookBaseUrl`：Webhook 公网 HTTPS 地址
@@ -100,7 +133,7 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 
 ### Telegram API 配置池
 
-`Telegram:OfficialApiEnabled` 控制内置 Telegram 官方 Android API（ApiId `6`）是否参与 API 池，默认 `true`。`Telegram:ApiId` / `Telegram:ApiHash` 只保留为兼容旧版本的单 API 字段；在新版系统设置保存时会被带入 `Telegram:ApiProfiles` 并清空旧字段。需要自建 API、隔离额度或分散新账号时，在「系统设置」里的 Telegram API 区块添加多个启用项，或手工配置：
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。`Telegram:OfficialApiEnabled` 控制内置 Android API（ID `6`）是否参与新账号分配，默认 `true`。在「系统设置 → Telegram API 池」为每个自建 API 选择申请时填写的平台。旧版单项使用 `Telegram:ApiId`、`Telegram:ApiHash` 和 `Telegram:ApiPlatform`，在新版设置中保存时一并转入 `Telegram:ApiProfiles`。下例使用模拟凭据。
 
 ```json
 {
@@ -109,24 +142,25 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
     "ApiId": 0,
     "ApiHash": "",
     "ApiProfiles": [
-      { "Name": "api-a", "ApiId": 123456, "ApiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Enabled": true, "Weight": 1, "Notes": "备用配置" },
-      { "Name": "api-b", "ApiId": 234567, "ApiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Enabled": true, "Weight": 1 }
+      { "Name": "桌面端", "ApiId": 123456, "ApiHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Platform": "desktop", "Enabled": true, "Weight": 1 },
+      { "Name": "手机端", "ApiId": 234567, "ApiHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Platform": "ios", "Enabled": true, "Weight": 1 }
     ]
   }
 }
 ```
 
-新手机号登录、二维码登录、Session 文件导入、StringSession 导入和纯 TData 导入会在启用池子中按顺序轮询；`Weight` 越大，该配置在轮询序列里出现次数越多。禁用项不会被分配。Telethon Zip 内自带 `api_id/api_hash` 的账号继续使用包内配置。已有账号操作优先使用账号表中保存的 `ApiId/ApiHash`；保存配置池不会迁移或改写已有账号。
+`Platform` 支持 `desktop`、`android`、`ios` 和 `macos`。`desktop` 默认选择 Windows，支持手选 Windows、Linux 和 macOS，`macos` 仅支持 macOS。已知 API `6`、`2040`、`2834` 分别固定为 Android、Desktop 和 macOS。自建 API 缺少平台时显示「待补选」。`unknown`、`web` 和 `other` 可保存，暂时跳过新账号轮询。
 
-如果关闭内置官方 API 且没有任何启用的自定义配置，新账号登录和不带 API 的导入会被视为 Telegram API 不可用。保存 Telegram API 设置会清理客户端缓存；正在使用旧 Session 的账号不会被批量改写，如需切换 API 请重新登录或重新导入对应账号。
+新账号手机号登录、扫码及普通导入按启用项的 `Weight` 轮询。没有可分配项时，启用内置 API 或补选自建 API 的申请平台。自带凭据的包按原 API 核对，允许使用已停用但已标注的平台配置。已有账号重登从本地读取原 API 与设备快照。
+
 ### Telegram 设备指纹画像
 
-适用版本：包含 `20260818090000_AddAccountDeviceProfileKey` 迁移的版本。通过侧栏「设备指纹」管理默认画像；面板内置四个可选画像：`android-default`、`ios-default`、`macos-default`、`windows-default`；也可在 `Telegram:DeviceProfiles` 中按同样字段覆盖或增加画像。
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。在侧栏「设备指纹」选择新账号默认画像。内置模板有 `android-default`、`ios-default`、`macos-default`、`linux-default` 和 `windows-default`，可通过 `Telegram:DeviceProfiles` 覆盖或添加模板。
 
 ```json
 {
   "Telegram": {
-    "DefaultDeviceProfileKey": "android-default",
+    "DefaultDeviceProfileKey": "auto",
     "DeviceProfiles": [
       {
         "Key": "android-default",
@@ -144,9 +178,9 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 }
 ```
 
-设备指纹页可保存默认画像；手动登录页、导入页和账号详情页可为单次登录/导入或单个账号选择画像，留空表示跟随系统默认。新手机号登录、二维码登录、Session/StringSession/TData 导入会把当时选定的 key 保存到账号；已有账号继续使用其已保存的 key。画像只控制 Telegram 客户端的 `app_version`、`device_model`、`system_version`、语言字段，不改变 API ID/Hash 或代理出口。
+`Telegram:DefaultDeviceProfileKey` 缺省为 `auto`（跟随 API 申请平台），`random` 在匹配的平台内首次随机选择一次。两者都是保留键。指定固定模板时，只有匹配其 `Family` 的 API 参与分配。自定义模板请填写准确的 `Family` 和 `SystemVersion`，例如 `ios` 与 `iOS 17.5`。账号创建后，`DeviceProfileKey` 记录来源，`DeviceProfileSnapshot` 固定连接时使用的 `device_model`、`system_version`、`app_version`、`system_lang_code` 和 `lang_code`。
 
-成功判据：刷新设备指纹页仍显示默认画像；手动登录和导入账号后账号详情显示所选画像；账号详情保存后重新打开仍显示所选画像；下一次客户端创建日志/Telegram 授权显示对应设备字段。失败时检查 key 是否启用、`appsettings.local.json` 权限和 `DeviceProfileKey` 数据库列；不要手工删除账号 Session。回滚到不含该迁移的版本前，先把账号画像改回默认并备份数据库；旧版会忽略该列，但需要按项目启动迁移兼容策略执行。
+在「账号详情」中记录五项参数。更改默认值、停用原模板、移动 Session 目录或重启后，重新打开详情应看到相同的值。新账号出现平台不匹配时，检查模板的 `Family` 和可用 API。已有账号提示快照损坏时，按[更新指南](../getting-started/update.md)恢复备份。
 
 ### 批量操作间隔与并发
 
@@ -178,7 +212,7 @@ Docker 下常用环境变量（见 `docker-compose.yml`）：
 
 ### 群聊活跃任务失败重试（v1.31.42 及以上）
 
-在 **系统设置 → 批量操作设置** 开启“失败自动重试”并设置最大重试次数后，
+在 **系统设置 → 任务与时区 → 批量操作** 开启“失败自动重试”并设置最大重试次数后，
 “用户群聊活跃”任务会进行有限次重试，只有全部尝试失败才把当前消息记为最终失败。
 适用范围包括连接取消或超时，以及 `CHANNEL_INVALID`、`PEER_ID_INVALID`、
 `CHAT_ID_INVALID` 等失效 peer；重试前会重建异常连接并重新解析目标，退避时间依次为
@@ -252,7 +286,7 @@ https://bucket.example.com/telegram-panel/tp-{timestamp}.zip?X-Amz-Signature=...
 - `Telegram:BotAutoSyncEnabled` / `Telegram:BotAutoSyncIntervalSeconds`：Bot 频道后台自动同步轮询开关/间隔
 - `ChannelAdminDefaults:Rights`：批量设置管理员的“默认权限”
 - `ChannelAdminPresets:Presets`：批量设置管理员的“用户名列表预设”（名称 -> usernames）
-- `ChannelInvitePresets:Presets`：批量邀请成员的“用户名列表预设”（名称 -> usernames）
+- `ChannelInvitePresets:Presets`：频道和群组共用的邀请名单。名称相同时覆盖原名单，用户名去掉开头的 `@` 后按大小写不敏感去重。
 
 ## 账号代理优先于全局代理
 
@@ -302,19 +336,34 @@ v1.31.83 起，内置轻量 WARP 可显式共享给多个账号或用作全局�
 - Docker 部署的配置文件位于宿主机 `docker-data/appsettings.local.json`。容器内的 `127.0.0.1` 指向容器自身；访问宿主机代理时应使用容器可访问的宿主机地址（Docker Desktop 通常可用 `host.docker.internal`），并确保代理监听地址和防火墙允许容器连接。
 - 手工编辑配置文件后应重启主程序；从后台保存时会自动重载并释放缓存客户端。
 
+<a id="proxy-egress-maintenance"></a>
+
 ## 代理出口巡检探针
 
 后台普通代理、外部 WireGuard WARP 和 Resin 巡检使用 `Proxy:Egress:ProbeUrl`，Docker 默认值为
 `TP_PROXY_EGRESS_PROBE_URL=https://208.67.222.222/`。该请求只用于确认出站 HTTP/SOCKS 链路仍可用，
 不会调用 Cloudflare Trace，也不会刷新出口 IP、地理位置或 WARP 状态。
-带 `ManagedWgcfProfile` 的内置轻量 WARP 不参加此巡检；其可分配状态只依据专用
-`warp=on` 检测，防止普通 HTTP 成功覆盖 WARP 验证。
 
-手动“检测面板出口/检测代理出口”仍使用 `Proxy:Egress:MetadataUrl`，默认
-`https://cloudflare.com/cdn-cgi/trace`，用于读取公网 IP、国家码和 `warp=` 状态。成功标准是后台
-巡检每 5 分钟只访问 ProbeUrl，而手动检测仍能刷新出口元数据；失败时先检查 ProbeUrl 是否可由面板
-容器访问、代理认证是否有效、Resin 控制面是否健康。回滚可设置
-`Proxy__Egress__Maintenance__Enabled=false` 停止后台巡检，或把 `Proxy__Egress__ProbeUrl` 改回默认值。
+v1.32.0 中，内置轻量 WARP 和手动检测都使用 `Proxy:Egress:MetadataUrl`，默认
+`https://cloudflare.com/cdn-cgi/trace`。轻量 WARP 要求返回公网 IP 和 `warp=on` 或
+`warp=plus`。存量出口连续失败时用轻量探针区分链路故障和检测服务异常，明确返回 `warp=off`
+或链路也不通才触发监听中出口的静默重连。重连后以再次检测的 IP 为准。
+
+v1.32.0 在两次全量巡检之间，每轮结束约 10 秒后只复检失败或等待首次验证的内置 WARP。
+一对一创建由原请求持有租约，每轮间隔 3 秒。首次验证中的全新独立出口复测失败后直接原位重连，
+直至获得验证通过的公网 IP。旧版已有失败记录且从未绑定、没有全局引用的空闲出口也适用此重连规则。
+以上间隔均另加探测、排队与重连耗时。健康出口仍按全量间隔检测。
+
+主 Compose 使用 `TP_PROXY_EGRESS_MAINTENANCE_ENABLED`、`TP_PROXY_EGRESS_MAINTENANCE_INITIAL_DELAY_SECONDS`
+和 `TP_PROXY_EGRESS_MAINTENANCE_INTERVAL_MINUTES`，默认分别为 `true`、`30` 和 `5`。
+检查代理行的最近检测时间是否推进。多行同时失败时先核对两个探针地址和容器网络，单行失败
+检查对应代理认证、运行器或 Resin 控制面。将巡检开关设为 `false` 并重启服务可关闭存量巡检。
+如需停止首次验证，在原页面取消一对一请求，或在代理管理中停止刚创建的空闲出口。
+
+v1.32.0 的 Telegram 运行中断线恢复由账号连接触发，独立于上述定时开关。内置专属 WARP
+优先使用空闲池中的不同 IP，候选通过 Trace 和实际 Telegram 目标验证后才换绑。无可用候选时
+原位重连，结果以实际 IP 为准。回退整个功能时保留持久卷并一起回退面板和运行器，已完成的
+换绑会保存在数据库中。如需恢复旧绑定，先验证旧出口可用，再通过账号代理设置换回。
 
 ## 外部 WireGuard WARP 端点
 
@@ -331,7 +380,10 @@ v1.31.83 起，内置轻量 WARP 可显式共享给多个账号或用作全局�
 - `meta.json` 记录注册尝试、期望启停、监听端口、原代理 ID 和恢复标识；`runtime.json`
   只记录进程/监听状态和时间。`status` 不报告实网连通性，出口仍以面板检测为准。
 
-工具默认资源限制为共享 512 MiB 内存、1 CPU、256 PIDs；没有配置数量与账号容量的换算保证。
+可选独立 `tools/wgcf-warp` 工具容器的 Compose 默认资源限制是共享 512 MiB 内存、1 CPU、256 PIDs；
+由监督器和该容器内的所有出口共同使用，不是逐出口配额，也不会自动应用到面板内置运行器。
+面板内置路径是否受限取决于部署者实际设置的容器或父级额度；仓库默认主 Compose 未声明这些限制。
+没有配置档案数量与账号容量的换算保证。
 失败排查先看运行器状态和面板检测，注册结果不明确时停止自动重试；回滚保留卷并恢复账号路由。
 
 外部 WireGuard WARP 不需要新增环境变量。运营方在面板外负责 WARP/WireGuard 注册、
@@ -349,6 +401,8 @@ v1.31.83 起，内置轻量 WARP 可显式共享给多个账号或用作全局�
 需要由运营方按原部署方式回滚。
 
 ## 轻量 WARP 配置与旧配置退役（v1.31.82）
+
+新版本的可选运行模板见[wireproxy 资源配置](#wireproxy-resource-template)。
 
 从 v1.31.81 起，所有新建 WARP 使用 Linux 主容器内置 wgcf＋wireproxy，固定 SOCKS5，
 无需开启 `Proxy:Warp:Enabled` 或挂载 Docker Socket。v1.31.82 已删除旧容器管理器、巡检和
@@ -370,15 +424,59 @@ v1.31.83 支持将内置轻量出口作为 `Telegram:Proxy` 的已有代理引�
 回滚至 v1.31.82 或更早版本前，先将受管共享及全局路由迁回其支持的路由，否则旧版会拒绝连接。
 保留新账号路由和注册材料备份；不能恢复迁移前数据库，以免账号重新引用已经删除的旧容器。
 
+<a id="wireproxy-resource-template"></a>
+
+## wireproxy 可选资源模板（ALHE-23，dev 待发布）
+
+适用于包含 ALHE-23 实现的版本；旧镜像不识别这些配置。面板在启动时读取，所有档案
+使用相同模板，不新增 UI/API 或数据库字段。默认均不覆盖，保留父环境和父 rlimit。
+
+| 面板配置键 | Docker 环境变量 | 独立工具全局参数 | 含义 |
+| --- | --- | --- | --- |
+| `WgcfWarp:Wireproxy:GoMaxProcs` | `WgcfWarp__Wireproxy__GoMaxProcs` | `--wireproxy-gomaxprocs` | 每个 wireproxy 的 `GOMAXPROCS`，Go 并行度 |
+| `WgcfWarp:Wireproxy:GoMemLimitMiB` | `WgcfWarp__Wireproxy__GoMemLimitMiB` | `--wireproxy-gomemlimit-mib` | 每个 wireproxy 的 `GOMEMLIMIT`，单位 MiB，Go 内存软目标 |
+| `WgcfWarp:Wireproxy:NoFile` | `WgcfWarp__Wireproxy__NoFile` | `--wireproxy-nofile` | Linux 子进程 NOFILE soft/hard fd 限制 |
+
+非空值须为 `1..2147483647` 的十进制整数；拒绝负数、小数、空白和带单位的字符串。
+面板空值按未设置处理；独立 CLI 使用省略参数表示未设置，显式空字符串会被拒绝。
+`NoFile` 还须不超过父 hard limit，且要求 Linux `resource.RLIMIT_NOFILE`。
+低值可能使解释器或 wireproxy 启动失败，应先在隔离环境选值，不能视作安全默认值。
+Go 参数不限制 wgcf 或 Python 监督器，也不构成 CPU／RSS 硬配额；fd 数不是连接数。
+工具 `check-resources` 可校验语法及父 hard limit；实际进程启动仍受系统其它约束影响。
+
+成功判据、故障排查和生效／回滚步骤见[部署与验收](../deployment/wgcf-wireproxy.md#wireproxy-soft-resources)。
+配置错误会阻止新建／启动并返回不可用原因，不静默忽略。移除覆盖并重启后恢复继承行为；
+不删除材料、不变更代理路由，不取消已有共享容器总额度。
+
 ## 计划任务随机延迟
 
 `ScheduledTasks:RandomDelaySeconds` 控制 Cron 计划任务下次运行时间的随机延迟，默认 `300` 秒，`0` 表示禁用，最大 `3600` 秒。该延迟会在创建、编辑、恢复、重算下次运行时间和每次自动触发后写入 `ScheduledTasks.NextRunAtUtc`；实际延迟不会越过下一次 Cron 窗口，例如每分钟任务最多延迟 59 秒。用途是把多个同 Cron 的任务错峰启动，避免整点同时创建大量批量任务。
 
 Docker 环境可设置 `ScheduledTasks__RandomDelaySeconds=300`。成功判据是创建多个 `0 * * * *` 计划任务后，列表里的“下次运行”分散在整点后的随机秒数/分钟内，而不是全部等于整点；回滚时把该值设为 `0` 并重启容器即可恢复精确 Cron 时间，无需数据库迁移。
 
+## 账号在线模式
+
+在「系统设置 → 账号与同步 → 账号在线模式」中设置。配置键为 `Telegram:AccountOnlineMode`。
+
+- `onDemand` 为默认值。业务操作按需连接并复用客户端。配置缺失或无法识别时也使用此模式。
+- `resident` 在面板服务运行期间为符合条件的用户账号维持连接，并按 Telegram 下发的周期续报在线。
+  账号必须已启用、所在分类允许参与操作且会话有效。该配置独立于 `Sync:AutoSyncEnabled` 和临时连接失败复查。
+
+面板保存到本地覆盖配置并立即重载，服务重启后沿用。切回 `onDemand` 即可回退，无需迁移数据库。
+保存后以重新打开设置页显示的模式为准。上报失败时按账号 ID 查询后台日志。
+
 ## 账号数据同步
 
-`Sync:AutoSyncEnabled` 控制后台账号频道/群组同步，`Sync:IntervalHours` 控制自动同步间隔（1～24 小时）。同步任务会在任务中心记录每个账号的进度和失败原因。
+带有账号在线模式的版本会在同步任务详情中保留预先跳过的账号及原因。
+任务配置中的 `skippedAccountCount` 为跳过总数，`skippedAccounts` 最多记录前 100 条。
+旧任务缺少总数时显示已保存的条数。停用账号和排除分类中的账号未进入候选范围。
+
+带有账号在线模式的版本默认开启以下两项。已有配置中明确保存的 `false` 仍然有效，升级时按各自的配置取值。
+
+- `Sync:AutoSyncEnabled` 控制频道和群组数据同步。`Sync:IntervalHours` 默认为 6，范围为 1～24 小时。可在任务中心查看同步进度和失败原因。
+- `TelegramStatus:AutoRefreshTransientFailures` 控制临时连接失败账号的复查。`TelegramStatus:AutoRefreshIntervalMinutes` 默认为 30，范围为 5～1440 分钟。
+
+若需关闭，在「系统设置 → 账号与同步」展开「频道与群组同步」或「账号状态复查」，关闭对应开关并保存，刷新页面核对。若显示与预期不符，检查本地覆盖配置与环境变量。
 
 同步期间单个 Telegram 请求被取消（例如代理瞬时中断或请求超时）只记录本次任务失败，不会把账号状态写成“Session 失效”；只有明确的 Session 错误或账号受限才会更新账号状态。需要重试时可在任务中心重新运行同步任务，或对账号执行状态刷新。
 

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -11,6 +12,7 @@ using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Data.Repositories;
+using TelegramPanel.Web.Api;
 using WTelegram;
 using Xunit;
 
@@ -324,6 +326,109 @@ public sealed class ProxyLifecycleRegressionTests
     }
 
     [Theory]
+    [InlineData("selected", false, false)]
+    [InlineData("filtered", false, false)]
+    [InlineData("all", false, false)]
+    [InlineData("selected", true, false)]
+    [InlineData("selected", true, true)]
+    public async Task 废号清理按本次复查决定是否保留账号代理和会话(string scope, bool banned, bool newerStatus)
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite("Data Source=:memory:").Options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        var proxy = NewProxy("waste-recheck");
+        var account = NewAccount(proxy);
+        // 使用格式有效的模拟凭据，让复查进入下方客户端模拟的 Telegram 响应分支。
+        account.ApiHash = "0123456789abcdef0123456789abcdef";
+        account.SessionPath = Path.Combine(Path.GetTempPath(), $"telegram-panel-waste-{Guid.NewGuid():N}.session");
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        await WasteAccountFixture.ConfirmBannedAsync(db, account);
+        if (newerStatus)
+        {
+            // 模拟另一个请求已写入较新的正常结果，当前上下文仍跟踪旧封禁记录。
+            var latest = DateTime.UtcNow.AddMinutes(1);
+            await db.Accounts.ExecuteUpdateAsync(setters => setters.SetProperty(a => a.TelegramStatusOk, true)
+                .SetProperty(a => a.TelegramStatusSummary, "正常").SetProperty(a => a.TelegramStatusCheckedAtUtc, latest));
+        }
+
+        var pool = new RecordingClientPool
+        {
+            ConnectionError = banned ? new TL.RpcException(401, "USER_DEACTIVATED_BAN")
+                : new IOException("代理连接失败，可能是 Session 失效")
+        };
+        var config = new ConfigurationBuilder().Build();
+        var paths = new SessionPathResolver(config);
+        var accounts = new AccountManagementService(new AccountRepository(db), new ChannelRepository(db),
+            new GroupRepository(db), pool, config, NullLogger<AccountManagementService>.Instance,
+            CreateProxyService(db, pool), paths);
+        var tools = new AccountTelegramToolsService(accounts, pool, config, null!,
+            NullLogger<AccountTelegramToolsService>.Instance, null!, paths, null!, null!);
+        try
+        {
+            await File.WriteAllTextAsync(account.SessionPath, "mock-session");
+            var response = await PanelAdminApiEndpoints.CleanupWasteAccountsAsync(
+                new CleanupWasteAccountsRequestDto(scope, [account.Id], null, null, false),
+                db, accounts, tools, CancellationToken.None);
+            var result = Assert.IsType<CleanupWasteResultDto>(((IValueHttpResult)response).Value);
+            Assert.Equal(0, result.Failed);
+            var item = Assert.Single(result.Items);
+            if (banned && !newerStatus)
+            {
+                Assert.Equal(1, result.Deleted);
+                Assert.Equal("已清理", item.Summary);
+                Assert.False(File.Exists(account.SessionPath));
+                Assert.Empty(await db.Accounts.ToListAsync());
+                return;
+            }
+
+            Assert.Equal(0, result.Deleted);
+            Assert.Equal(1, result.Skipped);
+            Assert.Equal("跳过", item.Summary);
+            Assert.Contains(newerStatus ? "复查结果已过期" : "连接失败", item.Error);
+            var preserved = await db.Accounts.AsNoTracking().SingleAsync();
+            Assert.Equal(newerStatus ? "正常" : "连接失败", preserved.TelegramStatusSummary);
+            Assert.True(preserved.IsActive);
+            Assert.Equal(proxy.Id, preserved.ProxyId);
+            Assert.Equal("mock-session", await File.ReadAllTextAsync(account.SessionPath));
+            Assert.Empty(await AccountRepository.FilterWaste(db.Accounts).ToListAsync());
+        }
+        finally
+        {
+            File.Delete(account.SessionPath);
+        }
+    }
+
+    [Fact]
+    public async Task 复查结果与账号不符或刚被正常状态覆盖时跳过解绑和删除()
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite("Data Source=:memory:").Options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        var account = NewAccount(NewProxy("waste-stale"));
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        var status = await WasteAccountFixture.ConfirmBannedAsync(db, account);
+        var pool = new RecordingClientPool();
+        var config = new ConfigurationBuilder().Build();
+        var service = new AccountManagementService(new AccountRepository(db), new ChannelRepository(db),
+            new GroupRepository(db), pool, config, NullLogger<AccountManagementService>.Instance,
+            CreateProxyService(db, pool), new SessionPathResolver(config));
+
+        var wrong = await service.TryPurgeWasteAccountAsync(account.Id + 1, status);
+        Assert.False(wrong.Deleted);
+        Assert.Contains("不一致", wrong.Reason);
+        await db.Accounts.ExecuteUpdateAsync(setters => setters
+            .SetProperty(a => a.TelegramStatusOk, true).SetProperty(a => a.TelegramStatusSummary, "正常"));
+        var changed = await service.TryPurgeWasteAccountAsync(account.Id, status);
+        Assert.False(changed.Deleted);
+        Assert.Empty(pool.RemovedAccountIds);
+        Assert.Equal("正常", (await db.Accounts.AsNoTracking().SingleAsync()).TelegramStatusSummary);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task 删除和废号清理在旧客户端无法断开时保留绑定并停用账号(bool purge)
@@ -358,8 +463,9 @@ public sealed class ProxyLifecycleRegressionTests
             proxyService,
             new SessionPathResolver(new ConfigurationBuilder().Build()));
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => purge
-            ? accountService.PurgeAccountAsync(account.Id)
+        var status = purge ? await WasteAccountFixture.ConfirmBannedAsync(db, account) : null;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => status != null
+            ? accountService.TryPurgeWasteAccountAsync(account.Id, status)
             : accountService.DeleteAccountAsync(account.Id));
 
         Assert.Contains("旧客户端仍在线", error.Message);
@@ -408,7 +514,7 @@ public sealed class ProxyLifecycleRegressionTests
             new SessionPathResolver(new ConfigurationBuilder().Build()));
 
         var deleteTask = purge
-            ? accountService.PurgeAccountAsync(account.Id)
+            ? accountService.TryPurgeWasteAccountAsync(account.Id, await WasteAccountFixture.ConfirmBannedAsync(db, account))
             : accountService.DeleteAccountAsync(account.Id);
         await repository.DeleteStarted.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -1026,6 +1132,7 @@ public sealed class ProxyLifecycleRegressionTests
         private readonly List<int> _removed = new();
 
         public IReadOnlyList<int> RemovedAccountIds => _removed;
+        public Exception? ConnectionError { get; init; }
         public Exception? StrictRemovalError { get; init; }
         public Func<int, Task>? OnStrictRemoveAsync { get; init; }
         public int ActiveClientCount => 0;
@@ -1038,7 +1145,7 @@ public sealed class ProxyLifecycleRegressionTests
             string? sessionKey = null,
             string? phoneNumber = null,
             long? userId = null) =>
-            throw new NotSupportedException();
+            throw ConnectionError ?? new NotSupportedException();
 
         public Client? GetClient(int accountId) => null;
 

@@ -61,7 +61,7 @@
       <div v-if="wgcfError || wgcfStatus?.reason" class="runtime-error" role="status">{{ wgcfError || wgcfStatus?.reason }}</div>
     </el-card>
 
-    <WgcfWarpPanel ref="wgcfWarpPanel" @changed="loadProxies(false)" @state="updateWgcfState" />
+    <WgcfWarpPanel ref="wgcfWarpPanel" @changed="loadProxies('quiet')" @state="updateWgcfState" />
     <ProxyBoundAccountsDialog ref="boundAccountsDialog" @changed="refreshBindings" />
     <el-dialog v-model="renameDialog.visible" title="重命名代理" width="min(440px, calc(100vw - 24px))"
       :close-on-click-modal="!renameDialog.saving" :close-on-press-escape="!renameDialog.saving" :show-close="!renameDialog.saving">
@@ -279,23 +279,25 @@
               :value="category.id"
             />
           </el-select>
-          <el-button
-            :icon="CollectionTag"
-            :disabled="selectedProxies.length === 0 || selectedProxies.some((proxy) => proxy.id <= 0)"
-            @click="openBatchCategory"
-          >
-            设置分类<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
-          </el-button>
-          <el-button
-            type="danger"
-            plain
-            :icon="Delete"
-            :loading="batchDeleting"
-            :disabled="selectedProxies.length === 0 || batchDeleting || loading"
-            @click="removeSelectedProxies"
-          >
-            批量删除<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
-          </el-button>
+          <el-dropdown trigger="click" placement="bottom-end" :disabled="batchDisabled">
+            <el-button type="primary" plain :disabled="batchDisabled" :loading="batchDeleting || batchTesting">
+              <template v-if="batchTesting">检测中 {{ testedCount }}/{{ testTotal }}</template>
+              <template v-else-if="batchDeleting">删除中</template>
+              <template v-else>
+                批量操作<span v-if="selectedProxies.length">（{{ selectedProxies.length }}）</span>
+                <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </template>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :icon="Connection" @click="testSelectedProxies">批量检测</el-dropdown-item>
+                <el-dropdown-item :icon="CollectionTag" :disabled="selectedProxies.some((proxy) => proxy.id <= 0)" @click="openBatchCategory">
+                  设置分类
+                </el-dropdown-item>
+                <el-dropdown-item divided :icon="Delete" class="batch-delete-item" @click="removeSelectedProxies">批量删除</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button :icon="FolderOpened" @click="openCategoryManager">管理分类</el-button>
         </div>
       </div>
@@ -346,7 +348,7 @@
         <el-table-column label="状态" min-width="150">
           <template #default="{ row }">
             <template v-if="row.wgcfProfile">
-              <el-tag :type="row.wgcfProfile.phase === 'failed' ? 'danger' : row.wgcfProfile.phase === 'ready' ? 'success' : 'info'" size="small">{{ wgcfPhaseLabel(row.wgcfProfile) }}</el-tag>
+              <el-tag :type="wgcfPhaseType(row.wgcfProfile)" size="small">{{ wgcfPhaseLabel(row.wgcfProfile) }}</el-tag>
               <div class="cell-sub">{{ wgcfRuntimeLabel(row.wgcfProfile.runtime) }}</div>
               <div class="cell-sub">{{ row.wgcfProfile.desired ? '期望运行' : '期望停止' }}</div>
             </template>
@@ -410,15 +412,15 @@
         </el-table-column>
         <el-table-column label="操作" width="104" align="center" fixed="right" class-name="proxy-actions-column">
           <template #default="{ row }">
-            <el-dropdown trigger="click" placement="bottom-end" :teleported="true">
-              <el-button class="proxy-menu-button" :aria-label="`操作：${row.name}`" :loading="row.wgcfProfile ? wgcfBusy(row.wgcfProfile) || deletingProfiles.has(row.managedWgcfProfile) : testingIds.has(row.id) || deletingIds.has(row.id)">操作<el-icon><ArrowDown /></el-icon></el-button>
+            <el-dropdown trigger="click" placement="bottom-end" :teleported="true" :persistent="false">
+              <el-button class="proxy-menu-button" :aria-label="`操作：${row.name}`" :loading="testingIds.has(row.id) || (row.wgcfProfile ? wgcfBusy(row.wgcfProfile) || deletingProfiles.has(row.managedWgcfProfile) : deletingIds.has(row.id))">操作<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown><el-dropdown-menu>
                 <el-dropdown-item :icon="Edit" :disabled="row.id <= 0 || renameDialog.saving || deletingIds.has(row.id) || deletingProfiles.has(row.managedWgcfProfile)" aria-label="重命名" @click="openRename(row)">重命名</el-dropdown-item>
                 <template v-if="row.wgcfProfile">
                   <el-dropdown-item v-if="row.wgcfProfile.phase === 'failed'" :icon="RefreshRight" :disabled="wgcfUnavailable(row.wgcfProfile)" aria-label="继续创建此出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'resume')"><div>继续创建此出口</div></el-dropdown-item>
                   <el-dropdown-item v-else-if="!row.wgcfProfile.desired" :icon="VideoPlay" :disabled="wgcfUnavailable(row.wgcfProfile) || !row.wgcfProfile.generated || row.wgcfProfile.phase === 'creating'" aria-label="启动出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'start')"><div>启动出口</div></el-dropdown-item>
                   <el-dropdown-item v-else :icon="SwitchButton" :disabled="wgcfUnavailable(row.wgcfProfile) || proxyIsUsed(row) || row.wgcfProfile.phase === 'creating'" aria-label="停止出口" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'stop')"><div>停止出口<small v-if="proxyIsUsed(row)" class="proxy-menu-reason">请先解绑账号，并停用或切换全局代理</small></div></el-dropdown-item>
-                  <el-dropdown-item :icon="Connection" :disabled="wgcfUnavailable(row.wgcfProfile) || !row.wgcfProfile.desired || row.wgcfProfile.runtime !== 'listening' || row.wgcfProfile.phase !== 'ready'" aria-label="检测出口 IP" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'test')"><div>检测出口 IP</div></el-dropdown-item>
+                  <el-dropdown-item :icon="Connection" :disabled="!!testSkipReason(row)" aria-label="检测出口 IP" @click="wgcfWarpPanel?.operate(row.wgcfProfile, 'test')"><div>检测出口 IP</div></el-dropdown-item>
                   <el-dropdown-item v-if="row.id > 0" :icon="User" aria-label="已绑定账号" @click="boundAccountsDialog?.open(row)">已绑定账号（{{ row.accountCount || 0 }}）</el-dropdown-item>
                   <el-dropdown-item :icon="CirclePlus" :disabled="wgcfUnavailable(row.wgcfProfile) || !wgcfWarpPanel?.canBind(row.wgcfProfile)" aria-label="添加绑定账号" @click="wgcfWarpPanel?.openBind(row.wgcfProfile)"><div>添加绑定账号</div></el-dropdown-item>
                   <el-dropdown-item divided :icon="Delete" :disabled="!!proxyDeleteReason(row)" aria-label="删除出口" @click="removeProxy(row)"><div>删除出口<small v-if="proxyDeleteReason(row)" class="proxy-menu-reason">{{ proxyDeleteReason(row) }}</small></div></el-dropdown-item>
@@ -452,6 +454,9 @@
           <el-empty :description="proxyRows.length ? '当前筛选下没有代理' : '暂无代理'" />
         </template>
       </el-table>
+      <el-alert v-if="!batchTesting && testFailures.length" title="以下代理检测失败或已跳过" type="warning" @close="testFailures = []">
+        <ul><li v-for="(failure, index) in testFailures" :key="index">{{ failure }}</li></ul>
+      </el-alert>
       <el-alert v-if="deleteFailures.length" title="以下代理未删除，请处理原因后重试" type="warning" :closable="false">
         <ul><li v-for="failure in deleteFailures" :key="failure">{{ failure }}</li></ul>
       </el-alert>
@@ -732,7 +737,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
@@ -752,6 +757,7 @@ import {
   VideoPlay,
 } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
+import { useLatestRequest, type RequestMode } from '@/utils/useLatestRequest'
 import { extractApiErrorMessage } from '@/api/client'
 import WgcfWarpPanel from '@/components/WgcfWarpPanel.vue'
 import ProxyBoundAccountsDialog from '@/components/ProxyBoundAccountsDialog.vue'
@@ -773,9 +779,9 @@ import type { ProxyTableRow } from '@/utils/proxyRows'
 import { formatTime } from '@/utils/format'
 import { ipVersionLabel, isWarpConnected, warpStatusLabel } from '@/utils/networkEgress'
 
-const loading = ref(false)
+const { loading, run: loadProxyList } = useLatestRequest()
 const egressLoading = ref(false)
-const proxies = ref<OutboundProxy[]>([])
+const proxies = shallowRef<OutboundProxy[]>([])
 const proxyCategories = ref<ProxyCategory[]>([])
 const usageFilter = ref<'all' | 'used' | 'unused'>('all')
 const categoryFilter = ref<number | 'all' | 'uncategorized'>('all')
@@ -786,7 +792,7 @@ const panelEgressError = ref('')
 const globalProxy = ref<GlobalProxySettings | null>(null)
 const globalProxyLoading = ref(false)
 const globalProxyError = ref('')
-const wgcfStatus = ref<WgcfRuntimeStatus | null>(null)
+const wgcfStatus = shallowRef<WgcfRuntimeStatus | null>(null)
 const wgcfError = ref('')
 const proxyCategoryLoading = ref(false)
 const testingIds = reactive(new Set<number>())
@@ -795,9 +801,13 @@ const deletingIds = reactive(new Set<number>())
 const deletingProfiles = reactive(new Set<string>())
 const deleteFailures = ref<string[]>([])
 const batchDeleting = ref(false)
+const batchTesting = ref(false)
+const testedCount = ref(0)
+const testTotal = ref(0)
+const testFailures = ref<string[]>([])
+const batchDisabled = computed(() => !selectedProxies.value.length || loading.value || batchDeleting.value || batchTesting.value)
 const AUTO_STATUS_REFRESH_MS = 30_000
 let autoStatusRefreshTimer: ReturnType<typeof setInterval> | null = null
-let proxyListOperationToken = 0
 let panelEgressOperationToken = 0
 let globalProxyOperationToken = 0
 let proxySaveOperationToken = 0
@@ -889,7 +899,7 @@ const importDialog = reactive({
 const wgcfWarpPanel = ref<InstanceType<typeof WgcfWarpPanel> | null>(null)
 const boundAccountsDialog = ref<InstanceType<typeof ProxyBoundAccountsDialog> | null>(null)
 async function refreshBindings() {
-  const results = await Promise.allSettled([loadProxies(false), wgcfWarpPanel.value?.loadStatus()])
+  const results = await Promise.allSettled([loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
   if (results.some((result) => result.status === 'rejected')) ElMessage.warning('账号绑定已处理，代理列表刷新失败，请手动刷新')
 }
 const lightweightWarpAvailable = computed(() => !!wgcfStatus.value?.available && !wgcfError.value)
@@ -1075,15 +1085,8 @@ function beforeImportDialogClose(done: DialogCloseDone) {
 }
 
 
-async function loadProxies(showLoading = true) {
-  const operationToken = ++proxyListOperationToken
-  if (showLoading) loading.value = true
-  try {
-    const result = await panelApi.proxies()
-    if (operationToken === proxyListOperationToken) proxies.value = result
-  } finally {
-    if (operationToken === proxyListOperationToken) loading.value = false
-  }
+async function loadProxies(mode: RequestMode = 'manual') {
+  await loadProxyList(panelApi.proxies, result => { proxies.value = result }, mode)
 }
 
 async function loadPanelEgress() {
@@ -1159,6 +1162,73 @@ async function saveBatchCategory() {
     selectedProxies.value = []
   } finally {
     batchCategoryDialog.saving = false
+  }
+}
+
+function testSkipReason(proxy: ProxyTableRow) {
+  if (proxy.kind === 'warp') return '旧出口待迁移'
+  if (proxy.protocol === 'mtproto') return 'MTProto 不支持出口 IP 检测'
+  if (proxy.id <= 0) return '出口尚未创建完成'
+  if (!proxy.isEnabled) return '已停用'
+  if (testingIds.has(proxy.id) || deletingIds.has(proxy.id)) return '正在操作'
+  if (proxy.managedWgcfProfile) {
+    const profile = proxy.wgcfProfile
+    if (!profile || wgcfUnavailable(profile) || !['ready', 'verifying'].includes(profile.phase) || !profile.desired || profile.runtime !== 'listening')
+      return '轻量出口尚未就绪'
+  }
+  return ''
+}
+
+async function testSelectedProxies() {
+  if (batchDisabled.value) return
+  const selected = [...selectedProxies.value]
+  testFailures.value = []
+  batchTesting.value = true
+  testedCount.value = 0
+  testTotal.value = selected.length
+  let passed = 0
+  let skipped = 0
+  try {
+    // 固定本次勾选范围，每批发送前重新读取状态，跳过等待期间已停用或移除的出口。
+    for (let offset = 0; offset < selected.length; offset += 4) {
+      const rows = new Map(proxyRows.value.map(row => [row.rowKey, row]))
+      const targets = new Map<number, string>()
+      for (const item of selected.slice(offset, offset + 4)) {
+        const current = rows.get(item.rowKey)
+        const reason = current ? testSkipReason(current) : '代理已移除'
+        if (!current || reason) {
+          testFailures.value.push(`${current?.name ?? item.name}：跳过，${reason}`)
+          skipped++
+          testedCount.value++
+        } else targets.set(current.id, current.name)
+      }
+      const batch = [...targets.keys()]
+      if (!batch.length) continue
+      batch.forEach(id => testingIds.add(id))
+      try {
+        const result = await panelApi.batchTestProxies(batch)
+        for (const item of result.items) {
+          if (item.success) passed++
+          else testFailures.value.push(`${targets.get(item.proxyId)}：${item.error || item.summary}`)
+        }
+      } catch {
+        for (const id of batch) testFailures.value.push(`${targets.get(id)}：未取得检测结果`)
+      } finally {
+        batch.forEach(id => testingIds.delete(id))
+        testedCount.value += batch.length
+      }
+    }
+    if (skipped === selected.length) {
+      ElMessage.warning('所选代理均已跳过，详情见列表下方')
+      return
+    }
+    const refreshed = await Promise.allSettled([loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
+    if (refreshed.some(result => result.status === 'rejected') || wgcfError.value)
+      ElMessage.warning('检测已完成，列表刷新失败，请刷新页面状态')
+    if (testFailures.value.length) ElMessage.warning(`通过 ${passed} 个，失败 ${selected.length - skipped - passed} 个，跳过 ${skipped} 个，详情见列表下方`)
+    else ElMessage.success(`已检测 ${passed} 个代理，全部通过`)
+  } finally {
+    batchTesting.value = false
   }
 }
 
@@ -1374,7 +1444,7 @@ async function saveGlobalProxy() {
     ElMessage.success(result.message || (payload.enabled ? '全局代理已保存' : '全局代理已停用'))
     globalProxyDialog.visible = false
     resetGlobalProxyDialog()
-    await Promise.allSettled([loadGlobalProxy(), loadProxies(false), wgcfWarpPanel.value?.loadStatus()])
+    await Promise.allSettled([loadGlobalProxy(), loadProxies('quiet'), wgcfWarpPanel.value?.loadStatus()])
   } finally {
     globalProxyDialog.saving = false
   }
@@ -1442,7 +1512,7 @@ async function saveRename() {
     if (!result.success) throw new Error(result.message || '重命名失败')
     renameDialog.visible = false
     ElMessage.success('代理名称已更新')
-    await Promise.allSettled([loadProxies(false), loadGlobalProxy(false), wgcfWarpPanel.value?.loadStatus()])
+    await Promise.allSettled([loadProxies('quiet'), loadGlobalProxy(false), wgcfWarpPanel.value?.loadStatus()])
   } catch (error) {
     const data = (error as { response?: { data?: unknown } })?.response?.data
     renameDialog.error = extractApiErrorMessage(data) || (error instanceof Error ? error.message : '重命名失败，请重试')
@@ -1668,6 +1738,12 @@ function wgcfUnavailable(profile: WgcfProfile) {
   return deletingProfiles.has(profile.profile) || (wgcfWarpPanel.value?.operationUnavailable(profile) ?? true)
 }
 
+function wgcfPhaseType(profile: WgcfProfile) {
+  if (profile.phase === 'failed') return 'danger'
+  if (profile.phase === 'verifying' || profile.testStatus === 'fail') return 'warning'
+  return profile.phase === 'ready' ? 'success' : 'info'
+}
+
 function wgcfBusy(profile: WgcfProfile) {
   return wgcfWarpPanel.value?.busyProfiles.has(profile.profile) ?? false
 }
@@ -1681,7 +1757,7 @@ onMounted(() => {
   autoStatusRefreshTimer = setInterval(() => {
     if (document.visibilityState !== 'visible'
       || deletingIds.size > 0) return
-    void loadProxies(false)
+    void loadProxies('poll').catch(() => undefined)
   }, AUTO_STATUS_REFRESH_MS)
 })
 
@@ -1693,6 +1769,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .proxy-menu-button { padding: 6px 10px; min-height: 32px; gap: 6px; }
+.batch-delete-item { color: var(--el-color-danger); }
 .proxy-menu-reason { display: block; max-width: 240px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .proxy-account-count { display: flex; width: 100%; min-width: 0; padding: 4px 0; white-space: normal; }
 .proxy-account-count :deep(span) { white-space: normal; overflow-wrap: anywhere; }

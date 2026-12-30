@@ -53,55 +53,15 @@ public interface ISessionImporter
 /// </summary>
 internal interface IDeferredSessionImporter
 {
+    Task<long> ReadLocalUserIdAsync(string sessionPath, int apiId, string apiHash);
+
     Task<ImportResult> ImportFromSessionFileDeferredAsync(
-        string filePath,
-        int apiId,
-        string apiHash,
-        long? userId = null,
-        string? phoneHint = null,
-        string? sessionKey = null,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default);
-    Task<ImportResult> ImportFromSessionFileDeferredAsync(
-        string filePath,
-        int apiId,
-        string apiHash,
-        long? userId,
-        string? phoneHint,
-        string? sessionKey,
-        ProxyConnectionOptions? proxy,
-        CancellationToken cancellationToken,
-        string? deviceProfileKey) =>
-        ImportFromSessionFileDeferredAsync(
-            filePath,
-            apiId,
-            apiHash,
-            userId,
-            phoneHint,
-            sessionKey,
-            proxy,
-            cancellationToken);
+        string filePath, TelegramLoginParameters login, string? sessionKey,
+        ProxyConnectionOptions? proxy, CancellationToken cancellationToken);
 
     Task<ImportResult> ImportFromStringSessionDeferredAsync(
-        string sessionString,
-        int apiId,
-        string apiHash,
-        ProxyConnectionOptions? proxy = null,
-        CancellationToken cancellationToken = default);
-
-    Task<ImportResult> ImportFromStringSessionDeferredAsync(
-        string sessionString,
-        int apiId,
-        string apiHash,
-        ProxyConnectionOptions? proxy,
-        CancellationToken cancellationToken,
-        string? deviceProfileKey) =>
-        ImportFromStringSessionDeferredAsync(
-            sessionString,
-            apiId,
-            apiHash,
-            proxy,
-            cancellationToken);
+        string sessionString, TelegramLoginParameters login,
+        ProxyConnectionOptions? proxy, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -126,4 +86,7 @@ public record ImportResult(
     /// 该句柄仅在核心服务内部流转，不属于公开 API 返回模型。
     /// </summary>
     internal AtomicSessionFileReplacement? PendingSessionReplacement { get; init; }
+
+    // 仅在导入验证与入库之间传递，避免保存时重新选择 API 或设备。
+    internal TelegramLoginParameters? Login { get; init; }
 }

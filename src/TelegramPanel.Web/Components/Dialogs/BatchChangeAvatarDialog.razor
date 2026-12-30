@@ -77,7 +77,7 @@
                         <MudTh>原因</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="账号">@context.Phone</MudTd>
+                        <MudTd DataLabel="账号"><AccountIdentity Account="context.Account" /></MudTd>
                         <MudTd DataLabel="头像来源">@context.Source</MudTd>
                         <MudTd DataLabel="结果">
                             <MudChip T="string" Size="Size.Small" Color="@(context.Success ? Color.Success : Color.Error)">
@@ -282,7 +282,7 @@
                 else
                     failed++;
 
-                results.Add(new ResultRow(account.DisplayPhone, source, ok, err));
+                results.Add(new ResultRow(account, source, ok, err));
                 StateHasChanged();
             }
 
@@ -312,5 +312,5 @@
         public string DisplayText => $"{Name}（{ReadMode}）";
     }
 
-    private sealed record ResultRow(string Phone, string Source, bool Success, string? Error);
+    private sealed record ResultRow(Account Account, string Source, bool Success, string? Error);
 }

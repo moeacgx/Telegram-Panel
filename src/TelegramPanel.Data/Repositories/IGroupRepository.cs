@@ -8,6 +8,7 @@ namespace TelegramPanel.Data.Repositories;
 public interface IGroupRepository : IRepository<Group>
 {
     Task<Group?> GetByTelegramIdAsync(long telegramId);
+    Task SaveProfileChangesAsync(Group group);
     Task<IEnumerable<Group>> GetByCreatorAccountAsync(int accountId);
     /// <summary>
     /// 一次性保存目标群组分类的绑定，避免逐条查询/提交导致请求超时。

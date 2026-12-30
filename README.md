@@ -12,6 +12,10 @@ backend, and a **Vue 3** management UI.
   <a href="https://t.me/vpsbbq"><img src="https://img.shields.io/badge/Telegram-NexHub_AI社区-blue?logo=telegram" alt="Telegram NexHub AI社区"></a>
 </p>
 
+> **Prefer the command line?** Try [telegram-agentcli](https://github.com/moeacgx/telegram-agentcli/),
+> a standalone Telegram CLI. After signing in, run `tg chats -u` to list unread chats.
+> You can also connect an AI agent via MCP or a Skill to manage multiple accounts.
+
 ## ✨ Current capabilities
 
 - 📥 **Account onboarding:** Telethon, TData, and StringSession import; Telethon and TData

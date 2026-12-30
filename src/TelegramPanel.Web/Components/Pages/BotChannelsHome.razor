@@ -23,7 +23,12 @@
             <MudSelectItem Value="0">全部机器人</MudSelectItem>
             @foreach (var b in bots)
             {
-                <MudSelectItem Value="@b.Id">@b.Name</MudSelectItem>
+                <MudSelectItem Value="@b.Id">
+                    <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                        <EntityAvatar Kind="bot" Id="b.Id" Name="@b.Name" Size="24" Version="@(b.Id == selectedBotId ? avatarSyncAt ?? b.LastSyncAt : b.LastSyncAt)" />
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@b.Name</span>
+                    </span>
+                </MudSelectItem>
             }
         </MudSelect>
 
@@ -43,7 +48,7 @@
                    Style="min-width: 160px; flex: 0 1 200px;" Disabled="@(bots.Count == 0)">
             <MudSelectItem Value="0">全部状态</MudSelectItem>
             <MudSelectItem Value="1">正常</MudSelectItem>
-            <MudSelectItem Value="2">异常</MudSelectItem>
+            <MudSelectItem Value="2">待复核</MudSelectItem>
             <MudSelectItem Value="3">未检测</MudSelectItem>
         </MudSelect>
 
@@ -119,7 +124,16 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="频道名称">
-                    <MudText Typo="Typo.body2"><strong>@context.Title</strong></MudText>
+                    <div class="d-flex align-center">
+                        <EntityAvatar Kind="bot-channel" Id="context.Id" Name="@context.Title" Size="38" Version="@(avatarSyncAt > context.SyncedAt ? avatarSyncAt : context.SyncedAt)" Class="mr-2" />
+                        <div>
+                            <MudText Typo="Typo.body2"><strong>@context.Title</strong></MudText>
+                            @if (context.DirectLink is { } link)
+                            {
+                                <MudLink Href="@link" Target="_blank" Typo="Typo.caption" rel="noopener noreferrer">@link</MudLink>
+                            }
+                        </div>
+                    </div>
                 </MudTd>
                 <MudTd DataLabel="用户名">
                     @if (!string.IsNullOrWhiteSpace(context.Username))
@@ -193,6 +207,7 @@
     private List<Bot> bots = new();
     private Bot? selectedBot;
     private int selectedBotId = 0;
+    private DateTime? avatarSyncAt;
 
     private bool loading = true;
     private List<BotChannelCategory> categories = new();
@@ -377,6 +392,7 @@
         try
         {
             var result = await BotTelegram.SyncBotChannelsAsync(selectedBotId, CancellationToken.None);
+            avatarSyncAt = DateTime.UtcNow;
             if (result.AppliedUpdates > 0 || result.RemovedStale > 0)
                 Snackbar.Add($"同步完成：应用更新 {result.AppliedUpdates} 条，清理失效 {result.RemovedStale} 个频道", Severity.Success);
             else
@@ -414,7 +430,7 @@
             else
             {
                 var msg = result.Failures.TryGetValue(channel.TelegramId, out var err) ? err : "检测失败";
-                Snackbar.Add($"频道“{channel.Title}”检测异常：{msg}", Severity.Warning);
+                Snackbar.Add($"频道“{channel.Title}”需复核：{msg}", Severity.Warning);
             }
 
             await ReloadTable();
@@ -442,7 +458,7 @@
 
         bool? ok = await DialogService.ShowMessageBox(
             "确认检测",
-            $"将检测 {selected.Count} 个频道的状态（发送一条探测消息并立即删除）。是否继续？",
+            $"将只读查询 {selected.Count} 个频道的资料和公开链接。是否继续？",
             yesText: "继续", cancelText: "取消");
 
         if (ok != true)
@@ -461,9 +477,9 @@
             else
             {
                 var first = result.Failures.FirstOrDefault();
-                var msg = $"检测完成：正常 {result.SuccessCount} 个，异常 {result.FailedCount} 个";
+                var msg = $"检测完成：正常 {result.SuccessCount} 个，需复核 {result.FailedCount} 个";
                 if (first.Key != 0)
-                    msg += $"（首个失败：{first.Value}）";
+                    msg += $"（首条提示：{first.Value}）";
                 Snackbar.Add(msg, Severity.Warning);
             }
 
@@ -1134,6 +1150,7 @@
         var parameters = new DialogParameters
         {
             ["BotId"] = selectedBotId,
+            ["ChannelId"] = channel.Id,
             ["ChannelTelegramId"] = channel.TelegramId
         };
         var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };
@@ -1148,7 +1165,7 @@
         return channel.ChannelStatusOk switch
         {
             true => "正常",
-            false => "异常",
+            false => channel.PublicLinkLost ? "疑似封禁" : "待复检",
             null => "未检测"
         };
     }
@@ -1158,7 +1175,7 @@
         return channel.ChannelStatusOk switch
         {
             true => Color.Success,
-            false => Color.Error,
+            false => Color.Warning,
             null => Color.Default
         };
     }
@@ -1172,8 +1189,9 @@
         if (channel.ChannelStatusOk == true)
             return $"最近检测：{checkedAt}";
 
-        var err = string.IsNullOrWhiteSpace(channel.ChannelStatusError) ? "未知错误" : channel.ChannelStatusError;
-        return $"最近检测：{checkedAt}；失败原因：{err}";
+        if (channel.PublicLinkLost)
+            return $"最近检测：{checkedAt}。{channel.StatusDescription}";
+        return $"旧版检测：{checkedAt}。{channel.ChannelStatusError}。请重新检测频道状态。";
     }
 
     private Task SelectAllFiltered()

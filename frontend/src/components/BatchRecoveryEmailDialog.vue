@@ -67,7 +67,10 @@
         <div class="failure-list-title">失败账号（实时）</div>
         <el-scrollbar max-height="190px">
           <div v-for="failure in failures" :key="`${failure.accountId}-${failure.summary}-${failure.error || ''}`" class="failure-item">
-            <div class="failure-item-title">账号 #{{ failure.accountId }} {{ failure.phone || '' }} · {{ failure.summary }}</div>
+            <div class="failure-item-title tg-identity compact">
+              <TelegramAvatar kind="account" :id="failure.accountId" :name="failure.phone || ''" :size="24" />
+              <span>账号 #{{ failure.accountId }} {{ failure.phone || '' }} · {{ failure.summary }}</span>
+            </div>
             <div class="failure-item-error">{{ failure.error || '未提供失败原因' }}</div>
           </div>
         </el-scrollbar>
@@ -92,6 +95,7 @@
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { panelApi } from '@/api/panel'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type { AccountBatchOperationResult, AccountOperationItem, BatchChangeRecoveryEmailRequest } from '@/api/types'
 
 const emit = defineEmits<{

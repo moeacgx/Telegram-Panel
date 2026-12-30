@@ -5,6 +5,7 @@ using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Proxy;
 using TelegramPanel.Core.Utils;
+using TelegramPanel.Data.Entities;
 using WTelegram;
 using AccountStatus = TelegramPanel.Core.Interfaces.AccountStatus;
 
@@ -19,10 +20,10 @@ public class AccountService : IAccountService
     private readonly ILogger<AccountService> _logger;
     private readonly IConfiguration _configuration;
 
-    // 临时存储登录状态（实际项目应该使用数据库或缓存）
-    private readonly Dictionary<int, string> _pendingLogins = new();
+    private sealed record PhoneLoginSession(TelegramApiCredentials Api, AtomicSessionFileReplacement? Replacement);
+
     private static readonly ConcurrentDictionary<int, QrLoginSession> QrLoginSessions = new();
-    private static readonly ConcurrentDictionary<int, TelegramApiCredentials> PendingLoginApis = new();
+    private static readonly ConcurrentDictionary<int, PhoneLoginSession> PhoneLoginSessions = new();
 
     public AccountService(ITelegramClientPool clientPool, ILogger<AccountService> logger, IConfiguration configuration)
     {
@@ -39,16 +40,25 @@ public class AccountService : IAccountService
         string? deviceProfileKey = null)
     {
         ArgumentNullException.ThrowIfNull(proxyResolution);
-        return StartLoginCoreAsync(accountId, phone, proxyResolution, apiCredentials, deviceProfileKey);
+        var normalizedPhone = NormalizePhoneForLogin(phone);
+        var device = TelegramDeviceBinding.Create(_configuration, apiCredentials, deviceProfileKey, normalizedPhone);
+        return StartLoginCoreAsync(accountId, normalizedPhone, proxyResolution,
+            new TelegramLoginParameters(apiCredentials, device, null, normalizedPhone), deferSave: false);
     }
 
-    private async Task<LoginResult> StartLoginCoreAsync(
+    public Task<LoginResult> StartLoginAsync(
         int accountId,
         string phone,
         AccountProxyResolution proxyOverride,
-        TelegramApiCredentials apiCredentials,
-        string? deviceProfileKey)
+        TelegramLoginParameters login) =>
+        StartLoginCoreAsync(accountId, NormalizePhoneForLogin(phone), proxyOverride, login, deferSave: true);
+
+    private async Task<LoginResult> StartLoginCoreAsync(
+        int accountId, string normalizedPhone, AccountProxyResolution proxyOverride,
+        TelegramLoginParameters login, bool deferSave)
     {
+        ArgumentNullException.ThrowIfNull(proxyOverride);
+        var apiCredentials = login.Api;
         if (!TelegramApiProfilePool.TryNormalizeCredentials(apiCredentials.ApiId, apiCredentials.ApiHash, out var apiHash, out var apiHashReason))
         {
             return new LoginResult(false, null, $"Telegram API 配置无效：{apiHashReason}");
@@ -57,49 +67,36 @@ public class AccountService : IAccountService
         var apiId = apiCredentials.ApiId;
         var sessionsPath = _configuration["Telegram:SessionsPath"] ?? "sessions";
         Directory.CreateDirectory(sessionsPath);
-        var normalizedPhone = NormalizePhoneForLogin(phone);
-        var sessionPath = Path.Combine(sessionsPath, $"{normalizedPhone}.session");
+        var target = Path.Combine(sessionsPath, $"{normalizedPhone}.session");
+        login = login with { Api = apiCredentials with { ApiHash = apiHash } };
+        var sessionPath = PreparePhoneSession(accountId, login, target, deferSave);
 
-        // 若已有旧的 SQLite 格式 session（Telethon/Pyrogram/Telegram Desktop 常见），会导致 WTelegramClient 直接读取失败，
-        // 这里先自动备份，确保“手机号登录”能顺利重新生成 WTelegram 的 session。
-        TryBackupSqliteSessionIfExists(sessionPath);
-
-        _logger.LogInformation("Starting login for phone {Phone}", normalizedPhone);
-
-        WTelegram.Client? client = null;
+        _logger.LogInformation("开始手机号登录，临时登录编号 {LoginId}", accountId);
 
         try
         {
-            try
-            {
-                client = await CreateLoginClientAsync();
-            }
-            catch (Exception ex) when (LooksLikeSessionApiMismatchOrCorrupted(ex))
-            {
-                // session 在创建 client 时也可能因为旧 ApiHash/密钥无法解密，这里同样自动备份后重建。
-                TryBackupCorruptedSessionIfExists(sessionPath);
-                await _clientPool.RemoveClientStrictAsync(accountId);
-
-                client = await CreateLoginClientAsync();
-            }
-
+            WTelegram.Client client;
             string result;
             try
             {
+                client = await CreateLoginClientAsync();
+                if (login.UserId > 0 && client.UserId > 0 && login.UserId != client.UserId)
+                    throw new InvalidOperationException("本地会话与原账号不匹配，已停止登录并保留原文件");
                 result = await client.Login(normalizedPhone);
             }
             catch (Exception ex) when (LooksLikeSessionApiMismatchOrCorrupted(ex))
             {
-                // session 与 ApiId/ApiHash 不匹配或损坏，备份后重新开始登录流程
-                TryBackupCorruptedSessionIfExists(sessionPath);
                 await _clientPool.RemoveClientStrictAsync(accountId);
+                if (deferSave)
+                    File.Delete(sessionPath); // 只清理本次候选文件，原会话仍在正式路径。
+                else
+                    TryBackupCorruptedSessionIfExists(sessionPath);
 
                 client = await CreateLoginClientAsync();
-
                 result = await client.Login(normalizedPhone);
             }
 
-            _logger.LogInformation("Login flow next step for {Phone}: {Step}", normalizedPhone, result);
+            _logger.LogInformation("临时登录编号 {LoginId} 已收到登录响应", accountId);
 
             var loginResult = result switch
             {
@@ -114,21 +111,16 @@ public class AccountService : IAccountService
 
             if (!loginResult.Success && string.IsNullOrWhiteSpace(loginResult.NextStep))
             {
-                try { await _clientPool.RemoveClientStrictAsync(accountId); } catch { }
+                try { await ReleaseClientStrictAsync(accountId); } catch { }
             }
 
-            if (loginResult.NextStep is "code" or "password")
-                PendingLoginApis[accountId] = new TelegramApiCredentials(apiId, apiHash, apiCredentials.ProfileName);
-            else
-                PendingLoginApis.TryRemove(accountId, out _);
             return loginResult;
         }
         catch (Exception ex)
         {
             try
             {
-                await _clientPool.RemoveClientStrictAsync(accountId);
-                PendingLoginApis.TryRemove(accountId, out _);
+                await ReleaseClientStrictAsync(accountId);
             }
             catch
             {
@@ -139,21 +131,54 @@ public class AccountService : IAccountService
                 // 不附带原始异常，避免人机验证挑战串进入宿主日志。
                 _logger.LogWarning("StartLogin requires official verification (accountId={AccountId}): {Hint}", accountId, hint);
             else
-                _logger.LogWarning(ex, "StartLogin failed for phone {Phone} (accountId={AccountId}): {Hint}", normalizedPhone, accountId, hint);
+                _logger.LogWarning(ex, "手机号登录失败，临时登录编号 {LoginId}：{Hint}", accountId, hint);
             return new LoginResult(false, null, hint);
         }
 
         Task<WTelegram.Client> CreateLoginClientAsync() =>
-            _clientPool.GetOrCreateClientAsync(
-                accountId,
-                apiId,
-                apiHash,
-                sessionPath,
-                apiHash,
-                normalizedPhone,
-                null,
-                proxyOverride,
-                deviceProfileKey);
+            _clientPool.GetOrCreateLoginClientAsync(accountId, login, sessionPath, normalizedPhone, proxyOverride);
+    }
+
+    internal string PreparePhoneSession(int loginId, TelegramLoginParameters login, string target, bool deferSave)
+    {
+        var replacement = deferSave ? AtomicSessionFileReplacement.Create(target) : null;
+        try
+        {
+            // 旧接口直接写入。面板重登只在副本上恢复已有授权，SQLite 由新授权成功后替换。
+            if (replacement == null)
+                TryBackupSqliteSessionIfExists(target);
+            else if (login.AccountId.HasValue)
+            {
+                // 早期导入的文件可能按上传文件名保存，不能根据手机号猜测原会话路径。
+                var original = string.IsNullOrWhiteSpace(login.OriginalSessionPath)
+                    ? target : new SessionPathResolver(_configuration).Resolve(login.OriginalSessionPath);
+                if (File.Exists(original) && !SessionDataConverter.LooksLikeSqliteSession(original))
+                    File.Copy(original, replacement.StagingPath);
+            }
+
+            if (!PhoneLoginSessions.TryAdd(loginId, new(login.Api, replacement)))
+                throw new InvalidOperationException("手机号登录正在进行，请先释放原登录会话");
+            return replacement?.StagingPath ?? target;
+        }
+        catch
+        {
+            replacement?.Dispose();
+            throw;
+        }
+    }
+
+    public async Task<Account> SavePhoneLoginAsync(int loginId, Func<Task<Account>> saveAccount)
+    {
+        // 等客户端写完并关闭文件，再将正式会话和账号记录一起提交。
+        await _clientPool.RemoveClientStrictAsync(loginId);
+        if (!PhoneLoginSessions.TryRemove(loginId, out var session) || session.Replacement == null)
+            throw new InvalidOperationException("手机号登录会话已失效，请重新登录");
+
+        using var replacement = session.Replacement;
+        replacement.Apply();
+        var account = await saveAccount();
+        replacement.Commit();
+        return account;
     }
 
     public Task<QrLoginResult> StartQrLoginAsync(
@@ -163,14 +188,20 @@ public class AccountService : IAccountService
         string? deviceProfileKey = null)
     {
         ArgumentNullException.ThrowIfNull(proxyResolution);
-        return StartQrLoginCoreAsync(loginId, proxyResolution, apiCredentials, deviceProfileKey);
+        var device = TelegramDeviceBinding.Create(_configuration, apiCredentials, deviceProfileKey);
+        return StartQrLoginCoreAsync(loginId, proxyResolution, apiCredentials, device.Profile, deferSave: false);
     }
+
+    public Task<QrLoginResult> StartQrLoginAsync(int loginId, AccountProxyResolution proxyResolution,
+        TelegramLoginParameters login) =>
+        StartQrLoginCoreAsync(loginId, proxyResolution, login.Api, login.Device.Profile, deferSave: true);
 
     private async Task<QrLoginResult> StartQrLoginCoreAsync(
         int loginId,
         AccountProxyResolution proxyOverride,
         TelegramApiCredentials apiCredentials,
-        string? deviceProfileKey)
+        TelegramClientDeviceProfile deviceProfile,
+        bool deferSave)
     {
         if (loginId <= 0)
             loginId = Random.Shared.Next(1, int.MaxValue);
@@ -187,7 +218,7 @@ public class AccountService : IAccountService
         await CancelQrLoginStrictAsync(loginId);
 
         var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        var session = new QrLoginSession(loginId, tempPath, apiId, apiHash, cts, deviceProfileKey);
+        var session = new QrLoginSession(loginId, tempPath, apiId, apiHash, cts, deferSave);
         if (!QrLoginSessions.TryAdd(loginId, session))
         {
             cts.Dispose();
@@ -203,7 +234,7 @@ public class AccountService : IAccountService
                 apiHash,
                 session.WaitForPassword,
                 proxyOverride,
-                session.DeviceProfileKey);
+                deviceProfile);
             session.LoginTask = RunQrLoginAsync(session);
 
             for (var i = 0; i < 40; i++)
@@ -221,7 +252,7 @@ public class AccountService : IAccountService
         }
         catch (Exception ex)
         {
-            await CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+            await CleanupQrLoginSessionStrictAsync(loginId);
             _logger.LogWarning(ex, "Start QR login failed (loginId={LoginId})", loginId);
             return new QrLoginResult(false, loginId, "failed", BuildFriendlyQrLoginError(ex));
         }
@@ -243,7 +274,7 @@ public class AccountService : IAccountService
 
         if (session.Status is "failed" or "expired")
         {
-            await CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+            await CleanupQrLoginSessionStrictAsync(loginId);
             return session.ToResult();
         }
 
@@ -251,7 +282,7 @@ public class AccountService : IAccountService
         {
             session.Status = "expired";
             session.Message = "二维码已过期，请重新生成";
-            await CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+            await CleanupQrLoginSessionStrictAsync(loginId);
             return session.ToResult();
         }
 
@@ -298,7 +329,7 @@ public class AccountService : IAccountService
 
         if (session.Status is "failed" or "expired")
         {
-            await CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+            await CleanupQrLoginSessionStrictAsync(loginId);
             return session.ToResult();
         }
 
@@ -307,17 +338,17 @@ public class AccountService : IAccountService
 
     public Task CancelQrLoginAsync(int loginId)
     {
-        return CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+        return CleanupQrLoginSessionStrictAsync(loginId);
     }
 
     public Task CancelQrLoginStrictAsync(int loginId)
     {
-        return CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: true);
+        return CleanupQrLoginSessionStrictAsync(loginId);
     }
 
     public Task ReleaseCompletedQrLoginAsync(int loginId)
     {
-        return CleanupQrLoginSessionStrictAsync(loginId, deleteSessionFile: false);
+        return CleanupQrLoginSessionStrictAsync(loginId);
     }
 
     private static string BuildFriendlyStartLoginError(Exception ex)
@@ -383,7 +414,7 @@ public class AccountService : IAccountService
             if (!File.Exists(fullPath))
                 return;
 
-            if (!LooksLikeSqliteSession(fullPath))
+            if (!SessionDataConverter.LooksLikeSqliteSession(fullPath))
                 return;
 
             var dir = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
@@ -417,23 +448,6 @@ public class AccountService : IAccountService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to backup corrupted session: {SessionPath}", sessionPath);
-        }
-    }
-
-    private static bool LooksLikeSqliteSession(string filePath)
-    {
-        try
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> header = stackalloc byte[16];
-            var read = fs.Read(header);
-            if (read < 15) return false;
-            var text = System.Text.Encoding.ASCII.GetString(header[..15]);
-            return string.Equals(text, "SQLite format 3", StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
         }
     }
 
@@ -505,14 +519,16 @@ public class AccountService : IAccountService
 
     public async Task ReleaseClientAsync(int accountId)
     {
-        PendingLoginApis.TryRemove(accountId, out _);
         await _clientPool.RemoveClientAsync(accountId);
+        if (_clientPool.GetClient(accountId) == null && PhoneLoginSessions.TryRemove(accountId, out var session))
+            session.Replacement?.Dispose();
     }
 
     public async Task ReleaseClientStrictAsync(int accountId)
     {
-        PendingLoginApis.TryRemove(accountId, out _);
         await _clientPool.RemoveClientStrictAsync(accountId);
+        if (PhoneLoginSessions.TryRemove(accountId, out var session))
+            session.Replacement?.Dispose();
     }
 
     private async Task RunQrLoginAsync(QrLoginSession session)
@@ -618,6 +634,10 @@ public class AccountService : IAccountService
                 session.Client = null;
             }
 
+            // 面板先核对选中的账号，匹配后由 SaveQrLoginAsync 连同账号记录一起提交。
+            if (session.DeferSave)
+                return;
+
             try
             {
                 if (File.Exists(session.TempSessionPath))
@@ -636,8 +656,31 @@ public class AccountService : IAccountService
                     session.LoginId);
                 return;
             }
+        }
+        finally
+        {
+            session.LifecycleLock.Release();
+        }
+    }
 
-            session.KeepTempSession = true;
+    public async Task<Account> SaveQrLoginAsync(int loginId, Func<Task<Account>> saveAccount)
+    {
+        if (!QrLoginSessions.TryGetValue(loginId, out var session) || session.Account?.Phone == null)
+            throw new InvalidOperationException("扫码登录已失效，请重新生成二维码");
+
+        await session.LifecycleLock.WaitAsync();
+        try
+        {
+            if (!session.DeferSave || session.Client != null || !File.Exists(session.TempSessionPath))
+                throw new InvalidOperationException("扫码登录会话尚未就绪或已保存");
+            var phone = PhoneNumberFormatter.NormalizeToDigits(session.Account.Phone);
+            var path = Path.Combine(_configuration["Telegram:SessionsPath"] ?? "sessions", $"{phone}.session");
+            using var replacement = AtomicSessionFileReplacement.Create(path);
+            File.Move(session.TempSessionPath, replacement.StagingPath);
+            replacement.Apply();
+            var account = await saveAccount();
+            replacement.Commit();
+            return account;
         }
         finally
         {
@@ -652,7 +695,7 @@ public class AccountService : IAccountService
         string sessionKey,
         Func<string>? passwordProvider,
         AccountProxyResolution proxyOverride,
-        string? deviceProfileKey = null)
+        TelegramClientDeviceProfile deviceProfile)
     {
         ArgumentNullException.ThrowIfNull(proxyOverride);
         var accountProxy = proxyOverride.Proxy
@@ -660,7 +703,6 @@ public class AccountService : IAccountService
                                ? throw new InvalidOperationException(
                                    "全局代理路由未在首次连接前解析，已阻止降级为直连")
                                : null);
-        var deviceProfile = TelegramDeviceProfileCatalog.ResolveClientProfile(_configuration, apiId, deviceProfileKey, $"{apiId}:{sessionPath}");
 
         string Config(string what)
         {
@@ -684,9 +726,7 @@ public class AccountService : IAccountService
         return client;
     }
 
-    private async Task CleanupQrLoginSessionStrictAsync(
-        int loginId,
-        bool deleteSessionFile)
+    private async Task CleanupQrLoginSessionStrictAsync(int loginId)
     {
         if (!QrLoginSessions.TryGetValue(loginId, out var session))
             return;
@@ -736,8 +776,7 @@ public class AccountService : IAccountService
                 return;
 
             session.Cancellation.Dispose();
-            if (deleteSessionFile && !session.KeepTempSession)
-                TryDeleteFile(session.TempSessionPath);
+            TryDeleteFile(session.TempSessionPath);
         }
         finally
         {
@@ -747,8 +786,8 @@ public class AccountService : IAccountService
 
     private static TelegramApiCredentials GetPendingLoginApi(int accountId)
     {
-        if (PendingLoginApis.TryGetValue(accountId, out var credentials))
-            return credentials;
+        if (PhoneLoginSessions.TryGetValue(accountId, out var session))
+            return session.Api;
 
         return new TelegramApiCredentials(0, string.Empty);
     }
@@ -834,14 +873,14 @@ public class AccountService : IAccountService
 
     private sealed class QrLoginSession
     {
-        public QrLoginSession(int loginId, string tempSessionPath, int apiId, string apiHash, CancellationTokenSource cancellation, string? deviceProfileKey)
+        public QrLoginSession(int loginId, string tempSessionPath, int apiId, string apiHash, CancellationTokenSource cancellation, bool deferSave)
         {
             LoginId = loginId;
             TempSessionPath = tempSessionPath;
             ApiId = apiId;
             ApiHash = apiHash;
             Cancellation = cancellation;
-            DeviceProfileKey = deviceProfileKey;
+            DeferSave = deferSave;
             ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(5);
         }
 
@@ -849,7 +888,7 @@ public class AccountService : IAccountService
         public string TempSessionPath { get; }
         public int ApiId { get; }
         public string ApiHash { get; }
-        public string? DeviceProfileKey { get; }
+        public bool DeferSave { get; }
         public CancellationTokenSource Cancellation { get; }
         public SemaphoreSlim LifecycleLock { get; } = new(1, 1);
         public WTelegram.Client? Client { get; set; }
@@ -859,7 +898,6 @@ public class AccountService : IAccountService
         public string? QrLoginUrl { get; set; }
         public DateTimeOffset ExpiresAtUtc { get; set; }
         public AccountInfo? Account { get; set; }
-        public bool KeepTempSession { get; set; }
         private readonly object _passwordLock = new();
         private TaskCompletionSource<string>? _passwordWaiter;
 

@@ -1,4 +1,4 @@
-﻿@namespace TelegramPanel.Web.Components.Dialogs
+@namespace TelegramPanel.Web.Components.Dialogs
 @inject ChannelManagementService ChannelManagement
 @inject ISnackbar Snackbar
 @using TelegramPanel.Data.Entities
@@ -30,7 +30,12 @@
                             <MudTh>最后同步</MudTh>
                         </HeaderContent>
                         <RowTemplate>
-                            <MudTd DataLabel="频道名称">@context.Channel.Title</MudTd>
+                            <MudTd DataLabel="频道名称">
+                                <div class="d-flex align-center">
+                                    <EntityAvatar Kind="channel" Id="context.Channel.Id" Name="@context.Channel.Title" Size="24" Version="context.Channel.SyncedAt" Class="mr-2" />
+                                    <span>@context.Channel.Title</span>
+                                </div>
+                            </MudTd>
                             <MudTd DataLabel="用户名">@FormatUsername(context.Channel.Username)</MudTd>
                             <MudTd DataLabel="角色">
                                 <MudChip T="string" Size="Size.Small" Color="@GetRoleColor(context)">@GetRoleLabel(context)</MudChip>
@@ -112,4 +117,3 @@
         MudDialog.Close();
     }
 }
-

@@ -54,9 +54,11 @@
                 <MudDivider />
                 <MudText Typo="Typo.body2">进度：@done / @total（失败：@failed）</MudText>
                 <MudProgressLinear Value="@Progress" Color="Color.Primary" />
-                @if (!string.IsNullOrWhiteSpace(currentHint))
+                @if (currentAccount != null)
                 {
-                    <MudText Typo="Typo.caption" Class="mud-text-secondary">@currentHint</MudText>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                        <AccountIdentity Account="currentAccount" /> → @currentTarget
+                    </MudText>
                 }
             }
         </MudStack>
@@ -86,7 +88,8 @@
     private int total;
     private int done;
     private int failed;
-    private string? currentHint;
+    private Account? currentAccount;
+    private string? currentTarget;
     private CancellationTokenSource? _cts;
     private readonly Random _rand = new();
 
@@ -177,7 +180,7 @@
         total = membershipTotal + botTotal;
         done = 0;
         failed = 0;
-        currentHint = null;
+        currentAccount = null;
         _cts = new CancellationTokenSource();
 
         var failures = new List<string>();
@@ -192,7 +195,8 @@
                     {
                         _cts.Token.ThrowIfCancellationRequested();
 
-                        currentHint = $"{a.DisplayPhone} => {target.Raw}";
+                        currentAccount = a;
+                        currentTarget = target.Raw;
                         StateHasChanged();
 
                         (bool Success, string? Error, string? Title) result;
@@ -225,7 +229,8 @@
                     {
                         _cts.Token.ThrowIfCancellationRequested();
 
-                        currentHint = $"{a.DisplayPhone} => {botTarget.Raw}";
+                        currentAccount = a;
+                        currentTarget = botTarget.Raw;
                         StateHasChanged();
 
                         (bool Success, string? Error, string? BotUsername) result;
@@ -285,7 +290,7 @@
         finally
         {
             running = false;
-            currentHint = null;
+            currentAccount = null;
             _cts?.Dispose();
             _cts = null;
             StateHasChanged();

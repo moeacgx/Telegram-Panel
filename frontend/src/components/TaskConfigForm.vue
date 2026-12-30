@@ -27,6 +27,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.userChatActive.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts(forms.userChatActive.accountNumbersText)" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -208,6 +209,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.privateCreate.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts(forms.privateCreate.accountNumbersText)" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -291,6 +293,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.publicize.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts(forms.publicize.accountNumbersText)" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -442,6 +445,7 @@
         <el-col v-else :xs="24" :sm="16">
           <el-form-item label="账号编号">
             <el-input v-model="forms.autoLoginEmail.accountNumbersText" type="textarea" :rows="2" :placeholder="accountNumbersPlaceholder" />
+            <SelectedAccountAvatars :accounts="selectedOperationAccounts(forms.autoLoginEmail.accountNumbersText)" />
             <div class="form-hint no-offset">账号编号是账号列表里的「编号」，删除账号后可复用。</div>
           </el-form-item>
         </el-col>
@@ -501,11 +505,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, reactive, ref, shallowRef, watch } from 'vue'
 import { ElButton, ElCol, ElFormItem, ElInputNumber, ElOption, ElRadioButton, ElRadioGroup, ElRow, ElSelect, ElText, ElUpload, ElMessage } from 'element-plus'
 import type { UploadFile } from 'element-plus'
 import { panelApi } from '@/api/panel'
-import type { AccountCategory, DataDictionary, OperationAccount, SimpleCategory } from '@/api/types'
+import SelectedAccountAvatars from './SelectedAccountAvatars.vue'
+import type { AccountCategory, DataDictionarySummary, OperationAccount, SimpleCategory } from '@/api/types'
 
 type AvatarSource = 'none' | 'fixed' | 'dictionary'
 type AccountSourceMode = 'category' | 'number'
@@ -541,10 +546,22 @@ const accountNumbersPlaceholder = '可选：每行一个，或用英文逗号、
 
 const loading = ref(false)
 const accountCategories = ref<AccountCategory[]>([])
-const operationAccounts = ref<OperationAccount[]>([])
+const operationAccounts = shallowRef<OperationAccount[]>([])
+const accountIndex = computed(() => {
+  const byNumber = new Map<number, OperationAccount>()
+  const categoryCounts = new Map<number, number>()
+  for (const account of operationAccounts.value) {
+    if (!account.isActive) continue
+    byNumber.set(account.displayNumber, account)
+    if (account.categoryId) {
+      categoryCounts.set(account.categoryId, (categoryCounts.get(account.categoryId) || 0) + 1)
+    }
+  }
+  return { byNumber, categoryCounts }
+})
 const channelGroups = ref<SimpleCategory[]>([])
 const groupCategories = ref<SimpleCategory[]>([])
-const dictionaries = ref<DataDictionary[]>([])
+const dictionaries = shallowRef<DataDictionarySummary[]>([])
 const selectableAiModels = ref<string[]>([])
 const globalDefaultAiModel = ref('')
 
@@ -571,14 +588,14 @@ const forms = reactive({
 
 const textDictionaryNames = computed(() =>
   dictionaries.value
-    .filter((x) => x.isEnabled && x.type === 'text' && x.enabledItemCount > 0)
+    .filter((x) => x.type === 'text')
     .map((x) => x.name)
     .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')),
 )
 
 const imageDictionaryNames = computed(() =>
   dictionaries.value
-    .filter((x) => x.isEnabled && x.type === 'image' && x.enabledItemCount > 0)
+    .filter((x) => x.type === 'image')
     .map((x) => x.name)
     .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')),
 )
@@ -599,32 +616,50 @@ const globalAiModelLabel = computed(() => {
   return model ? `使用全局默认（${model}）` : '使用全局默认（未配置）'
 })
 
-onMounted(loadMetadata)
+const availableTextDictionaries = computed(() => new Set(textDictionaryNames.value.map(name => name.toLowerCase())))
+const metadataError = ref('')
+let metadataVersion = 0
 
 watch(
   () => [props.taskType, props.initialConfigJson],
   () => {
     resetForms()
     applyInitialConfig()
-    pushDraft()
+    void loadMetadata()
   },
   { immediate: true },
 )
 
-watch(forms, pushDraft, { deep: true })
+watch(() => {
+  switch (props.taskType) {
+    case 'user_chat_active': return forms.userChatActive
+    case 'channel_group_private_create': return forms.privateCreate
+    case 'channel_group_publicize': return forms.publicize
+    case 'fragment_username_monitor': return forms.fragmentUsername
+    case 'auto_change_login_email': return forms.autoLoginEmail
+  }
+}, pushDraft, { deep: true })
 
 async function loadMetadata() {
+  const version = ++metadataVersion
+  const type = props.taskType
+  const automation = type === 'channel_group_private_create' || type === 'channel_group_publicize'
+  const monitor = type === 'fragment_username_monitor'
+  const chat = type === 'user_chat_active'
+  const email = type === 'auto_change_login_email'
   loading.value = true
+  metadataError.value = ''
   pushDraft()
   try {
-    const [categories, accounts, cGroups, gCategories, dicts, settings] = await Promise.all([
-      panelApi.accountCategories(),
-      panelApi.operationAccounts(),
-      panelApi.channelGroups(),
-      panelApi.groupCategories(),
-      panelApi.dictionaries(),
-      panelApi.settings(),
+    const [categories, accounts, cGroups, gCategories, dicts, defaults] = await Promise.all([
+      monitor ? [] : panelApi.accountCategories(),
+      monitor ? [] : panelApi.operationAccounts(),
+      automation || monitor ? panelApi.channelGroups() : [],
+      automation ? panelApi.groupCategories() : [],
+      automation || chat ? panelApi.dictionarySummaries(true) : [],
+      email || chat ? panelApi.taskDefaults() : null,
     ])
+    if (version !== metadataVersion) return
     accountCategories.value = categories
       .filter((x) => !x.excludeFromOperations)
       .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
@@ -632,15 +667,21 @@ async function loadMetadata() {
     channelGroups.value = cGroups
     groupCategories.value = gCategories
     dictionaries.value = dicts
-    selectableAiModels.value = Array.from(new Set(settings.ai.presetModels.map((x) => x.trim()).filter(Boolean)))
-    globalDefaultAiModel.value = settings.ai.defaultModel || ''
-    applyAiModelSelection(forms.userChatActive.aiModel)
-    if (!forms.autoLoginEmail.domain.trim()) {
-      forms.autoLoginEmail.domain = normalizeEmailDomains(settings.cloudMail.domain || '').join('\n')
+    if (chat && defaults) {
+      selectableAiModels.value = Array.from(new Set(defaults.aiPresetModels.map(x => x.trim()).filter(Boolean)))
+      globalDefaultAiModel.value = defaults.aiDefaultModel
+      applyAiModelSelection(forms.userChatActive.aiModel)
     }
+    if (email && defaults && !forms.autoLoginEmail.domain.trim()) {
+      forms.autoLoginEmail.domain = normalizeEmailDomains(defaults.cloudMailDomain).join('\n')
+    }
+  } catch {
+    if (version === metadataVersion) metadataError.value = '配置项读取失败，请重新打开表单'
   } finally {
-    loading.value = false
-    pushDraft()
+    if (version === metadataVersion) {
+      loading.value = false
+      pushDraft()
+    }
   }
 }
 
@@ -791,6 +832,8 @@ function pushDraft() {
   try {
     if (loading.value) {
       next = invalidDraft('配置加载中')
+    } else if (metadataError.value) {
+      next = invalidDraft(metadataError.value)
     } else if (props.taskType === 'user_chat_active') {
       next = buildUserChatActiveDraft()
     } else if (props.taskType === 'channel_group_private_create') {
@@ -1106,8 +1149,7 @@ function validateAccountSource(mode: AccountSourceMode, categoryIds: number[], s
   }
 
   if (accountNumbers.length === 0) throw new Error('请填写账号编号')
-  const availableNumbers = new Set(operationAccounts.value.filter((x) => x.isActive).map((x) => x.displayNumber))
-  const missing = accountNumbers.filter((x) => !availableNumbers.has(x))
+  const missing = accountNumbers.filter((x) => !accountIndex.value.byNumber.has(x))
   if (missing.length > 0) throw new Error(`账号编号不存在或不可操作：${missing.map((x) => `#${x}`).join('、')}`)
 }
 
@@ -1118,20 +1160,18 @@ function resolveInitialAccountSourceMode(value: unknown, categoryIds: number[], 
 
 
 function automationTotal(categoryIds: number[], accountNumbers: number[], perAccountBatchSize: number) {
-  return Math.max(0, selectedOperationAccounts(categoryIds, accountNumbers).length * Math.max(1, perAccountBatchSize))
+  // 表单一次只使用一种账号来源，分类和编号已分别去重并校验。
+  const count = categoryIds.length
+    ? categoryIds.reduce((sum, id) => sum + (accountIndex.value.categoryCounts.get(id) || 0), 0)
+    : accountNumbers.length
+  return count * Math.max(1, perAccountBatchSize)
 }
 
-function selectedOperationAccounts(categoryIds: number[], accountNumbers: number[]) {
-  const categorySet = new Set(categoryIds)
-  const numberSet = new Set(accountNumbers)
-  const accounts = new Map<number, OperationAccount>()
-  for (const account of operationAccounts.value) {
-    if (!account.isActive) continue
-    if ((account.categoryId && categorySet.has(account.categoryId)) || numberSet.has(account.displayNumber)) {
-      accounts.set(account.id, account)
-    }
-  }
-  return Array.from(accounts.values())
+function selectedOperationAccounts(text: string) {
+  const index = accountIndex.value.byNumber
+  return parseAccountNumbers(text).sort((a, b) => a - b)
+    .map(number => index.get(number))
+    .filter((account): account is OperationAccount => account !== undefined)
 }
 
 function resolveAiModel() {
@@ -1369,7 +1409,7 @@ function normalizeUserChatActiveMessageRules(rules: UserChatActiveMessageRuleFor
 }
 
 function validateUserChatActiveTargetDictionaries(targets: string[]) {
-  const available = new Set(textDictionaryNames.value.map((x) => x.toLowerCase()))
+  const available = availableTextDictionaries.value
   for (const target of targets) {
     const tokenName = extractSingleDictionaryTokenName(target)
     if (!tokenName) continue
@@ -1379,7 +1419,7 @@ function validateUserChatActiveTargetDictionaries(targets: string[]) {
 }
 
 function validateUserChatActiveForwardSourceDictionaries(sourceUrls: string[]) {
-  const available = new Set(textDictionaryNames.value.map((x) => x.toLowerCase()))
+  const available = availableTextDictionaries.value
   for (const sourceUrl of sourceUrls) {
     const tokenName = extractSingleDictionaryTokenName(sourceUrl)
     if (!tokenName) continue

@@ -210,8 +210,11 @@ public sealed class GroupAdminKickPersistenceTests
         }
     }
 
-    private sealed class StubGroupService : IGroupService
+    internal sealed class StubGroupService : IGroupService
     {
+        public List<(string? Title, string? About)> ProfileUpdates { get; } = [];
+        public List<(bool IsPublic, string? Username)> VisibilityUpdates { get; } = [];
+        public int CreatedGroups { get; private set; }
         public GroupAdminRemovalResult Result { get; init; } = new(false, false, false, false, "未设置结果");
         public int? LastAccountId { get; private set; }
         public long? LastGroupId { get; private set; }
@@ -219,12 +222,18 @@ public sealed class GroupAdminKickPersistenceTests
 
         public Task<List<GroupInfo>> GetOwnedGroupsAsync(int accountId) => throw new NotSupportedException();
         public Task<GroupInfo> CreateGroupAsync(int accountId, string title, string about, bool isPublic = false, string? username = null) => throw new NotSupportedException();
-        public Task<GroupInfo> CreatePrivateGroupAsync(int accountId, string title, string about) => throw new NotSupportedException();
+        public Task<GroupInfo> CreatePrivateGroupAsync(int accountId, string title, string about)
+        {
+            CreatedGroups++;
+            return Task.FromResult(new GroupInfo { TelegramId = 3007, Title = title, About = about, CreatorAccountId = accountId });
+        }
         public Task<List<GroupInfo>> GetVisibleGroupsAsync(int accountId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<GroupInfo?> GetGroupInfoAsync(int accountId, long groupId) => throw new NotSupportedException();
         public Task<InviteResult> InviteUserAsync(int accountId, long groupId, string username) => throw new NotSupportedException();
         public Task<List<InviteResult>> BatchInviteUsersAsync(int accountId, long groupId, List<string> usernames, int delayMs = 2000) => throw new NotSupportedException();
         public Task<bool> SetAdminAsync(int accountId, long groupId, string username, AdminRights rights, string title = "Admin") => throw new NotSupportedException();
+        public Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long groupId, string username, AdminRights? rights, string? title)
+            => Task.FromResult(new AdminGrant(AdminRights.InviteUsers, "实际头衔"));
         public Task<List<SetAdminResult>> BatchSetAdminsAsync(int accountId, long groupId, List<AdminRequest> requests) => throw new NotSupportedException();
         public Task<bool> KickUserAsync(int accountId, long groupId, string username, bool permanentBan = false) => throw new NotSupportedException();
         public Task<bool> KickUserByUserIdAsync(int accountId, long groupId, long userId, bool permanentBan = false) => throw new NotSupportedException();
@@ -246,8 +255,16 @@ public sealed class GroupAdminKickPersistenceTests
         public Task<bool> TransferOwnershipAsync(int accountId, long groupId, string targetUsername, string password) => throw new NotSupportedException();
         public Task<string> ExportJoinLinkAsync(int accountId, long groupId) => throw new NotSupportedException();
         public Task<List<ChannelAdminInfo>> GetAdminsAsync(int accountId, long groupId) => throw new NotSupportedException();
-        public Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string title, string? about) => throw new NotSupportedException();
-        public Task<bool> SetGroupVisibilityAsync(int accountId, long groupId, bool isPublic, string? username = null) => throw new NotSupportedException();
+        public Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string? title, string? about)
+        {
+            ProfileUpdates.Add((title, about));
+            return Task.FromResult(true);
+        }
+        public Task<bool> SetGroupVisibilityAsync(int accountId, long groupId, bool isPublic, string? username = null)
+        {
+            VisibilityUpdates.Add((isPublic, username));
+            return Task.FromResult(true);
+        }
         public Task<bool> SetGroupPhotoAsync(int accountId, long groupId, Stream fileStream, string fileName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

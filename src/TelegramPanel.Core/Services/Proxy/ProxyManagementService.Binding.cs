@@ -419,7 +419,7 @@ public sealed partial class ProxyManagementService
                 account.UseGlobalProxy = useGlobalProxy;
                 account.IsActive = activationStates[account.Id];
             }
-            if (targetProxy != null && targetProxy.FirstBoundAtUtc == null)
+            if (accounts.Count > 0 && targetProxy != null && targetProxy.FirstBoundAtUtc == null)
                 targetProxy.FirstBoundAtUtc = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
 

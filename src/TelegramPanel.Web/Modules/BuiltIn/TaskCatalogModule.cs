@@ -128,6 +128,17 @@ public sealed class TaskCatalogModule : ITelegramPanelModule, IModuleTaskProvide
         yield return new ModuleTaskDefinition
         {
             Category = "user",
+            TaskType = BatchTaskTypes.OpenApiCreate,
+            DisplayName = "开放接口创建频道或群组",
+            Description = "使用令牌指定的账号按时创建一个私密频道或群组。",
+            Icon = Icons.Material.Filled.AddCircle,
+            TaskCenter = new ModuleTaskCenterCapabilities { CanPause = true, CanResume = true },
+            Order = 131
+        };
+
+        yield return new ModuleTaskDefinition
+        {
+            Category = "user",
             TaskType = BatchTaskTypes.ChannelGroupPublicize,
             DisplayName = "私密频道/群组公开化",
             Description = "从系统创建的私密频道/群组中按分类挑选候选对象，批量设置标题、描述、用户名与头像后公开。",

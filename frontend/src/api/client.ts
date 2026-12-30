@@ -10,7 +10,9 @@ export const api = axios.create({
 // 每次获取当前身份的令牌，避免登录或修改用户名后复用旧身份令牌。
 api.interceptors.request.use(async (config) => {
   const protectedPaths = ['/auth/login', '/settings/password', '/settings/username']
-  if (config.method?.toLowerCase() === 'post' && protectedPaths.includes(config.url || '')) {
+  const path = config.url || ''
+  const manageTokens = path === '/access-tokens' || path.startsWith('/access-tokens/')
+  if (config.method?.toLowerCase() === 'post' && (protectedPaths.includes(path) || manageTokens)) {
     const response = await api.get<{ token: string }>('/auth/csrf')
     config.headers.set('X-TelegramPanel-CSRF', response.data.token)
   }
@@ -46,6 +48,7 @@ export function extractApiErrorMessage(data: unknown): string {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
+    if (axios.isCancel(err)) return Promise.reject(err)
     if (err?.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
       window.location.href = '/ui/admin/password'
       return Promise.reject(err)
@@ -57,8 +60,8 @@ api.interceptors.response.use(
 
     const message = extractApiErrorMessage(err?.response?.data) || err?.message
     const code = err?.response?.data?.code
-    // 需要用户确认的风控响应由业务页面弹窗处理，不重复显示全局错误提示。
-    if (message && code !== 'ACCOUNT_RISK_CONFIRMATION_REQUIRED') ElMessage.error(message)
+    // 后台轮询和由业务页面处理的风控响应不弹全局提示。
+    if (message && !err?.config?.silent && code !== 'ACCOUNT_RISK_CONFIRMATION_REQUIRED') ElMessage.error(message)
     return Promise.reject(err)
   },
 )

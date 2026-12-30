@@ -45,6 +45,20 @@ public sealed class ProxyApiValidationTests
     }
 
     [Fact]
+    public async Task 代理列表只读取绑定数并保留运行状态()
+    {
+        await using var fixture = await WarpProxyFixture.CreateAsync();
+        fixture.Db.Accounts.Add(new Account { Phone = "12345", ApiHash = "test", SessionPath = "test.session", ProxyId = fixture.ProxyId });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var result = await ProxyApiEndpoints.ListAsync("used", null, fixture.Service, default);
+        var row = Assert.Single(Assert.IsAssignableFrom<IEnumerable<ProxyDto>>(((IValueHttpResult)result).Value));
+        Assert.Equal(1, row.AccountCount);
+        Assert.Equal(1, row.UsageCount);
+        Assert.Equal("active", row.WarpRuntimeStatus);
+    }
+
+    [Fact]
     public async Task 代理列表非法使用状态返回四百()
     {
         await using var fixture = await WarpProxyFixture.CreateAsync();

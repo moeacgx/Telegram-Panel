@@ -58,7 +58,7 @@
         </el-table-column>
         <el-table-column label="操作" width="112" fixed="right">
           <template #default="{ row }">
-            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown">
+            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown" :persistent="false">
               <el-button size="small" :icon="MoreFilled" aria-label="操作">操作</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -122,7 +122,7 @@
         </el-table-column>
         <el-table-column label="操作" width="112" fixed="right">
           <template #default="{ row }">
-            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown">
+            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown" :persistent="false">
               <el-button size="small" :icon="MoreFilled" aria-label="操作">操作</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -189,7 +189,7 @@
         </el-table-column>
         <el-table-column label="操作" width="112" fixed="right">
           <template #default="{ row }">
-            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown">
+            <el-dropdown trigger="click" placement="bottom-end" class="task-action-dropdown" :persistent="false">
               <el-button size="small" :icon="MoreFilled" aria-label="操作">操作</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -497,23 +497,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { ElMessage, ElMessageBox, ElSkeleton } from 'element-plus'
 import { CircleCloseFilled, CirclePlus, CopyDocument, Delete, Edit, InfoFilled, MoreFilled, Refresh, RefreshRight, VideoPause, VideoPlay } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { panelApi } from '@/api/panel'
 import type { BatchTask, ScheduledTask, TaskDefinition } from '@/api/types'
 import StatusTag from '@/components/StatusTag.vue'
-import TaskConfigForm, { type TaskConfigDraft } from '@/components/TaskConfigForm.vue'
-import DirectMessagingTaskConfigForm from '@/components/DirectMessagingTaskConfigForm.vue'
+import type { TaskConfigDraft } from '@/components/TaskConfigForm.vue'
+import { useLatestRequest, type RequestMode } from '@/utils/useLatestRequest'
 import { formatTime, taskProgress } from '@/utils/format'
 import { useMediaQuery } from '@/utils/useMediaQuery'
 
-const loading = ref(false)
+const TaskConfigForm = defineAsyncComponent({
+  loader: () => import('@/components/TaskConfigForm.vue'),
+  loadingComponent: ElSkeleton,
+})
+const DirectMessagingTaskConfigForm = defineAsyncComponent({
+  loader: () => import('@/components/DirectMessagingTaskConfigForm.vue'),
+  loadingComponent: ElSkeleton,
+})
+const { loading, run: loadTasks } = useLatestRequest()
 const router = useRouter()
-const tasks = ref<BatchTask[]>([])
+const tasks = shallowRef<BatchTask[]>([])
 const scheduledTasks = ref<ScheduledTask[]>([])
-const definitions = ref<TaskDefinition[]>([])
+const definitions = shallowRef<TaskDefinition[]>([])
+const definitionsByType = computed(() => new Map(definitions.value.map(definition => [definition.taskType, definition])))
 const timeZoneId = ref('')
 const taskLoadCount = ref(50)
 const filterCategory = ref('all')
@@ -522,7 +531,6 @@ const historyPage = ref(1)
 const historyPageSize = ref(50)
 const hasLoaded = ref(false)
 let timer: number | undefined
-let loadPromise: Promise<void> | null = null
 const isTaskDialogCompact = useMediaQuery('(max-width: 640px)')
 
 const needsAutoRefresh = computed(() =>
@@ -614,7 +622,7 @@ const creatableDefinitions = computed(() =>
     .sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-Hans-CN')),
 )
 
-const currentCreateDefinition = computed(() => definitions.value.find((x) => x.taskType === createDialog.value.form.taskType))
+const currentCreateDefinition = computed(() => taskDefinition(createDialog.value.form.taskType))
 const currentCreateTarget = computed(() => {
   const definition = currentCreateDefinition.value
   if (createDialog.value.sourceTaskId > 0) return ''
@@ -655,7 +663,7 @@ watch(historyTasks, () => {
 })
 
 function taskDefinition(type: string) {
-  return definitions.value.find((x) => x.taskType === type)
+  return definitionsByType.value.get(type)
 }
 
 function taskName(type: string) {
@@ -752,26 +760,14 @@ function canCopyDefinition(taskType: string) {
   return !!taskType.trim() && !!taskDefinition(taskType)
 }
 
-async function load(options: { silent?: boolean } = {}) {
-  const showLoading = !options.silent
-  if (showLoading) loading.value = true
-  if (!loadPromise) {
-    loadPromise = (async () => {
-      const data = await panelApi.tasks(taskLoadCount.value)
-      tasks.value = data.tasks
-      scheduledTasks.value = data.scheduledTasks
-      definitions.value = data.definitions
-      timeZoneId.value = data.timeZoneId || ''
-      hasLoaded.value = true
-    })().finally(() => {
-      loadPromise = null
-    })
-  }
-  try {
-    await loadPromise
-  } finally {
-    if (showLoading) loading.value = false
-  }
+function load(mode?: RequestMode) {
+  return loadTasks(signal => panelApi.tasks(taskLoadCount.value, signal), data => {
+    tasks.value = data.tasks
+    scheduledTasks.value = data.scheduledTasks
+    definitions.value = data.definitions
+    timeZoneId.value = data.timeZoneId || ''
+    hasLoaded.value = true
+  }, mode)
 }
 
 function openCreateDialog() {
@@ -1514,6 +1510,17 @@ function buildAccountSyncDetails(obj: Record<string, any>) {
     }))
     if (obj.failures.length > 80) lines.push(`... 仅展示最后 80 项（共 ${obj.failures.length} 项）`)
   }
+  if (Array.isArray(obj.skippedAccounts) && obj.skippedAccounts.length > 0) {
+    const count = obj.skippedAccountCount ?? obj.skippedAccounts.length
+    lines.push(`跳过 ${count} 个账号`)
+    for (const item of obj.skippedAccounts) {
+      const accountId = item?.AccountId ?? item?.accountId ?? '-'
+      const phone = item?.Phone ?? item?.phone ?? '-'
+      const reason = item?.Reason ?? item?.reason ?? '会话不可用'
+      lines.push(`账号 #${accountId} ${phone}（${reason}）`)
+    }
+    if (count > obj.skippedAccounts.length) lines.push(`仅保留前 ${obj.skippedAccounts.length} 条跳过记录`)
+  }
   if (obj.error) lines.push(`错误: ${formatConfigValue(obj.error)}`)
   return lines
 }
@@ -1926,7 +1933,7 @@ onMounted(() => {
   load()
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible' && needsAutoRefresh.value) {
-      void load({ silent: true }).catch(() => undefined)
+      void load('poll').catch(() => undefined)
     }
   }, 8000)
 })

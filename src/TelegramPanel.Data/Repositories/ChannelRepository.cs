@@ -24,14 +24,13 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
         membershipRole = (membershipRole ?? "all").Trim().ToLowerInvariant();
         if (accountId > 0)
         {
-            query = query.Where(c => c.AccountChannels.Any(x => x.AccountId == accountId));
-
-            if (membershipRole == "creator")
-                query = query.Where(c => c.AccountChannels.Any(x => x.AccountId == accountId && x.IsCreator));
-            else if (membershipRole == "admin")
-                query = query.Where(c => c.AccountChannels.Any(x => x.AccountId == accountId && x.IsAdmin && !x.IsCreator));
-            else if (membershipRole == "member")
-                query = query.Where(c => c.AccountChannels.Any(x => x.AccountId == accountId && !x.IsAdmin));
+            query = membershipRole switch
+            {
+                "creator" => query.Where(c => c.AccountChannels.Any(m => m.AccountId == accountId && m.IsCreator)),
+                "admin" => query.Where(c => c.AccountChannels.Any(m => m.AccountId == accountId && m.IsAdmin && !m.IsCreator)),
+                "member" => query.Where(c => c.AccountChannels.Any(m => m.AccountId == accountId && !m.IsAdmin)),
+                _ => query.Where(c => c.AccountChannels.Any(m => m.AccountId == accountId))
+            };
         }
         else if (membershipRole == "creator")
         {
@@ -70,24 +69,6 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
         return query;
     }
 
-    private IQueryable<Channel> BuildPagedDetailQuery(IReadOnlyCollection<int> ids, int accountId)
-    {
-        IQueryable<Channel> query = _dbSet
-            .AsNoTracking()
-            .Where(c => ids.Contains(c.Id))
-            .Include(c => c.CreatorAccount)
-            .Include(c => c.Group);
-
-        if (accountId > 0)
-        {
-            query = query
-                .Include(c => c.AccountChannels.Where(x => x.AccountId == accountId))
-                .AsSplitQuery();
-        }
-
-        return query;
-    }
-
     public override async Task<Channel?> GetByIdAsync(int id)
     {
         return await _dbSet
@@ -108,6 +89,20 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
             .Where(c => c.IsBroadcast)
             .OrderByDescending(c => c.SyncedAt)
             .ToListAsync();
+    }
+
+    public Task<long?> GetAccessHashAsync(long telegramId)
+    {
+        var loaded = _dbSet.Local.FirstOrDefault(x => x.TelegramId == telegramId);
+        if (loaded != null) return Task.FromResult(loaded.AccessHash);
+        return _dbSet.Where(x => x.TelegramId == telegramId).Select(x => x.AccessHash).FirstOrDefaultAsync();
+    }
+
+    public Task SaveProfileChangesAsync(Channel channel)
+    {
+        // 使用当前请求已跟踪的实体，仅提交本次修改的字段，避免覆盖并行的分类调整等操作。
+        channel.SyncedAt = DateTime.UtcNow;
+        return SaveChangesWithSqliteLockRetryAsync();
     }
 
     public async Task<Channel?> GetByTelegramIdAsync(long telegramId)
@@ -183,51 +178,22 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
             .ToListAsync();
     }
 
-    public async Task<int> UpdateGroupAssignmentsAsync(
+    public Task<int> UpdateGroupAssignmentsAsync(
         IReadOnlyCollection<int> scopeIds,
         IReadOnlySet<int> selectedIds,
         int? groupId,
         CancellationToken cancellationToken = default)
     {
-        var ids = scopeIds
-            .Where(x => x > 0)
-            .Distinct()
-            .ToArray();
+        var ids = scopeIds.Where(id => id > 0).Distinct().ToArray();
+        var selected = selectedIds.ToArray();
         if (ids.Length == 0)
-            return 0;
+            return Task.FromResult(0);
 
-        var selected = selectedIds.ToHashSet();
-        // SQLite 对单条 SQL 的参数数量有限制；分类页可能一次提交上千个频道，
-        // 分块查询可以避免 “too many SQL variables” 导致保存失败。
-        var channels = new List<Channel>(ids.Length);
-        foreach (var chunk in ids.Chunk(500))
-        {
-            var chunkItems = await _dbSet
-                .Where(x => chunk.Contains(x.Id))
-                .ToListAsync(cancellationToken);
-            channels.AddRange(chunkItems);
-        }
-
-        var changed = 0;
-        foreach (var channel in channels)
-        {
-            // 未勾选项仅在原本属于目标分组时移除，不能误清空其他分组。
-            var targetGroupId = selected.Contains(channel.Id)
-                ? groupId
-                : channel.GroupId == groupId
-                    ? null
-                    : channel.GroupId;
-            if (channel.GroupId == targetGroupId)
-                continue;
-
-            channel.GroupId = targetGroupId;
-            changed++;
-        }
-
-        if (changed > 0)
-            await SaveChangesWithSqliteLockRetryAsync(cancellationToken);
-
-        return changed;
+        // 只更新当前范围内的变更项，取消勾选只能移出当前分类。
+        var changed = _dbSet.Where(c => ids.Contains(c.Id)
+            && (selected.Contains(c.Id) ? c.GroupId != groupId : c.GroupId != null && c.GroupId == groupId));
+        return ExecuteUpdateWithSqliteLockRetryAsync(token => changed.ExecuteUpdateAsync(setters => setters
+            .SetProperty(c => c.GroupId, c => selected.Contains(c.Id) ? groupId : null), token), cancellationToken);
     }
 
     public async Task<int> DeleteOrphanedAsync(CancellationToken cancellationToken = default)
@@ -264,28 +230,19 @@ public class ChannelRepository : Repository<Channel>, IChannelRepository
         if (total == 0)
             return (Array.Empty<Channel>(), 0);
 
-        var pageIds = await filteredQuery
+        IQueryable<Channel> page = filteredQuery
             .OrderByDescending(c => c.SyncedAt)
             .ThenByDescending(c => c.Id)
             .Skip(pageIndex * pageSize)
             .Take(pageSize)
-            .Select(c => c.Id)
-            .ToListAsync(cancellationToken);
+            .Include(c => c.CreatorAccount)
+            .Include(c => c.Group);
+        if (accountId > 0)
+        {
+            // 账号和资源有唯一联合索引，过滤后每行最多关联一条成员记录。
+            page = page.Include(c => c.AccountChannels.Where(m => m.AccountId == accountId)).AsSingleQuery();
+        }
 
-        if (pageIds.Count == 0)
-            return (Array.Empty<Channel>(), total);
-
-        var orderMap = pageIds
-            .Select((id, index) => new { id, index })
-            .ToDictionary(x => x.id, x => x.index);
-
-        var items = await BuildPagedDetailQuery(pageIds, accountId)
-            .ToListAsync(cancellationToken);
-
-        var orderedItems = items
-            .OrderBy(c => orderMap[c.Id])
-            .ToList();
-
-        return (orderedItems, total);
+        return (await page.ToListAsync(cancellationToken), total);
     }
 }

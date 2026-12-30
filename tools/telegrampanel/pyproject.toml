@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telegrampanel"
+version = "0.1.0"
+description = "Telegram Panel 开放接口命令行工具（仅依赖 Python 3 标准库）"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+telegrampanel = "telegrampanel:main"
+tgpanel = "telegrampanel:main"
+
+[tool.setuptools]
+py-modules = ["telegrampanel"]

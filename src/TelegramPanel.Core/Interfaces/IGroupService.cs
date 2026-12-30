@@ -47,6 +47,9 @@ public interface IGroupService
     /// </summary>
     Task<bool> SetAdminAsync(int accountId, long groupId, string username, AdminRights rights, string title = "Admin");
 
+    /// <summary>按指定权限授权，普通群仅支持不带权限和头衔的管理员开关。</summary>
+    Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long groupId, string username, AdminRights? rights, string? title);
+
     /// <summary>
     /// 批量设置群组管理员。
     /// </summary>
@@ -99,7 +102,7 @@ public interface IGroupService
     /// <summary>
     /// 更新群组标题与简介。
     /// </summary>
-    Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string title, string? about);
+    Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string? title, string? about);
 
     /// <summary>
     /// 设置群组公开用户名或切回私密。

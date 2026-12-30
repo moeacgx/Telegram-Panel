@@ -1,260 +1,330 @@
 <template>
-  <div class="category-grid">
-    <el-card shadow="never" class="page-card">
-      <template #header><span>{{ editingId ? '编辑分类' : '添加分类' }}</span></template>
-      <el-form label-width="80px">
-        <el-form-item label="分类名称"><el-input v-model="form.name" /></el-form-item>
-        <el-form-item label="描述"><el-input v-model="form.description" type="textarea" :rows="3" /></el-form-item>
-        <el-form-item>
-          <el-button v-if="editingId" @click="cancelEdit">取消</el-button>
-          <el-button type="primary" :loading="savingCategory" :disabled="!form.name.trim()" @click="saveCategory">
-            {{ editingId ? '保存修改' : '添加分类' }}
-          </el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+  <el-drawer
+    v-model="visible"
+    size="min(520px, 100vw)"
+    :close-on-click-modal="view === 'list' && !saving"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    @closed="emit('closed')"
+  >
+    <template #header="{ titleId, titleClass }">
+      <div class="drawer-title">
+        <el-button v-if="view !== 'list'" :icon="ArrowLeft" text :disabled="saving" aria-label="返回分类列表" @click="view = 'list'" />
+        <span :id="titleId" :class="titleClass">{{ title }}</span>
+      </div>
+    </template>
 
-    <div>
-      <el-card shadow="never" class="page-card">
-        <template #header><span>分类列表</span></template>
-        <el-table v-loading="loading" :data="categories" stripe>
-          <el-table-column prop="name" label="分类名称" min-width="160" />
-          <el-table-column prop="description" label="描述" min-width="180" />
-          <el-table-column prop="itemCount" :label="`${kindName}数量`" width="110" />
-          <el-table-column label="操作" width="150">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="beginEdit(row)">编辑</el-button>
-              <el-button link type="danger" @click="deleteCategory(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-card>
-
-      <el-card shadow="never" class="page-card mt-4">
-        <template #header><span>分类绑定{{ kindName }}</span></template>
-        <div class="toolbar mb-3">
-          <el-select v-model="assignCategoryId" class="filter" placeholder="选择分类" @change="restoreSelection">
-            <el-option label="-- 请选择分类 --" :value="0" />
-            <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
-          </el-select>
-          <el-select v-model="accountId" class="resource-filter" placeholder="筛选账号" @change="loadResources">
-            <el-option label="全部账号" :value="0" />
-            <el-option v-for="account in accounts" :key="account.id" :label="accountLabel(account)" :value="account.id" />
-          </el-select>
-          <el-button :loading="resourceLoading" @click="loadResources">刷新</el-button>
+    <div v-if="view === 'list'" v-loading="saving">
+      <div class="category-line">
+        <span class="muted">共 {{ categories.length }} 个分类</span>
+        <el-button type="primary" :icon="Plus" @click="beginEdit()">新增分类</el-button>
+      </div>
+      <el-empty v-if="!categories.length" description="暂无分类" :image-size="80" />
+      <div v-for="category in categories" :key="category.id" class="category-line category-row">
+        <div class="category-info">
+          <strong>{{ category.name }}</strong>
+          <el-tag size="small" effect="light">{{ category.itemCount }} 个{{ kindName }}</el-tag>
+          <div v-if="category.description" class="muted">{{ category.description }}</div>
         </div>
-        <el-table ref="tableRef" v-loading="resourceLoading" :data="resources" row-key="id" height="420" @selection-change="onSelectionChange">
-          <el-table-column type="selection" width="46" />
-          <el-table-column prop="title" :label="`${kindName}名称`" min-width="200" />
-          <el-table-column label="用户名" width="150">
-            <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
-          </el-table-column>
-          <el-table-column label="创建账号" width="150">
-            <template #default="{ row }">{{ row.creatorDisplayPhone || (row.creatorAccountId ? `账号 ${row.creatorAccountId}` : '非系统创建') }}</template>
-          </el-table-column>
-          <el-table-column label="当前分类" width="140">
-            <template #default="{ row }">{{ rowCategoryName(row) || '未分类' }}</template>
-          </el-table-column>
-        </el-table>
-        <div class="mt-4">
-          <el-button
-            type="primary"
-            :loading="savingAssignments"
-            :disabled="assignCategoryId <= 0 || resourceLoading || resources.length === 0"
-            @click="saveAssignments"
-          >
-            保存勾选到分类
-          </el-button>
+        <div class="category-actions">
+          <el-button link type="primary" @click="beginBinding(category)">绑定{{ kindName }}</el-button>
+          <el-button link type="primary" @click="beginEdit(category)">编辑</el-button>
+          <el-button link type="danger" @click="deleteCategory(category)">删除</el-button>
         </div>
-      </el-card>
+      </div>
     </div>
-  </div>
+
+    <el-form v-else-if="view === 'edit'" label-position="top" :disabled="saving" @submit.prevent="saveCategory">
+      <el-form-item label="分类名称" required>
+        <el-input v-model="form.name" placeholder="请输入分类名称" />
+      </el-form-item>
+      <el-form-item label="描述">
+        <el-input v-model="form.description" type="textarea" :rows="3" placeholder="选填" />
+      </el-form-item>
+    </el-form>
+
+    <template v-else>
+      <div class="category-line">
+        <OperationAccountSelect
+          v-model="accountId"
+          class="account-filter"
+          :accounts="accounts"
+          :disabled="resourceLoading || saving"
+          filterable
+          @change="loadResources"
+          default-label="全部账号"
+        />
+        <el-button :icon="Refresh" :loading="resourceLoading" :disabled="saving" @click="loadResources">刷新</el-button>
+      </div>
+      <el-alert
+        class="binding-hint"
+        type="info"
+        :closable="false"
+        :title="`保存当前账号范围内所有页的勾选。取消原有勾选会将对应${kindName}移至未分类。`"
+      />
+      <div ref="bindingList" v-loading="resourceLoading" class="binding-list">
+        <el-empty v-if="!resourceLoading && !resources.length" :description="`暂无可绑定的${kindName}`" :image-size="80" />
+        <el-checkbox
+          v-if="resources.length"
+          :model-value="selectedIds.size === resources.length"
+          :indeterminate="selectedIds.size > 0 && selectedIds.size < resources.length"
+          :disabled="saving"
+          @change="toggleAll"
+        >全选当前范围（{{ resources.length }}）</el-checkbox>
+        <el-checkbox
+          v-for="row in pageRows"
+          :key="row.id"
+          class="binding-row"
+          :model-value="selectedIds.has(row.id)"
+          :disabled="saving"
+          @change="toggleRow(row.id)"
+        >
+          <TelegramAvatar :kind="kind" :id="row.id" :name="row.title" :version="row.syncedAt" :size="32" />
+          <span class="binding-info">
+            {{ row.title }}
+            <span v-if="row.username" class="muted">@{{ row.username }}</span>
+            <span class="muted">{{ row.creatorDisplayPhone || (row.creatorAccountId ? '账号 ' + row.creatorAccountId : '非系统创建') }}</span>
+          </span>
+          <span class="binding-category">{{ row.categoryName || '未分类' }}</span>
+        </el-checkbox>
+      </div>
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="pageSize"
+        :total="resources.length"
+        :pager-count="5"
+        layout="prev, pager, next"
+        size="small"
+        hide-on-single-page
+        @current-change="bindingList?.scrollIntoView({ block: 'start' })"
+      />
+    </template>
+
+    <template #footer>
+      <el-button v-if="view === 'list'" :disabled="saving" @click="visible = false">完成</el-button>
+      <div v-else class="category-line">
+        <span v-if="view === 'bind'" class="muted">已选 {{ selectedIds.size }} 个</span>
+        <div class="category-actions">
+          <el-button :disabled="saving" @click="view = 'list'">取消</el-button>
+          <el-button v-if="view === 'edit'" type="primary" :loading="saving" :disabled="!form.name.trim()" @click="saveCategory">
+            {{ current ? '保存修改' : '添加分类' }}
+          </el-button>
+          <el-button v-else type="primary" :loading="saving" :disabled="resourceLoading || !resources.length" @click="saveAssignments">
+            保存绑定
+          </el-button>
+        </div>
+      </div>
+    </template>
+  </el-drawer>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
+import { computed, reactive, ref, shallowRef } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowLeft, Plus, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
-import { extractApiErrorMessage } from '@/api/client'
-import type { ChannelListItem, GroupListItem, OperationAccount, SimpleCategory } from '@/api/types'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import OperationAccountSelect from '@/components/OperationAccountSelect.vue'
+import { useLatestRequest } from '@/utils/useLatestRequest'
+import type { ChatAssignmentOption, OperationAccount, SimpleCategory } from '@/api/types'
 
 type Kind = 'channel' | 'group'
-type Resource = ChannelListItem | GroupListItem
-const props = defineProps<{ kind: Kind }>()
+const props = defineProps<{
+  kind: Kind
+  accounts: OperationAccount[]
+  categories: SimpleCategory[]
+  refresh: () => Promise<void>
+}>()
+const emit = defineEmits<{ closed: [] }>()
 const kindName = props.kind === 'channel' ? '频道' : '群组'
-
-const loading = ref(false)
-const resourceLoading = ref(false)
-const savingCategory = ref(false)
-const savingAssignments = ref(false)
-const categories = ref<SimpleCategory[]>([])
-const accounts = ref<OperationAccount[]>([])
-const resources = ref<Resource[]>([])
-const tableRef = ref<TableInstance>()
-const selectedIds = ref<number[]>([])
-const editingId = ref(0)
-const assignCategoryId = ref(0)
-const accountId = ref(0)
+const visible = ref(true)
+const view = ref<'list' | 'edit' | 'bind'>('list')
+const current = ref<SimpleCategory | null>(null)
+const saving = ref(false)
 const form = reactive({ name: '', description: '' })
+const title = computed(() => {
+  if (view.value === 'bind') return `绑定${kindName} · ${current.value?.name}`
+  if (view.value === 'edit') return current.value ? '编辑分类' : '新增分类'
+  return `${kindName}分类`
+})
 
-function accountLabel(account: OperationAccount) {
-  const name = account.nickname || account.displayPhone
-  return account.username ? `#${account.displayNumber} ${name} (@${account.username})` : `#${account.displayNumber} ${name}`
-}
+const accountId = ref(0)
+const { loading: resourceLoading, run: fetchResources } = useLatestRequest()
+const bindingList = ref<HTMLElement>()
+const resources = shallowRef<ChatAssignmentOption[]>([])
+const selectedIds = ref(new Set<number>())
+const page = ref(1)
+const pageSize = 50
+const pageRows = computed(() => resources.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
-function rowCategoryId(row: Resource) {
-  return props.kind === 'channel' ? (row as ChannelListItem).groupId : (row as GroupListItem).categoryId
-}
-
-function rowCategoryName(row: Resource) {
-  return props.kind === 'channel' ? (row as ChannelListItem).groupName : (row as GroupListItem).categoryName
-}
-
-async function loadCategories() {
-  loading.value = true
-  try {
-    categories.value = props.kind === 'channel' ? await panelApi.channelGroups() : await panelApi.groupCategories()
-  } finally {
-    loading.value = false
-  }
-}
-
-async function loadResources() {
-  resourceLoading.value = true
-  try {
-    resources.value = await loadAllResources()
-    await restoreSelection()
-  } finally {
-    resourceLoading.value = false
-  }
-}
-
-async function loadAllResources() {
-  const pageSize = 500
-  const items: Resource[] = []
-  let currentPage = 1
-  let total = 0
-
-  do {
-    const params = {
-      page: currentPage,
-      pageSize,
-      accountId: accountId.value || null,
-      filterType: 'all',
-      membershipRole: 'all',
-      search: '',
-    }
-    const result = props.kind === 'channel'
-      ? await panelApi.channels({ ...params, groupId: -1 })
-      : await panelApi.groups({ ...params, categoryId: -1 })
-
-    items.push(...result.items)
-    total = result.total
-    currentPage += 1
-  } while (items.length < total)
-
-  return items
-}
-
-function beginEdit(category: SimpleCategory) {
-  editingId.value = category.id
-  form.name = category.name
-  form.description = category.description || ''
-}
-
-function cancelEdit() {
-  editingId.value = 0
-  form.name = ''
-  form.description = ''
+function beginEdit(category: SimpleCategory | null = null) {
+  current.value = category
+  form.name = category?.name || ''
+  form.description = category?.description || ''
+  view.value = 'edit'
 }
 
 async function saveCategory() {
-  if (savingCategory.value) return
+  if (saving.value || !form.name.trim()) return
   const payload = { name: form.name.trim(), description: form.description.trim() || null }
-  savingCategory.value = true
+  const id = current.value?.id
+  saving.value = true
   try {
     if (props.kind === 'channel') {
-      if (editingId.value) await panelApi.updateChannelGroup(editingId.value, payload)
+      if (id) await panelApi.updateChannelGroup(id, payload)
       else await panelApi.createChannelGroup(payload)
     } else {
-      if (editingId.value) await panelApi.updateGroupCategory(editingId.value, payload)
+      if (id) await panelApi.updateGroupCategory(id, payload)
       else await panelApi.createGroupCategory(payload)
     }
-    cancelEdit()
+    view.value = 'list'
     ElMessage.success('分类已保存')
-    await loadCategories()
-  } catch (error: any) {
-    if (!extractApiErrorMessage(error?.response?.data)) ElMessage.error(error?.message || '分类保存失败')
+    await props.refresh()
   } finally {
-    savingCategory.value = false
+    saving.value = false
   }
 }
 
 async function deleteCategory(category: SimpleCategory) {
-  await ElMessageBox.confirm(`确定删除分类 ${category.name} 吗？关联的${kindName}将变为未分类。`, '确认删除', { type: 'warning' })
-  if (props.kind === 'channel') await panelApi.deleteChannelGroup(category.id)
-  else await panelApi.deleteGroupCategory(category.id)
-  ElMessage.success('分类已删除')
-  await loadCategories()
-  await loadResources()
+  const confirmed = await ElMessageBox.confirm(
+    `确定删除分类「${category.name}」吗？关联的 ${category.itemCount} 个${kindName}将变为未分类。`,
+    '删除分类',
+    { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+  ).catch(() => false)
+  if (!confirmed) return
+  saving.value = true
+  try {
+    if (props.kind === 'channel') await panelApi.deleteChannelGroup(category.id)
+    else await panelApi.deleteGroupCategory(category.id)
+    ElMessage.success('分类已删除')
+    await props.refresh()
+  } finally {
+    saving.value = false
+  }
 }
 
-async function restoreSelection() {
-  await nextTick()
-  selectedIds.value = []
-  tableRef.value?.clearSelection()
-  if (assignCategoryId.value <= 0) return
-
-  const selected = resources.value.filter((row) => rowCategoryId(row) === assignCategoryId.value)
-  selectedIds.value = selected.map((row) => row.id)
-  selected.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
+function beginBinding(category: SimpleCategory) {
+  current.value = category
+  accountId.value = 0
+  view.value = 'bind'
+  return loadResources()
 }
 
-function onSelectionChange(selection: Resource[]) {
-  selectedIds.value = selection.map((x) => x.id)
+function loadResources() {
+  resources.value = []
+  selectedIds.value.clear()
+  page.value = 1
+  return fetchResources(signal => panelApi.chatAssignmentOptions(props.kind, accountId.value, signal), items => {
+    if (view.value !== 'bind') return
+    resources.value = items
+    selectedIds.value = new Set(items.filter(row => row.categoryId === current.value?.id).map(row => row.id))
+  })
+}
+
+function toggleAll() {
+  if (selectedIds.value.size === resources.value.length) selectedIds.value.clear()
+  else selectedIds.value = new Set(resources.value.map(row => row.id))
+}
+
+function toggleRow(id: number) {
+  if (selectedIds.value.has(id)) selectedIds.value.delete(id)
+  else selectedIds.value.add(id)
 }
 
 async function saveAssignments() {
-  if (savingAssignments.value || assignCategoryId.value <= 0) return
-
-  const scopeIds = resources.value.map((x) => x.id)
-  const scopeSet = new Set(scopeIds)
-  const selected = [...new Set(selectedIds.value)].filter((id) => scopeSet.has(id))
-  savingAssignments.value = true
+  if (saving.value || resourceLoading.value || !current.value || !resources.value.length) return
+  // 绑定接口按完整账号范围计算取消勾选的项，不能只提交抽屉当前页。
+  const scopeIds = resources.value.map(row => row.id)
+  const selected = scopeIds.filter(id => selectedIds.value.has(id))
+  saving.value = true
   try {
-    if (props.kind === 'channel') await panelApi.saveChannelGroupAssignments(assignCategoryId.value, scopeIds, selected)
-    else await panelApi.saveGroupCategoryAssignments(assignCategoryId.value, scopeIds, selected)
+    if (props.kind === 'channel') await panelApi.saveChannelGroupAssignments(current.value.id, scopeIds, selected)
+    else await panelApi.saveGroupCategoryAssignments(current.value.id, scopeIds, selected)
+    view.value = 'list'
     ElMessage.success('分类绑定已保存')
-    await loadCategories()
-    await loadResources()
-  } catch (error: any) {
-    if (!extractApiErrorMessage(error?.response?.data)) ElMessage.error(error?.message || '分类绑定保存失败')
+    await props.refresh()
   } finally {
-    savingAssignments.value = false
+    saving.value = false
   }
 }
-
-onMounted(async () => {
-  accounts.value = await panelApi.operationAccounts()
-  await loadCategories()
-  await loadResources()
-})
 </script>
 
 <style scoped>
-.category-grid {
-  display: grid;
-  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
-  gap: 16px;
+.drawer-title,
+.category-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.resource-filter {
-  width: 240px;
+.category-line {
+  flex-wrap: wrap;
+  justify-content: space-between;
 }
 
-@media (max-width: 900px) {
-  .category-grid {
-    grid-template-columns: 1fr;
-  }
+.category-row,
+.binding-row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.category-info,
+.account-filter {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.category-info .el-tag {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.category-info .muted,
+.binding-info .muted {
+  display: block;
+  margin-top: 4px;
+}
+
+.category-actions {
+  margin-left: auto;
+}
+
+.binding-hint,
+.binding-list {
+  margin: 14px 0;
+}
+
+.binding-list {
+  min-height: 100px;
+}
+
+.binding-row {
+  display: flex;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  white-space: normal;
+}
+
+.binding-row :deep(.el-checkbox__label) {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.binding-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.binding-category {
+  max-width: 32%;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
 }
 </style>

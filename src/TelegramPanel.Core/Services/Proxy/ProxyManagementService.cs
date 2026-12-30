@@ -65,7 +65,18 @@ public sealed partial class ProxyManagementService
     public async Task<IReadOnlyList<OutboundProxy>> ListAsync(
         string? usage,
         int? categoryId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await BuildListQuery(usage, categoryId).Include(x => x.Accounts).ToListAsync(cancellationToken);
+
+    public sealed record ProxyListItem(OutboundProxy Proxy, int AccountCount);
+
+    public async Task<IReadOnlyList<ProxyListItem>> ListWithCountsAsync(
+        string? usage, int? categoryId, CancellationToken cancellationToken) =>
+        await BuildListQuery(usage, categoryId)
+            .Select(proxy => new ProxyListItem(proxy, proxy.Accounts.Count))
+            .ToListAsync(cancellationToken);
+
+    private IQueryable<OutboundProxy> BuildListQuery(string? usage, int? categoryId)
     {
         var normalizedUsage = (usage ?? "all").Trim().ToLowerInvariant();
         if (normalizedUsage is not ("all" or "used" or "unused"))
@@ -74,7 +85,6 @@ public sealed partial class ProxyManagementService
         var globalProxyId = GetEnabledGlobalProxyId();
         var query = _db.OutboundProxies
             .AsNoTracking()
-            .Include(x => x.Accounts)
             .Include(x => x.Category)
             .Include(x => x.WarpProfile)
             .AsQueryable();
@@ -85,9 +95,7 @@ public sealed partial class ProxyManagementService
         else if (normalizedUsage == "unused")
             query = query.Where(x => !x.Accounts.Any() && x.Id != globalProxyId);
 
-        return await query
-            .OrderByDescending(x => x.Id)
-            .ToListAsync(cancellationToken);
+        return query.OrderByDescending(x => x.Id);
     }
 
     public async Task<OutboundProxy?> GetAsync(
@@ -111,13 +119,13 @@ public sealed partial class ProxyManagementService
         if (normalized.Kind == OutboundProxyKinds.Warp)
             throw new ArgumentException("受管 WARP 请使用一键创建入口");
 
-        await MutationLock.WaitAsync(cancellationToken);
-        try
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(cancellationToken))
         {
             await EnsureNoDuplicateAsync(normalized, exceptId: null, cancellationToken);
             var now = DateTime.UtcNow;
             await EnsureCategoryExistsAsync(normalized.CategoryId, cancellationToken);
-            var proxy = new OutboundProxy
+            proxy = new OutboundProxy
             {
                 CategoryId = normalized.CategoryId,
                 Name = normalized.Name!,
@@ -138,15 +146,9 @@ public sealed partial class ProxyManagementService
             };
             _db.OutboundProxies.Add(proxy);
             await _db.SaveChangesAsync(cancellationToken);
+        }
 
-            return normalized.TestAfterSave
-                ? await TestAsyncCore(proxy, cancellationToken)
-                : proxy;
-        }
-        finally
-        {
-            MutationLock.Release();
-        }
+        return normalized.TestAfterSave ? await TestAsyncCore(proxy, cancellationToken) : proxy;
     }
 
     public async Task<OutboundProxy> UpdateAsync(
@@ -154,10 +156,10 @@ public sealed partial class ProxyManagementService
         OutboundProxyInput input,
         CancellationToken cancellationToken = default)
     {
-        await MutationLock.WaitAsync(cancellationToken);
-        try
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(cancellationToken))
         {
-            var proxy = await _db.OutboundProxies
+            proxy = await _db.OutboundProxies
                 .Include(x => x.WarpProfile)
                 .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
                 ?? throw new KeyNotFoundException("代理不存在");
@@ -266,14 +268,10 @@ public sealed partial class ProxyManagementService
             if (isGlobalProxy && connectionChanged)
                 await _clientPool.RemoveAllClientsAsync();
 
-            return normalized.TestAfterSave
-                ? await TestAsyncCore(proxy, cancellationToken)
-                : proxy;
+            if (!normalized.TestAfterSave) return proxy;
         }
-        finally
-        {
-            MutationLock.Release();
-        }
+
+        return await TestAsyncCore(proxy, cancellationToken);
     }
 
     public async Task DeleteAsync(
@@ -303,25 +301,22 @@ public sealed partial class ProxyManagementService
         }
     }
 
-    public async Task<OutboundProxy> TestAsync(
+    public Task<OutboundProxy> TestAsync(
         int id,
-        CancellationToken cancellationToken = default)
-    {
-        await MutationLock.WaitAsync(cancellationToken);
-        try
-        {
-            var proxy = await _db.OutboundProxies
-                .Include(x => x.WarpProfile)
-                .Include(x => x.Category)
-                .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
-                ?? throw new KeyNotFoundException("代理不存在");
+        CancellationToken cancellationToken = default) =>
+        TestStoredProxyAsync(id, healthOnly: false, cancellationToken);
 
-            return await TestAsyncCore(proxy, cancellationToken);
-        }
-        finally
+    private async Task<OutboundProxy> TestStoredProxyAsync(int id, bool healthOnly, CancellationToken ct)
+    {
+        OutboundProxy proxy;
+        await using (await AcquireMutationLeaseAsync(ct))
         {
-            MutationLock.Release();
+            proxy = await GetAsync(id, cancellationToken: ct) ?? throw new KeyNotFoundException("代理不存在");
+            if (healthOnly && (!proxy.IsEnabled || proxy.ManagedWgcfProfile != null || proxy.Protocol == OutboundProxyProtocols.MtProto))
+                throw new InvalidOperationException("当前代理已不参与普通巡检");
         }
+
+        return await TestAsyncCore(proxy, ct, healthOnly);
     }
 
     public Task<EgressProbeResult> ProbePanelAsync(

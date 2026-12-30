@@ -2,6 +2,8 @@ using System.Text.Json;
 using TelegramPanel.Core.BatchTasks;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Services;
+using TelegramPanel.Core.Services.Telegram;
+using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Modules;
 using Regex = System.Text.RegularExpressions.Regex;
@@ -37,7 +39,7 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
         var config = Deserialize(host.Config);
         Validate(config);
 
-        var accountManagement = host.Services.GetRequiredService<AccountManagementService>();
+        var db = host.Services.GetRequiredService<AppDbContext>();
         var channelManagement = host.Services.GetRequiredService<ChannelManagementService>();
         var groupManagement = host.Services.GetRequiredService<GroupManagementService>();
         var channelService = host.Services.GetRequiredService<IChannelService>();
@@ -47,39 +49,22 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
         var assetStorage = host.Services.GetRequiredService<ImageAssetStorageService>();
         var logger = host.Services.GetRequiredService<ILogger<ChannelGroupPrivateCreateTaskHandler>>();
 
-        var selectedCategoryIds = config.CategoryIds.Where(x => x > 0).ToHashSet();
-        var selectedAccountNumbers = config.AccountNumbers.Where(x => x > 0).ToHashSet();
-        var accounts = (await accountManagement.GetActiveAccountsAsync())
-            .Where(x => x.UserId > 0)
-            .Where(x =>
-                (x.CategoryId.HasValue && selectedCategoryIds.Contains(x.CategoryId.Value))
-                || selectedAccountNumbers.Contains(x.DisplayNumber))
-            .Where(x => x.Category?.ExcludeFromOperations != true)
-            .OrderBy(x => x.DisplayNumber)
-            .ThenBy(x => x.Id)
-            .ToList();
-        if (accounts.Count == 0)
-            throw new InvalidOperationException("所选账号分类或账号编号下没有可用账号");
+        var accounts = await ChannelGroupTaskQueries.SelectedAccountsAsync(
+            db, config.CategoryIds, config.AccountNumbers, cancellationToken);
 
         var created = 0;
         var failed = 0;
-        var systemCreatedCountByAccount = string.Equals(config.CreateType, ChannelGroupAutomationTaskObjectTypes.Channel, StringComparison.OrdinalIgnoreCase)
-            ? (await channelManagement.GetAllChannelsAsync())
-                .Where(x => x.CreatorAccountId.HasValue && x.SystemCreatedAtUtc.HasValue)
-                .GroupBy(x => x.CreatorAccountId!.Value)
-                .ToDictionary(x => x.Key, x => x.Count())
-            : (await groupManagement.GetAllGroupsAsync())
-                .Where(x => x.CreatorAccountId.HasValue && x.SystemCreatedAtUtc.HasValue)
-                .GroupBy(x => x.CreatorAccountId!.Value)
-                .ToDictionary(x => x.Key, x => x.Count());
+        var createChannels = config.CreateType == ChannelGroupAutomationTaskObjectTypes.Channel;
+        var systemCreatedCountByAccount = await ChannelGroupTaskQueries.CountByCreatorAsync(
+            db, accounts, createChannels, publicOnly: false, cancellationToken);
 
-        foreach (var account in accounts)
+        foreach (var accountId in accounts)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!await host.IsStillRunningAsync(cancellationToken))
                 return;
 
-            var createdCount = systemCreatedCountByAccount.TryGetValue(account.Id, out var current) ? current : 0;
+            var createdCount = systemCreatedCountByAccount.TryGetValue(accountId, out var current) ? current : 0;
             var processedForAccount = 0;
             while (processedForAccount < config.PerAccountBatchSize && createdCount < config.SystemCreatedLimit)
             {
@@ -94,9 +79,9 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
                     if (attemptedTitle.Length == 0)
                         throw new InvalidOperationException("标题模板解析结果为空");
 
-                    if (string.Equals(config.CreateType, ChannelGroupAutomationTaskObjectTypes.Channel, StringComparison.OrdinalIgnoreCase))
+                    if (createChannels)
                     {
-                        var info = await channelService.CreateChannelAsync(account.Id, attemptedTitle, string.Empty, isPublic: false);
+                        var info = await channelService.CreateChannelAsync(accountId, attemptedTitle, string.Empty, isPublic: false);
                         var now = DateTime.UtcNow;
                         var channel = new Channel
                         {
@@ -107,19 +92,19 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
                             IsBroadcast = true,
                             MemberCount = info.MemberCount,
                             About = string.Empty,
-                            CreatorAccountId = account.Id,
+                            CreatorAccountId = accountId,
                             GroupId = config.ChannelGroupId,
                             CreatedAt = info.CreatedAt ?? now,
                             SystemCreatedAtUtc = now,
                             SyncedAt = now
                         };
                         var saved = await channelManagement.CreateOrUpdateChannelAsync(channel);
-                        await channelManagement.UpsertAccountChannelAsync(account.Id, saved.Id, true, true, now);
-                        await ApplyAvatarIfNeededAsync(config, saved.TelegramId, isChannel: true, account.Id, templateRendering, assetStorage, channelService, groupService, cancellationToken);
+                        await channelManagement.UpsertAccountChannelAsync(accountId, saved.Id, true, true, now);
+                        await ApplyAvatarIfNeededAsync(config, saved.TelegramId, isChannel: true, accountId, templateRendering, assetStorage, channelService, groupService, cancellationToken);
                     }
                     else
                     {
-                        var info = await groupService.CreateGroupAsync(account.Id, attemptedTitle, string.Empty, isPublic: false, username: null);
+                        var info = await groupService.CreateGroupAsync(accountId, attemptedTitle, string.Empty, isPublic: false, username: null);
                         var now = DateTime.UtcNow;
                         var group = new Group
                         {
@@ -129,20 +114,20 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
                             Username = null,
                             MemberCount = Math.Max(info.MemberCount, 1),
                             About = string.Empty,
-                            CreatorAccountId = account.Id,
+                            CreatorAccountId = accountId,
                             CategoryId = config.GroupCategoryId,
                             CreatedAt = info.CreatedAt ?? now,
                             SystemCreatedAtUtc = now,
                             SyncedAt = now
                         };
                         var saved = await groupManagement.CreateOrUpdateGroupAsync(group);
-                        await groupManagement.UpsertAccountGroupAsync(account.Id, saved.Id, true, true, now);
-                        await ApplyAvatarIfNeededAsync(config, saved.TelegramId, isChannel: false, account.Id, templateRendering, assetStorage, channelService, groupService, cancellationToken);
+                        await groupManagement.UpsertAccountGroupAsync(accountId, saved.Id, true, true, now);
+                        await ApplyAvatarIfNeededAsync(config, saved.TelegramId, isChannel: false, accountId, templateRendering, assetStorage, channelService, groupService, cancellationToken);
                     }
 
                     processedForAccount++;
                     createdCount++;
-                    systemCreatedCountByAccount[account.Id] = createdCount;
+                    systemCreatedCountByAccount[accountId] = createdCount;
                     created++;
                     await host.UpdateProgressAsync(created, failed, cancellationToken);
                 }
@@ -155,15 +140,17 @@ public sealed class ChannelGroupPrivateCreateTaskHandler : IModuleTaskHandler
                     processedForAccount++;
                     created++;
                     failed++;
-                    RecordFailure(config, account.Id, config.CreateType, attemptedTitle, ex.Message);
+                    RecordFailure(config, accountId, config.CreateType, attemptedTitle, ex.Message);
                     logger.LogWarning(
                         ex,
                         "自动创建私密{TargetType}失败，任务 {TaskId}，账号 {AccountId}",
                         string.Equals(config.CreateType, ChannelGroupAutomationTaskObjectTypes.Group, StringComparison.OrdinalIgnoreCase) ? "群组" : "频道",
                         host.TaskId,
-                        account.Id);
+                        accountId);
                     await taskManagement.UpdateTaskConfigAsync(host.TaskId, SerializeConfig(config));
                     await host.UpdateProgressAsync(created, failed, cancellationToken);
+                    if (TelegramRpcErrorTranslator.IsFloodWait(ex))
+                        break;
                 }
 
                 if (processedForAccount < config.PerAccountBatchSize && createdCount < config.SystemCreatedLimit)

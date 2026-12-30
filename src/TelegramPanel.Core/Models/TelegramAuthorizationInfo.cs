@@ -45,8 +45,8 @@ public record TelegramAuthorizationInfo(
     {
         6 => "Telegram 会显示为 Telegram Android；设备画像应使用 Android 手机与 Android 系统。",
         2834 => "Telegram 会显示为 Telegram macOS；设备画像应使用 Mac 设备与 macOS 系统。",
-        2040 => "Telegram 会显示为 Telegram Desktop；设备画像应使用 PC 与 Windows/Linux 系统。",
-        _ => "应用名和平台来自 my.telegram.org 上该 ApiId 的注册信息；面板只能控制设备型号、系统版本和 App 版本。"
+        2040 => "Telegram Desktop 适配 Windows、Linux 和 macOS 桌面设备。",
+        _ => "这里显示 Telegram 返回的会话信息。自建 API 的申请平台可在系统设置的 Telegram API 池中核对。"
     };
 }
 

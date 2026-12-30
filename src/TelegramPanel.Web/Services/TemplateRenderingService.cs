@@ -163,7 +163,8 @@ public sealed class TemplateRenderingService
 
     private async Task EnsureDictionaryAvailableAsync(string tokenName, string expectedType, CancellationToken cancellationToken)
     {
-        var dictionary = await _dataDictionaryService.GetByNameAsync(tokenName, cancellationToken)
+        var image = string.Equals(expectedType, DataDictionaryTypes.Image, StringComparison.OrdinalIgnoreCase);
+        var dictionary = await _dataDictionaryService.GetReadInfoAsync(tokenName, image, cancellationToken)
             ?? throw new InvalidOperationException($"未找到变量：{{{tokenName}}}");
 
         if (!dictionary.IsEnabled)
@@ -171,21 +172,13 @@ public sealed class TemplateRenderingService
 
         if (!string.Equals(dictionary.Type, expectedType, StringComparison.OrdinalIgnoreCase))
         {
-            var expectedName = string.Equals(expectedType, DataDictionaryTypes.Image, StringComparison.OrdinalIgnoreCase)
-                ? "图片字典"
-                : "文本字典";
+            var expectedName = image ? "图片字典" : "文本字典";
             throw new InvalidOperationException($"变量类型不匹配：{{{tokenName}}} 需要使用{expectedName}");
         }
 
-        var hasAvailableItem = string.Equals(expectedType, DataDictionaryTypes.Image, StringComparison.OrdinalIgnoreCase)
-            ? dictionary.Items.Any(x => x.IsEnabled && !string.IsNullOrWhiteSpace(x.AssetPath))
-            : dictionary.Items.Any(x => x.IsEnabled && !string.IsNullOrWhiteSpace(x.TextValue));
-
-        if (!hasAvailableItem)
+        if (dictionary.AvailableCount == 0)
         {
-            var valueName = string.Equals(expectedType, DataDictionaryTypes.Image, StringComparison.OrdinalIgnoreCase)
-                ? "图片"
-                : "内容";
+            var valueName = image ? "图片" : "内容";
             throw new InvalidOperationException($"变量没有可用{valueName}：{{{tokenName}}}");
         }
     }

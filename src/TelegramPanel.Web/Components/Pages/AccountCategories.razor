@@ -103,7 +103,12 @@
                         <MudTh>当前分类</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd DataLabel="手机号">@context.Phone</MudTd>
+                        <MudTd DataLabel="手机号">
+                            <div class="d-flex align-center">
+                                <EntityAvatar Kind="account" Id="context.Id" Name="@(string.IsNullOrWhiteSpace(context.Nickname) ? (string.IsNullOrWhiteSpace(context.Username) ? context.DisplayPhone : context.Username) : context.Nickname)" Size="38" Version="context.LastSyncAt" Class="mr-2" />
+                                <span>@context.Phone</span>
+                            </div>
+                        </MudTd>
                         <MudTd DataLabel="昵称">@(context.Nickname ?? "-")</MudTd>
                         <MudTd DataLabel="用户名">@(context.Username ?? "-")</MudTd>
                         <MudTd DataLabel="当前分类">@(context.Category?.Name ?? "未分类")</MudTd>

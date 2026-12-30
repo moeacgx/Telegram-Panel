@@ -14,7 +14,7 @@ test('账号导入允许自动分配空闲 WARP 和创建一对一 WARP', () => 
 test('自动 WARP 池不依赖创建环境，创建模式依赖运行环境', () => {
   assert.doesNotMatch(source, /proxyStrategy\.value === 'warp_pool' && !warpAvailable\.value/)
   assert.match(source, /warpStatus\.value\?\.available/)
-  assert.match(source, /panelApi\.wgcfStatus\(\)/)
+  assert.match(source, /useFirstConnectionProxies\(busy\)/)
   assert.match(source, /const selectedStrategy = proxyStrategy\.value/)
   assert.match(source, /form\.append\('proxyStrategy', strategy\)/)
 })

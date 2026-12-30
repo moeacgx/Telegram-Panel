@@ -20,6 +20,7 @@
         else
         {
             <MudStack Spacing="2">
+                <EntityAvatar Kind="account" Id="account.Id" Name="@(account.Nickname ?? account.Username ?? account.DisplayPhone)" Size="56" Version="account.LastSyncAt" />
                 <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
                     可修改：昵称、Bio、用户名、头像。用户名暂时仅支持单账号设置。
                 </MudAlert>

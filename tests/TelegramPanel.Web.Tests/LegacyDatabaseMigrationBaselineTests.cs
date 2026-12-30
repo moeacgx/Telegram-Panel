@@ -59,7 +59,10 @@ public sealed class LegacyDatabaseMigrationBaselineTests
 
         Assert.Equal(migrations, baselined);
         Assert.Equal(migrations.Count, await CountHistoryRowsAsync(connection));
-        Assert.Equal("8613800000002", await db.Accounts.AsNoTracking().Select(account => account.Phone).SingleAsync());
+        var account = await db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal("8613800000002", account.Phone);
+        Assert.False(account.TwoFactorResetReady);
+        Assert.Null(account.TwoFactorResetUntilUtc);
     }
 
     [Fact]

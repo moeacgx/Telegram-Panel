@@ -1,11 +1,10 @@
 @page "/accounts/login"
 @inject IAccountService AccountService
 @inject AccountManagementService AccountManagement
-@inject TelegramPanel.Core.Services.Proxy.ProxyManagementService ProxyManagement
+@inject IServiceScopeFactory Scopes
 @inject TelegramPanel.Web.Services.AccountLoginProxyCoordinator LoginProxy
-@inject TelegramPanel.Web.Services.WgcfWarpService WgcfWarp
-@inject IConfiguration Configuration
 @inject TelegramApiProfilePool ApiProfilePool
+@inject IConfiguration Configuration
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @using TelegramPanel.Core.Models
@@ -42,6 +41,13 @@
                 直连（确认风险）
             </MudRadio>
         </MudRadioGroup>
+
+        @if (!logging && !ProxyRouteLocked)
+        {
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                @(warpEnvironment == null ? "正在刷新代理状态…" : warpEnvironment.Reason ?? $"可自动分配 {WarpPoolCount} 个空闲 WARP。")
+            </MudText>
+        }
 
         @if (proxyStrategy == "existing")
         {
@@ -90,7 +96,7 @@
         else if (proxyStrategy == "warp_pool")
         {
             <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                将独占分配一个已就绪的空闲轻量 WARP。当前有 @WarpPoolCount 个空闲出口。
+                将独占分配一个已通过检测的空闲轻量 WARP。
             </MudAlert>
         }
     </MudCardContent>
@@ -109,7 +115,7 @@
                         @if (!IsApiConfigured)
                         {
                             <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-2">
-                                未配置全局 Telegram API（ApiId/ApiHash），无法登录。
+            已有账号可使用原 API 登录，新账号需要先启用 Telegram API 并标注申请平台。
                             </MudAlert>
                             <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings">
                                 去系统设置配置
@@ -118,7 +124,7 @@
                         else
                         {
                             <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-2">
-                                使用全局 Telegram API：ApiId=@(Configuration["Telegram:ApiId"] ?? "（未配置）")
+            已有账号沿用固定的 API 和设备参数，新账号按 API 申请平台匹配设备。
                             </MudAlert>
                         }
 
@@ -156,7 +162,10 @@
                         <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">
                             登录成功并保存到数据库！
                         </MudAlert>
-                        <MudText Typo="Typo.body2" Class="mt-2"><strong>手机号：</strong>@phoneNumber</MudText>
+                        <MudText Typo="Typo.body2" Class="mt-2">
+                            <EntityAvatar Kind="account" Id="savedAccountId" Name="@(username ?? phoneNumber)" Class="mr-2" />
+                            <strong>手机号：</strong>@phoneNumber
+                        </MudText>
                         <MudText Typo="Typo.body2"><strong>用户名：</strong>@(username ?? "无")</MudText>
                         <MudText Typo="Typo.body2"><strong>用户ID：</strong>@userId</MudText>
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/accounts" Class="mt-3">
@@ -202,18 +211,15 @@
 @code {
     private bool logging = false;
 
-    private int telegramApiId;
-    private string telegramApiHash = "";
-    private string sessionsPath = "sessions";
     private string phoneNumber = "";
     private string verificationCode = "";
     private string password = "";
 
     private string proxyStrategy = "";
     private int? selectedProxyId;
-    private List<OutboundProxy> proxyOptions = new();
-    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Where(x =>
-        LegacyWarpPoolSelection.CanSelectExisting(x, warpEnvironment));
+    private IReadOnlyList<ProxyManagementService.ProxyListItem> proxyOptions = [];
+    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Select(item => item.Proxy)
+        .Where(proxy => LegacyWarpPoolSelection.CanSelectExisting(proxy, warpEnvironment));
     private WgcfEnvironmentDto? warpEnvironment;
     private int WarpPoolCount => LegacyWarpPoolSelection.Count(
         proxyOptions, warpEnvironment, GlobalTelegramProxyConfiguration.GetSelectedProxyId(Configuration));
@@ -222,6 +228,7 @@
     private string? username = "";
     private long userId = 0;
     private int accountId = 0;
+    private int savedAccountId;
     private LoginStep currentStep = LoginStep.Phone;
 
     private bool ProxyRouteLocked =>
@@ -253,45 +260,23 @@
         || (proxyStrategy == "warp_pool" && WarpPoolCount == 0)
         || (proxyStrategy == "global" && !GlobalProxyConfigured);
 
-    protected override async Task OnInitializedAsync()
+    private Task _proxyRefresh = Task.CompletedTask;
+
+    protected override void OnAfterRender(bool firstRender)
     {
-        var proxiesTask = ProxyManagement.ListAsync(_pageCts.Token);
-
-        try
+        if (!firstRender) return;
+        _proxyRefresh = LegacyWarpPoolSelection.WatchAsync(Scopes, () => logging || ProxyRouteLocked, (proxies, environment) =>
         {
-            proxyOptions = (await proxiesTask)
-                .Where(x => x.IsEnabled && x.Kind != OutboundProxyKinds.Warp)
-                .OrderByDescending(x => x.Id)
-                .ToList();
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载代理列表失败：{ex.Message}", Severity.Warning);
-        }
-
-        try
-        {
-            warpEnvironment = await WgcfWarp.ListAsync(_pageCts.Token);
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载轻量 WARP 状态失败：{ex.Message}", Severity.Warning);
-        }
-
-
+            proxyOptions = proxies;
+            warpEnvironment = environment;
+            StateHasChanged();
+        }, _pageCts.Token);
     }
 
     public async ValueTask DisposeAsync()
     {
         _pageCts.Cancel();
+        await _proxyRefresh;
         var loginId = accountId;
         accountId = 0;
         if (loginId > 0)
@@ -308,22 +293,7 @@
         _pageCts.Dispose();
     }
 
-    private bool TryGetTelegramApi(out int apiId, out string apiHash, out string configuredSessionsPath)
-    {
-        configuredSessionsPath = Configuration["Telegram:SessionsPath"] ?? "sessions";
-        if (!TelegramApiProfilePool.TrySelectDefault(Configuration, out var credentials, out _))
-        {
-            apiId = 0;
-            apiHash = string.Empty;
-            return false;
-        }
-
-        apiId = credentials.ApiId;
-        apiHash = credentials.ApiHash;
-        return true;
-    }
-
-    private bool IsApiConfigured => TryGetTelegramApi(out _, out _, out _);
+    private bool IsApiConfigured => ApiProfilePool.HasUsableApi();
 
     private static string FormatProxyOption(OutboundProxy proxy)
     {
@@ -404,6 +374,7 @@
         }
 
         accountId = 0;
+        savedAccountId = 0;
         phoneNumber = "";
         verificationCode = "";
         password = "";
@@ -467,33 +438,33 @@
                 if (!TryGetSelectedProxy(out var selectedStrategy, out var selectedProxy))
                     return;
 
-                if (!TryGetTelegramApi(out telegramApiId, out telegramApiHash, out sessionsPath))
-                {
-                    Snackbar.Add("请先在【系统设置】中配置全局 Telegram API（ApiId/ApiHash）", Severity.Error);
-                    return;
-                }
-
                 if (string.IsNullOrWhiteSpace(phoneNumber))
                 {
                     Snackbar.Add("请输入手机号（包含国家代码）", Severity.Error);
                     return;
                 }
 
+                var phone = TelegramPanel.Core.Utils.PhoneNumberFormatter.NormalizeToDigits(phoneNumber);
+                if (phone.StartsWith("00", StringComparison.Ordinal))
+                    phone = phone[2..];
+                var existing = await AccountManagement.GetAccountByPhoneAsync(phone);
+                var login = ApiProfilePool.PrepareLogin(existing, null, phone);
                 accountId = await ResolveLoginIdAsync();
                 var proxyState = await LoginProxy.PrepareAsync(
                     accountId,
                     selectedStrategy,
                     selectedProxy,
-                    _pageCts.Token);
+                    _pageCts.Token,
+                    login: login);
                 await LoginProxy.QuiesceExistingAccountAsync(
                     accountId,
-                    phoneNumber,
+                    phone,
                     _pageCts.Token);
                 var result = await AccountService.StartLoginAsync(
                     accountId,
-                    phoneNumber,
+                    phone,
                     proxyState.Resolution,
-                    new TelegramApiCredentials(telegramApiId, telegramApiHash));
+                    login);
 
                 if (result.Success)
                 {
@@ -658,62 +629,20 @@
             if (loginId <= 0 || !LoginProxy.HasState(loginId))
                 throw new InvalidOperationException("登录代理会话已失效，请重新发送验证码");
 
-            var phoneDigits = TelegramPanel.Core.Utils.PhoneNumberFormatter.NormalizeToDigits(accountInfo.Phone);
-            if (string.IsNullOrWhiteSpace(phoneDigits))
-                throw new InvalidOperationException("手机号无效，无法保存账号");
-
-            // 检查账号是否已存在
-            var existingAccount = await AccountManagement.GetAccountByPhoneAsync(phoneDigits);
-
-            if (existingAccount != null)
-            {
-                // 登录授权成功后仍先保持停用，只有同一路由绑定完成才允许启用。
-                existingAccount.SessionPath = System.IO.Path.Combine(sessionsPath, $"{phoneDigits}.session");
-                existingAccount.UserId = accountInfo.TelegramUserId;
-                existingAccount.Username = accountInfo.Username;
-                existingAccount.Nickname = BuildNickname(accountInfo);
-                existingAccount.IsActive = false;
-                existingAccount.ApiId = telegramApiId;
-                existingAccount.ApiHash = telegramApiHash;
-                existingAccount.LastSyncAt = DateTime.UtcNow;
-                existingAccount.LastLoginAt = DateTime.UtcNow;
-                await AccountManagement.UpdateAccountAsync(existingAccount);
-                stagedAccount = existingAccount;
-            }
-            else
-            {
-                // 新账号同样先以停用状态落库，避免后台任务抢先直连。
-                var account = new Account
-                {
-                    Phone = phoneDigits,
-                    UserId = accountInfo.TelegramUserId,
-                    Nickname = BuildNickname(accountInfo),
-                    Username = accountInfo.Username,
-                    SessionPath = System.IO.Path.Combine(sessionsPath, $"{phoneDigits}.session"),
-                    ApiId = telegramApiId,
-                    ApiHash = telegramApiHash,
-                    IsActive = false,
-                    CreatedAt = DateTime.UtcNow,
-                    LastSyncAt = DateTime.UtcNow,
-                    LastLoginAt = DateTime.UtcNow
-                };
-
-                stagedAccount = await AccountManagement.CreateAccountAsync(account);
-            }
-
-            await LoginProxy.CompleteAsync(
-                loginId,
-                stagedAccount.Id,
-                _pageCts.Token);
+            using var lease = LoginProxy.ClaimAuthorizedLogin(loginId)
+                ?? throw new InvalidOperationException("登录会话正在处理或已失效");
+            stagedAccount = await LoginProxy.SaveAuthorizedAccountAsync(lease, accountInfo, null, _pageCts.Token);
+            await LoginProxy.CompleteAsync(lease, stagedAccount.Id, _pageCts.Token);
 
             // 设置显示信息
+            savedAccountId = stagedAccount.Id;
             username = accountInfo.Username;
             userId = accountInfo.TelegramUserId;
 
             // 跳转到完成步骤
             currentStep = LoginStep.Done;
             Snackbar.Add(
-                existingAccount == null ? "账号已保存并绑定登录代理" : "账号信息和登录代理已更新",
+                lease.State.Login?.AccountId == null ? "账号已保存并绑定登录代理" : "账号信息和登录代理已更新",
                 Severity.Success);
 
             try
@@ -747,14 +676,4 @@
         }
     }
 
-    private static string? BuildNickname(AccountInfo accountInfo)
-    {
-        var first = accountInfo.FirstName?.Trim();
-        var last = accountInfo.LastName?.Trim();
-        var display = string.Join(" ", new[] { first, last }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        if (!string.IsNullOrWhiteSpace(display))
-            return display;
-
-        return string.IsNullOrWhiteSpace(accountInfo.Username) ? null : accountInfo.Username.Trim();
-    }
 }

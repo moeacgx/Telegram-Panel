@@ -39,6 +39,8 @@ export function mergeProxyRows(proxies: OutboundProxy[], profiles: WgcfProfile[]
       wgcfProfile: { ...profile, accountCount, usageCount, isGlobal },
       isEnabled: profile.desired,
       testStatus: profile.testStatus,
+      lastTestedAtUtc: profile.lastTestedAtUtc === undefined ? proxy?.lastTestedAtUtc : profile.lastTestedAtUtc,
+      lastLatencyMs: profile.lastLatencyMs === undefined ? proxy?.lastLatencyMs : profile.lastLatencyMs,
       egressIp: profile.egressIp,
       warpStatus: profile.testStatus === 'ok' ? 'on' : null,
       lastError: profile.error,
@@ -60,20 +62,26 @@ export function mergeProxyRows(proxies: OutboundProxy[], profiles: WgcfProfile[]
 }
 
 export function wgcfPhaseLabel(profile: WgcfProfile) {
-  return { creating: '创建中', ready: '已就绪', failed: '创建失败', stopped: '已停止', starting: '启动中' }[profile.phase] || '未知状态'
+  if (profile.phase === 'ready' && profile.testStatus === 'fail') return '出口不可用'
+  return { creating: '创建中', verifying: '出口重试中', ready: '已就绪', failed: '创建失败', stopped: '已停止', starting: '启动中' }[profile.phase] || '未知状态'
 }
 
 export function wgcfRuntimeLabel(runtime: string) {
-  return ({ listening: '进程监听中', stopped: '进程已停止', starting: '进程启动中', failed: '进程异常', pending: '等待执行', unknown: '进程状态未知' } as Record<string, string>)[runtime] || '进程状态未知'
+  const states: Record<string, string> = {
+    listening: '进程监听中', stopped: '进程已停止', starting: '进程启动中', stopping: '进程停止中',
+    backoff: '等待进程重启', failed: '进程异常', pending: '等待执行',
+  }
+  return states[runtime] || '进程状态未知'
 }
 
 /** 页面只统计可独占领取的轻量出口，实际领取仍由后端原子租约复核。 */
 export function countAvailableWgcfPool(proxies: OutboundProxy[], status: WgcfRuntimeStatus | null): number {
   if (!status?.available) return 0
-  const readyProfiles = new Set(status.profiles.filter((profile) => profile.poolEligible === true && profile.phase === 'ready'
+  const readyProfiles = new Map(status.profiles.filter((profile) => profile.poolEligible === true && profile.phase === 'ready'
     && profile.desired && profile.runtime === 'listening' && profile.testStatus === 'ok'
-    && !!profile.egressIp && profile.accountCount === 0 && (profile.usageCount ?? 0) === 0 && !profile.isGlobal).map((profile) => profile.profile))
-  return proxies.filter((proxy) => !!proxy.managedWgcfProfile && readyProfiles.has(proxy.managedWgcfProfile)
+    && !!profile.egressIp && profile.accountCount === 0 && (profile.usageCount ?? 0) === 0 && !profile.isGlobal)
+    .map((profile) => [profile.profile, profile.proxyId]))
+  return proxies.filter((proxy) => !!proxy.managedWgcfProfile && readyProfiles.get(proxy.managedWgcfProfile) === proxy.id
     && proxy.isEnabled && proxy.testStatus === 'ok' && !!proxy.egressIp
     && (proxy.accountCount ?? 0) === 0 && (proxy.usageCount ?? 0) === 0 && !proxy.isGlobal).length
 }

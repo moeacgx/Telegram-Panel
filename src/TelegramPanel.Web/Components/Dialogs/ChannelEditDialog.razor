@@ -17,6 +17,7 @@
         else
         {
             <MudStack Spacing="2">
+                <EntityAvatar Kind="channel" Id="channel.Id" Name="@channel.Title" Size="56" Version="channel.SyncedAt" />
                 <MudTextField @bind-Value="title" Label="频道标题" Variant="Variant.Outlined" Required="true" />
                 <MudTextField @bind-Value="about" Label="频道简介" Variant="Variant.Outlined" Lines="4" />
 

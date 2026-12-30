@@ -8,7 +8,7 @@
       class="mb-3"
     />
 
-    <el-card shadow="never" class="page-card">
+    <el-card v-loading="opening" shadow="never" class="page-card">
       <div class="toolbar">
         <el-input v-model="search" placeholder="搜索字典" clearable class="search" />
         <el-button type="primary" @click="openCreate('text')">新建文本字典</el-button>
@@ -146,7 +146,7 @@
           <el-form-item v-if="editor.existingImages.length" label="现有图片">
             <div class="image-grid">
               <div v-for="image in editor.existingImages" :key="image.id" class="image-cell">
-                <el-image :src="assetUrl(image.assetPath)" fit="cover" class="image-preview" :preview-src-list="[assetUrl(image.assetPath)]" />
+                <el-image lazy :src="assetUrl(image.assetPath)" fit="cover" class="image-preview" :preview-src-list="[assetUrl(image.assetPath)]" />
                 <div class="image-meta">
                   <span class="ellipsis">{{ image.fileName }}</span>
                   <el-button link type="danger" @click="removeExistingImage(image)">删除</el-button>
@@ -183,7 +183,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadUserFile } from 'element-plus'
 import { Delete, Edit, Plus, Refresh, RefreshLeft, SwitchButton, VideoPlay } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
-import type { DataDictionary, DataDictionaryItem } from '@/api/types'
+import type { DataDictionary, DataDictionarySummary, DataDictionaryItem } from '@/api/types'
 import { formatTime } from '@/utils/format'
 
 type DictionaryType = 'text' | 'image'
@@ -195,7 +195,8 @@ interface ExistingImage {
 }
 
 const loading = ref(false)
-const rows = ref<DataDictionary[]>([])
+const rows = ref<DataDictionarySummary[]>([])
+const opening = ref(false)
 const search = ref('')
 const editor = reactive({
   visible: false,
@@ -219,20 +220,15 @@ const editorTitle = computed(() => {
   return editor.form.id ? '编辑文本字典' : '新建文本字典'
 })
 
+const collator = new Intl.Collator('zh-Hans-CN')
+const sortedRows = computed(() => [...rows.value].sort((a, b) =>
+  collator.compare(safeText(a.displayName), safeText(b.displayName)) || collator.compare(safeText(a.name), safeText(b.name)),
+))
 const filteredRows = computed(() => {
   const text = search.value.trim().toLowerCase()
-  const matched = !text
-    ? rows.value
-    : rows.value.filter((x) =>
-        safeText(x.name).toLowerCase().includes(text)
-        || safeText(x.displayName).toLowerCase().includes(text)
-        || safeText(x.description).toLowerCase().includes(text),
-      )
-
-  return [...matched].sort((a, b) =>
-    safeText(a.displayName).localeCompare(safeText(b.displayName), 'zh-Hans-CN')
-    || safeText(a.name).localeCompare(safeText(b.name), 'zh-Hans-CN'),
-  )
+  if (!text) return sortedRows.value
+  return sortedRows.value.filter(x => safeText(x.name).toLowerCase().includes(text)
+    || safeText(x.displayName).toLowerCase().includes(text) || safeText(x.description).toLowerCase().includes(text))
 })
 
 const pendingImages = computed(() => editor.imageFiles.filter((x) => x.raw))
@@ -240,13 +236,13 @@ const pendingImages = computed(() => editor.imageFiles.filter((x) => x.raw))
 async function load() {
   loading.value = true
   try {
-    rows.value = await panelApi.dictionaries()
+    rows.value = await panelApi.dictionarySummaries()
   } finally {
     loading.value = false
   }
 }
 
-async function toggle(row: DataDictionary) {
+async function toggle(row: DataDictionarySummary) {
   const next = !row.isEnabled
   await panelApi.setDictionaryEnabled(row.id, next)
   row.isEnabled = next
@@ -259,7 +255,15 @@ function openCreate(type: DictionaryType) {
   editor.visible = true
 }
 
-function edit(row: DataDictionary) {
+async function edit(summary: DataDictionarySummary) {
+  if (opening.value) return
+  opening.value = true
+  let row: DataDictionary
+  try {
+    row = await panelApi.dictionary(summary.id)
+  } finally {
+    opening.value = false
+  }
   resetEditor()
   const items = Array.isArray(row.items) ? row.items : []
   editor.form.id = row.id
@@ -388,7 +392,7 @@ async function resetQueue(id: number) {
   await load()
 }
 
-async function remove(row: DataDictionary) {
+async function remove(row: DataDictionarySummary) {
   await ElMessageBox.confirm(`确定删除字典 ${row.displayName} 吗？删除后将同步清理关联图片文件。`, '确认删除', {
     type: 'warning',
     confirmButtonText: '删除',

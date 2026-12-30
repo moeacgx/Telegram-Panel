@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TelegramPanel.Core.Interfaces;
+using TelegramPanel.Core.Models;
 using TelegramPanel.Core.Services.Proxy;
+using TelegramPanel.Core.Services.Telegram;
 using TelegramPanel.Core.Utils;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Data.Repositories;
@@ -49,11 +51,54 @@ public class AccountManagementService
         return account;
     }
 
+    public async Task<Account?> GetForOperationAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var account = await _accountRepository.GetForOperationAsync(id, cancellationToken);
+        FormatPhoneForDisplay(account);
+        return account;
+    }
+
+    public Task<int> SetCategoriesAsync(IReadOnlyCollection<int> ids, int? categoryId, bool replaceAssignments, CancellationToken cancellationToken) =>
+        _accountRepository.SetCategoriesAsync(ids, categoryId, replaceAssignments, cancellationToken);
+
     public async Task<Account?> GetAccountByPhoneAsync(string phone)
     {
         var digits = PhoneNumberFormatter.NormalizeToDigits(phone);
         var account = await _accountRepository.GetByPhoneAsync(digits);
         FormatPhoneForDisplay(account);
+        return account;
+    }
+
+    internal Task<Account?> GetAccountByUserIdAsync(long userId) => _accountRepository.GetByUserIdAsync(userId);
+
+    // 验证或替换已有会话时先断开常驻客户端，避免同一授权在两个出口同时连接。
+    internal async Task<IDisposable?> PauseForSessionReplacementAsync(int? accountId, CancellationToken cancellationToken)
+    {
+        if (!accountId.HasValue)
+            return null;
+        var connection = await TelegramConnectionGate.EnterAsync(accountId.Value, cancellationToken);
+        try
+        {
+            await _clientPool.RemoveClientStrictAsync(accountId.Value);
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>核对 Telegram 用户编号，避免换号后按新账号覆盖已有绑定。</summary>
+    public async Task<Account?> FindLoginTargetAsync(string phone, long? userId)
+    {
+        var account = await GetAccountByPhoneAsync(phone);
+        if (userId is not > 0 || account?.UserId == userId)
+            return account;
+        if (account?.UserId > 0)
+            throw new InvalidOperationException("登录用户与该手机号原来绑定的账号不一致，已保留原会话");
+        if (await _accountRepository.GetByUserIdAsync(userId.Value) != null)
+            throw new InvalidOperationException("该 Telegram 用户已绑定其他手机号，请先核对原账号");
         return account;
     }
 
@@ -141,7 +186,63 @@ public class AccountManagementService
     public async Task<Account> CreateAccountAsync(Account account)
     {
         account.Phone = PhoneNumberFormatter.NormalizeToDigits(account.Phone);
+        if (account.DeviceProfileSnapshot == null)
+            TelegramDeviceBinding.Create(_configuration, new TelegramApiCredentials(account.ApiId, account.ApiHash),
+                account.DeviceProfileKey, account.Phone).Bind(account);
         return await _accountRepository.AddAsync(account);
+    }
+
+    public async Task<Account> SaveLoggedInAccountAsync(
+        AccountInfo info, TelegramLoginParameters? login, string? twoFactorPassword = null)
+    {
+        var phone = PhoneNumberFormatter.NormalizeToDigits(info.Phone);
+        if (string.IsNullOrWhiteSpace(phone))
+            throw new InvalidOperationException("手机号无效，无法保存账号");
+        if (info.TelegramUserId <= 0)
+            throw new InvalidOperationException("无法确认登录账号的用户编号，已保留原账号");
+        if (login == null || info.ApiId != login.Api.ApiId
+            || !string.Equals(info.ApiHash, login.Api.ApiHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("登录参数已失效，请重新发起登录");
+
+        var existing = await FindLoginTargetAsync(phone, info.TelegramUserId);
+        login.EnsureTarget(existing, phone);
+        var account = existing ?? new Account
+        {
+            Phone = phone,
+            ApiId = login.Api.ApiId,
+            ApiHash = login.Api.ApiHash
+        };
+        login.Device.Bind(account);
+        account.SessionPath = Path.Combine(_configuration["Telegram:SessionsPath"] ?? "sessions", $"{phone}.session");
+        account.UserId = info.TelegramUserId;
+        account.Username = info.Username;
+        account.Nickname = BuildNickname(info);
+        // 代理绑定成功后再启用，避免后台任务提前使用旧路由。
+        account.IsActive = false;
+        account.TelegramStatusSummary = "正常";
+        account.TelegramStatusDetails = null;
+        account.TelegramStatusOk = true;
+        account.TelegramStatusCheckedAtUtc = DateTime.UtcNow;
+        account.LastSyncAt = DateTime.UtcNow;
+        account.LastLoginAt = DateTime.UtcNow;
+        if (!string.IsNullOrWhiteSpace(twoFactorPassword))
+            account.TwoFactorPassword = twoFactorPassword.Trim();
+
+        if (existing == null)
+            return await CreateAccountAsync(account);
+        await UpdateAccountAsync(account);
+        return account;
+    }
+
+    private static string? BuildNickname(AccountInfo accountInfo)
+    {
+        var first = accountInfo.FirstName?.Trim();
+        var last = accountInfo.LastName?.Trim();
+        var display = string.Join(" ", new[] { first, last }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (!string.IsNullOrWhiteSpace(display))
+            return display;
+
+        return string.IsNullOrWhiteSpace(accountInfo.Username) ? null : accountInfo.Username.Trim();
     }
 
     public async Task UpdateAccountAsync(Account account)
@@ -149,6 +250,9 @@ public class AccountManagementService
         account.Phone = PhoneNumberFormatter.NormalizeToDigits(account.Phone);
         await _accountRepository.UpdateAsync(account);
     }
+
+    internal Task<bool> TrySaveConfirmedWasteAsync(Account account, TelegramAccountStatusResult status, CancellationToken cancellationToken) =>
+        _accountRepository.TrySaveConfirmedWasteAsync(account, status.CheckedAtUtc, status.Summary, status.Details, cancellationToken);
 
     public async Task DeleteAccountAsync(
         int id,
@@ -168,19 +272,30 @@ public class AccountManagementService
     }
 
     /// <summary>
-    /// 清理废号：强制尝试删除账号记录与 session 文件。
-    /// - 删除前会先从 TelegramClientPool 释放客户端，避免 session 被占用
-    /// - 若仍存在被占用的 session 文件，会重试并在最终失败时抛出异常（用于提示 UI）
+    /// 复查结论仍属于当前账号时，才解绑代理并清理账号和会话文件。
     /// </summary>
-    public async Task PurgeAccountAsync(int id, CancellationToken cancellationToken = default)
+    public async Task<(bool Deleted, string Reason)> TryPurgeWasteAccountAsync(
+        int id, TelegramAccountStatusResult status, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TelegramAccountWasteJudge.TryGetWasteReason(status, out var reason))
+            return (false, $"本次复查：{status.Summary}，已保留账号和 Session");
+        if (status.ConfirmedWasteAccountId != id)
+            return (false, "复查账号与待清理账号不一致");
+
         await using var mutationLease =
             await _proxyManagement.AcquireMutationLeaseAsync(cancellationToken);
         var account = await _accountRepository.GetByIdAsync(id);
-        if (account == null)
-            return;
+        // 复查、重新登录和后台刷新可能并发。直接查询数据库，避免沿用当前上下文跟踪的旧状态。
+        if (account == null || await _accountRepository.CountAsync(a =>
+                a.Id == id && a.UserId == account.UserId && a.SessionPath == account.SessionPath
+                && (a.LastLoginAt == null || a.LastLoginAt <= status.CheckedAtUtc)
+                && a.TelegramStatusOk == false && a.TelegramStatusSummary == status.Summary
+                && a.TelegramStatusCheckedAtUtc == status.CheckedAtUtc) == 0)
+            return (false, "复查结果未保存或账号状态已变化，已跳过清理");
 
         // 代理资源清理可能失败；必须在销毁 session 前完成，确保失败后账号仍可重试。
+        cancellationToken.ThrowIfCancellationRequested();
         await ReleaseAccountBindingAsync(mutationLease, account, cancellationToken);
 
         var sessionCandidates = ResolveSessionFileCandidates(account).ToList();
@@ -218,6 +333,7 @@ public class AccountManagementService
         // session 删除成功后，再尽力清理其它关联文件（json/备份等）
         TryDeleteAccountFiles(account);
         await _accountRepository.DeleteAsync(account);
+        return (true, reason);
     }
 
     private async Task ReleaseAccountBindingAsync(
@@ -453,7 +569,7 @@ public class AccountManagementService
 
     public async Task SetAccountActiveStatusAsync(int accountId, bool isActive)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.IsActive = isActive;
@@ -463,7 +579,7 @@ public class AccountManagementService
 
     public async Task UpdateLastSyncTimeAsync(int accountId)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.LastSyncAt = DateTime.UtcNow;
@@ -473,7 +589,7 @@ public class AccountManagementService
 
     public async Task UpdateAccountCategoryAsync(int accountId, int? categoryId)
     {
-        var account = await _accountRepository.GetByIdAsync(accountId);
+        var account = await _accountRepository.GetForOperationAsync(accountId);
         if (account != null)
         {
             account.CategoryId = categoryId;

@@ -21,6 +21,7 @@ public static class ServiceCollectionExtensions
 
         // 注册 Telegram 客户端池（单例）
         services.AddSingleton<ITelegramClientPool, TelegramClientPool>();
+        services.AddSingleton<TelegramAvatarCache>();
 
         // 注册 Telegram 操作服务
         services.AddScoped<IAccountService, AccountService>();
@@ -28,6 +29,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IGroupService, GroupService>();
         services.AddScoped<ISessionImporter, SessionImporter>();
         services.AddScoped<AccountTelegramToolsService>();
+        services.AddScoped<IAgentMessageSource>(sp => sp.GetRequiredService<AccountTelegramToolsService>());
         services.AddSingleton<AccountLoginEmailService>();
         services.AddScoped<BotTelegramService>();
         services.AddScoped<ProxyEgressProbeService>();

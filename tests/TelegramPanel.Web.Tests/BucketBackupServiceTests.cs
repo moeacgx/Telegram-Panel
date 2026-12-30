@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,6 +12,44 @@ namespace TelegramPanel.Web.Tests;
 
 public sealed class BucketBackupServiceTests
 {
+    [Fact]
+    public async Task BackupIncludesOpenTokensAndReceiptsWithoutTemporaryFiles()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var api = Path.Combine(root, "open-api");
+            var receipts = Directory.CreateDirectory(Path.Combine(api, "requests")).FullName;
+            var receipt = new string('A', 64) + ".json";
+            await File.WriteAllTextAsync(Path.Combine(api, "tokens.json"), "[]");
+            await File.WriteAllTextAsync(Path.Combine(api, "tokens.json.tmp"), "[]");
+            await File.WriteAllTextAsync(Path.Combine(api, "reply-pause.json"), "true");
+            await File.WriteAllTextAsync(Path.Combine(api, "reply-pause.json.tmp"), "false");
+            using var ledger = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(api, "reply-ledger.db"), Pooling = false
+            }.ToString());
+            ledger.Open();
+            using var create = ledger.CreateCommand();
+            create.CommandText = "PRAGMA journal_mode=WAL; CREATE TABLE sends (id INTEGER); INSERT INTO sends VALUES (42);";
+            create.ExecuteNonQuery();
+            await File.WriteAllTextAsync(Path.Combine(receipts, receipt), "{}");
+            await File.WriteAllTextAsync(Path.Combine(receipts, receipt + ".tmp"), "{}");
+            await File.WriteAllTextAsync(Path.Combine(receipts, new string('Z', 64) + ".json"), "{}");
+            var handler = new CapturingHandler();
+            var service = CreateService(root, Path.Combine(root, "telegram-panel.db"), handler,
+                new BucketBackupOptions { Enabled = true, UploadUrl = "https://example.r2.cloudflarestorage.com/test.zip" });
+            var result = await service.RunAsync();
+            Assert.True(result.Success, result.Message);
+            Assert.Equal(new[] { "open-api/tokens.json", "open-api/reply-pause.json", "open-api/reply-ledger.db",
+                "open-api/requests/" + receipt }, handler.Files);
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_AddsUnsignedPayloadHeaderForR2PutUpload()
     {
@@ -101,6 +141,7 @@ public sealed class BucketBackupServiceTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:DefaultConnection"] = $"Data Source={databasePath}",
+                ["Storage:RootPath"] = root,
                 ["AdminAuth:CredentialsPath"] = Path.Combine(root, "admin_auth.json"),
                 ["Telegram:SessionsPath"] = Path.Combine(root, "sessions")
             })
@@ -140,9 +181,12 @@ public sealed class BucketBackupServiceTests
         public string? ContentType { get; private set; }
         public bool SawUnsignedPayloadHeader { get; private set; }
         public string? FailureMessage { get; private set; }
+        public string[] Files { get; private set; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            using var zip = new ZipArchive(await request.Content!.ReadAsStreamAsync(cancellationToken), ZipArchiveMode.Read, leaveOpen: true);
+            Files = zip.Entries.Select(entry => entry.FullName).ToArray();
             Method = request.Method;
             ContentType = request.Content?.Headers.ContentType?.MediaType;
             SawUnsignedPayloadHeader = request.Headers.TryGetValues(BucketBackupS3Headers.ContentSha256, out var values)
@@ -151,12 +195,12 @@ public sealed class BucketBackupServiceTests
                 ? null
                 : $"Missing {BucketBackupS3Headers.ContentSha256}";
 
-            return Task.FromResult(new HttpResponseMessage(SawUnsignedPayloadHeader ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.BadRequest)
+            return new HttpResponseMessage(SawUnsignedPayloadHeader ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.BadRequest)
             {
                 Content = SawUnsignedPayloadHeader
                     ? null
                     : new StringContent("<Error><Code>InvalidRequest</Code><Message>Missing x-amz-content-sha256</Message></Error>")
-            });
+            };
         }
     }
 

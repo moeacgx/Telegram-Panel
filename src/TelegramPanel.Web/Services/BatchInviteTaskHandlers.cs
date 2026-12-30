@@ -37,7 +37,7 @@ public sealed class ChannelInviteUsersTaskHandler : IModuleTaskHandler
                     ? (config.AccountId, null)
                     : (await channelManagement.ResolveExecuteAccountIdAsync(channel), null);
             },
-            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username));
+            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username, cancellationToken));
 
         await executor.ExecuteAsync(cancellationToken);
     }
@@ -94,7 +94,8 @@ public sealed class BotChannelInviteUsersTaskHandler : IModuleTaskHandler
         var accountsByUserId = allAccounts
             .GroupBy(x => x.UserId)
             .ToDictionary(x => x.Key, x => x.First());
-        var selectedAccount = allAccounts.FirstOrDefault(x => x.Id == DeserializeConfig(host.Config).SelectedAccountId);
+        var selectedAccountId = DeserializeConfig(host.Config).SelectedAccountId;
+        var selectedAccount = allAccounts.FirstOrDefault(x => x.Id == selectedAccountId);
 
         var executor = new BatchInviteTaskExecutor(
             host,
@@ -120,7 +121,7 @@ public sealed class BotChannelInviteUsersTaskHandler : IModuleTaskHandler
                     botTelegram,
                     token);
             },
-            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username));
+            (accountId, target, username) => channelService.InviteUserAsync(accountId, target.TelegramId, username, cancellationToken));
 
         await executor.ExecuteAsync(cancellationToken);
     }
@@ -285,30 +286,33 @@ internal sealed class BatchInviteTaskExecutor
                         continue;
                     }
 
+                    string? failure = null;
                     try
                     {
                         var result = await _inviteUser(executorId.Value, target, username);
                         if (!result.Success)
-                        {
-                            failed++;
-                            failures.Add(BuildFailure(target, username, NormalizeReason(result.Error), executorId));
-                        }
+                            failure = NormalizeReason(result.Error);
                     }
                     catch (Exception ex)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         _logger.LogDebug(ex, "Batch invite item failed (taskId={TaskId}, targetId={TargetId}, username={Username})", _host.TaskId, target.Id, username);
-                        failed++;
-                        failures.Add(BuildFailure(target, username, NormalizeReason(ex.Message), executorId));
+                        failure = NormalizeReason(ex.Message);
                     }
-                    finally
+                    if (failure != null)
                     {
-                        completed++;
+                        failed++;
+                        failures.Add(BuildFailure(target, username, failure, executorId));
                     }
 
+                    completed++;
                     await _host.UpdateProgressAsync(completed, failed, cancellationToken);
-                    await PersistConfigAsync(config, failures, cancellationToken);
+                    if (failure?.Contains("FLOOD_WAIT", StringComparison.OrdinalIgnoreCase) == true)
+                        throw new InvalidOperationException(failure);
+                    // 成功后只有进度数字变化，失败清单有变化时才重写整份配置。
+                    if (failure != null) await PersistConfigAsync(config, failures, cancellationToken);
 
-                    if (!await DelayAsync(config.DelayMs, cancellationToken))
+                    if (completed < config.Targets.Count * config.Usernames.Count && !await DelayAsync(config.DelayMs, cancellationToken))
                     {
                         config.Canceled = true;
                         await PersistConfigAsync(config, failures, cancellationToken);

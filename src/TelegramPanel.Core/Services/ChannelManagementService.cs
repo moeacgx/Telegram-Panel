@@ -145,6 +145,8 @@ public class ChannelManagementService
         await _channelRepository.UpdateAsync(channel);
     }
 
+    public Task SaveProfileChangesAsync(Channel channel) => _channelRepository.SaveProfileChangesAsync(channel);
+
     public async Task DeleteChannelAsync(int id)
     {
         var channel = await _channelRepository.GetByIdAsync(id);

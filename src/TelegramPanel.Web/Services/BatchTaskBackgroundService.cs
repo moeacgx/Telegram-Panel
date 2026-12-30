@@ -131,6 +131,10 @@ public sealed class BatchTaskBackgroundService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var taskManagement = scope.ServiceProvider.GetRequiredService<BatchTaskManagementService>();
+        var candidates = await taskManagement.GetEligibleBatchTasksAsync(DateTime.UtcNow, cancellationToken);
+        if (candidates.Count == 0)
+            return false;
+
         var supportedTaskTypes = scope.ServiceProvider
             .GetServices<IModuleTaskHandler>()
             .Where(handler => !string.IsNullOrWhiteSpace(handler.TaskType))
@@ -139,13 +143,10 @@ public sealed class BatchTaskBackgroundService : BackgroundService
             .Select(group => group.Key)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var pending = (await taskManagement.GetTasksByStatusAsync("pending"))
-            .Where(t => string.Equals(t.ExecutionKind, ModuleTaskExecutionKinds.Batch, StringComparison.OrdinalIgnoreCase))
+        var pending = candidates
             .Where(IsOwnedBatchTask)
             .Where(t => supportedTaskTypes.Contains(t.TaskType))
-            .Where(t => !_runningTasks.ContainsKey(t.Id))
-            .OrderBy(t => t.CreatedAt)
-            .FirstOrDefault();
+            .FirstOrDefault(t => !_runningTasks.ContainsKey(t.Id));
 
         if (pending == null)
             return false;
@@ -188,9 +189,6 @@ public sealed class BatchTaskBackgroundService : BackgroundService
                 return;
 
             executionToken.ThrowIfCancellationRequested();
-            var completed = pending.Completed;
-            var failed = pending.Failed;
-
             try
             {
                 var handlers = scope.ServiceProvider
@@ -200,8 +198,8 @@ public sealed class BatchTaskBackgroundService : BackgroundService
 
                 if (handlers.Count != 1)
                 {
-                    failed = pending.Total == 0 ? 1 : pending.Total;
-                    await taskManagement.UpdateTaskProgressAsync(pending.Id, completed, failed);
+                    var failed = pending.Total == 0 ? 1 : pending.Total;
+                    await taskManagement.UpdateTaskProgressAsync(pending.Id, pending.Completed, failed);
                     await taskManagement.CompleteTaskAsync(pending.Id, success: false);
                     _logger.LogWarning(
                         "Batch task requires exactly one handler: {TaskType} (task {TaskId}, count={Count})",
@@ -215,22 +213,13 @@ public sealed class BatchTaskBackgroundService : BackgroundService
                 await handlers[0].ExecuteAsync(host, executionToken);
                 executionToken.ThrowIfCancellationRequested();
 
-                var after = await taskManagement.GetTaskAsync(pending.Id);
-                if (after != null)
-                {
-                    completed = after.Completed;
-                    failed = after.Failed;
-                }
-
                 var latest = await taskManagement.GetTaskAsync(pending.Id);
-                if (latest != null && latest.Status != "running")
+                if (latest?.Status != "running")
                     return;
 
-                if (latest != null && IsPersistentTask(latest))
+                if (IsPersistentTask(latest))
                 {
-                    var requeued = await taskManagement.RequeueRunningTasksAsync(
-                        t => t.Id == pending.Id,
-                        executionToken);
+                    var requeued = await taskManagement.TryRequeueAsync(pending.Id, executionToken);
                     _logger.LogWarning(
                         "Persistent batch task returned without explicit completion; requeued instead of completing: {TaskId} {TaskType} (requeued={Requeued})",
                         pending.Id,
@@ -241,7 +230,7 @@ public sealed class BatchTaskBackgroundService : BackgroundService
 
                 await taskManagement.CompleteTaskAsync(pending.Id, success: true);
                 _logger.LogInformation("Batch task completed: {TaskId} {TaskType} (completed={Completed}, failed={Failed})",
-                    pending.Id, pending.TaskType, completed, failed);
+                    pending.Id, pending.TaskType, latest.Completed, latest.Failed);
             }
             catch (OperationCanceledException) when (executionToken.IsCancellationRequested)
             {
@@ -259,7 +248,12 @@ public sealed class BatchTaskBackgroundService : BackgroundService
                 _logger.LogWarning(ex, "Batch task failed: {TaskId} {TaskType}", pending.Id, pending.TaskType);
                 try
                 {
-                    await taskManagement.UpdateTaskProgressAsync(pending.Id, completed, failed == 0 ? 1 : failed);
+                    // 处理器可能已经写入部分进度，例如批量邀请遇到限流时。
+                    var latest = await taskManagement.GetTaskAsync(pending.Id);
+                    if (latest?.Status != "running")
+                        return;
+                    if (latest.Failed == 0)
+                        await taskManagement.UpdateTaskProgressAsync(pending.Id, latest.Completed, 1);
                     await taskManagement.CompleteTaskAsync(pending.Id, success: false);
                 }
                 catch
@@ -346,12 +340,8 @@ public sealed class BatchTaskBackgroundService : BackgroundService
         public string? Config => _task.Config;
         public IServiceProvider Services { get; }
 
-        public async Task<bool> IsStillRunningAsync(CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var latest = await _taskManagement.GetTaskAsync(_task.Id);
-            return latest != null && latest.Status == "running";
-        }
+        public Task<bool> IsStillRunningAsync(CancellationToken cancellationToken) =>
+            _taskManagement.IsRunningAsync(_task.Id, cancellationToken);
 
         public async Task UpdateProgressAsync(int completed, int failed, CancellationToken cancellationToken)
         {

@@ -24,6 +24,92 @@ public sealed class BatchProxyAccountImportTests
     private const string ApiHash = "0123456789abcdef0123456789abcdef";
 
     [Fact]
+    public async Task 压缩包恢复导出的设备且再次导入不能覆盖本地绑定()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync();
+        var config = new ConfigurationBuilder().Build();
+        var original = TelegramDeviceBinding.Create(config, new(12345, ApiHash) { Platform = "desktop" }, "windows-default");
+        var other = TelegramDeviceBinding.Create(config, new(12345, ApiHash) { Platform = "android" }, "android-default");
+        var direct = new AccountProxyBindingInput("direct");
+        const string phone = "12025550108";
+        foreach (var device in new[] { original, other })
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                api_id = 12345, api_hash = ApiHash, phone, user_id = 108, device_profile = device
+            });
+            await using var zip = CreateAccountZip(new ZipAccount("test/account.json", json));
+            var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+                "account.zip", zip, proxyBinding: direct, deviceProfileKey: "macos-default"));
+            Assert.True(result.Success, result.Error);
+            var account = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+            Assert.Equal(original.Key, account.DeviceProfileKey);
+            Assert.Equal(original.Profile, TelegramDeviceBinding.ReadSnapshot(account.DeviceProfileSnapshot));
+            if (device == original)
+            {
+                var tracked = await fixture.Db.Accounts.SingleAsync();
+                tracked.TelegramStatusSummary = "Session 已被撤销";
+                tracked.TelegramStatusOk = false;
+                await fixture.Db.SaveChangesAsync();
+            }
+        }
+
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal("待复查", stored.TelegramStatusSummary);
+        Assert.False(DataSyncService.HasUnusableSession(stored));
+        var mismatched = System.Text.Json.JsonSerializer.Serialize(new { api_id = 54321, api_hash = ApiHash, phone, user_id = 108 });
+        await using var badZip = CreateAccountZip(new ZipAccount("wrong/account.json", mismatched));
+        var failure = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync("other.zip", badZip, proxyBinding: direct));
+        Assert.False(failure.Success);
+        Assert.Contains("原有 API 不匹配", failure.Error);
+        Assert.Equal("session-for-test/account.json", await File.ReadAllTextAsync(stored.SessionPath));
+        Assert.True((await fixture.Db.Accounts.AsNoTracking().SingleAsync()).IsActive);
+    }
+
+    [Fact]
+    public async Task 压缩包只有账号资料和空会话时不覆盖已有账号()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync(useLocalSessionReader: true);
+        const string phone = "12025550120";
+        var path = Path.Combine(fixture.SessionsPath, phone + ".session");
+        Directory.CreateDirectory(fixture.SessionsPath);
+        await File.WriteAllTextAsync(path, "previous");
+        var account = new Account { Phone = phone, UserId = 120, ApiId = 12345, ApiHash = ApiHash, SessionPath = path };
+        fixture.Db.Accounts.Add(account);
+        await fixture.Db.SaveChangesAsync();
+        await using var zip = CreateAccountZip(ValidAccount("test/account.json", phone, 120) with { SessionContent = "" });
+        var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+            "account.zip", zip, proxyBinding: new AccountProxyBindingInput("direct")));
+        Assert.False(result.Success);
+        Assert.Contains("缺少已登录用户编号", result.Error);
+        Assert.Equal("previous", await File.ReadAllTextAsync(path));
+        Assert.True((await fixture.Db.Accounts.AsNoTracking().SingleAsync()).IsActive);
+        Assert.Equal(0, fixture.ClientPool.GetOrCreateCount);
+    }
+
+    [Fact]
+    public async Task 压缩包设备与申请平台冲突或凭据未匹配时在首次连接前停止()
+    {
+        await using var fixture = await BatchImportFixture.CreateAsync();
+        var iphone = new TelegramDeviceBinding("ios-default", new("10.15.0", "iPhone 15", "iOS 17.5", "en-US", "en"));
+        foreach (var hash in new[] { ApiHash, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                api_id = 12345, api_hash = hash, phone = "12025550110", user_id = 110, device_profile = iphone
+            });
+            await using var zip = CreateAccountZip(new ZipAccount("conflict/account.json", json));
+            var result = Assert.Single(await fixture.ImportService.ImportFromZipStreamAsync(
+                "account.zip", zip, proxyBinding: new AccountProxyBindingInput("direct")));
+            Assert.False(result.Success);
+            Assert.Contains(hash == ApiHash ? "不匹配" : "补选", result.Error);
+        }
+        Assert.Equal(0, fixture.Importer.ImportCount);
+        Assert.Equal(0, fixture.ClientPool.GetOrCreateCount);
+        Assert.Empty(await fixture.Db.Accounts.ToListAsync());
+    }
+
+    [Fact]
     public async Task 纯Tdata使用内置官方Api时解析失败仍无副作用()
     {
         await using var fixture = await BatchImportFixture.CreateAsync();
@@ -616,7 +702,7 @@ public sealed class BatchProxyAccountImportTests
                 if (account.IncludeSession)
                 {
                     var sessionPath = Path.ChangeExtension(account.JsonPath, ".session");
-                    WriteEntry(archive, sessionPath, $"session-for-{account.JsonPath}");
+                    WriteEntry(archive, sessionPath, account.SessionContent ?? $"session-for-{account.JsonPath}");
                 }
             }
         }
@@ -668,7 +754,8 @@ public sealed class BatchProxyAccountImportTests
     private sealed record ZipAccount(
         string JsonPath,
         string Json,
-        bool IncludeSession = true);
+        bool IncludeSession = true,
+        string? SessionContent = null);
 
     private sealed class BatchImportFixture : IAsyncDisposable
     {
@@ -698,6 +785,7 @@ public sealed class BatchProxyAccountImportTests
         }
 
         public AppDbContext Db { get; }
+        public string SessionsPath => _sessionsPath;
         public RecordingProbeService Probe { get; }
         public RecordingSessionImporter Importer { get; }
         public RecordingClientPool ClientPool { get; }
@@ -707,7 +795,7 @@ public sealed class BatchProxyAccountImportTests
 
         public FakeManagedWarpProvisioner? ManagedWarp { get; private set; }
 
-        public static async Task<BatchImportFixture> CreateAsync(bool enableManagedWarp = false)
+        public static async Task<BatchImportFixture> CreateAsync(bool enableManagedWarp = false, bool useLocalSessionReader = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -723,7 +811,11 @@ public sealed class BatchProxyAccountImportTests
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["Telegram:SessionsPath"] = sessionsPath
+                    ["Telegram:SessionsPath"] = sessionsPath,
+                    ["Telegram:ApiProfiles:0:ApiId"] = "12345",
+                    ["Telegram:ApiProfiles:0:ApiHash"] = ApiHash,
+                    ["Telegram:ApiProfiles:0:Platform"] = "desktop",
+                    ["Telegram:ApiProfiles:0:Enabled"] = "false"
                 })
                 .Build();
             var events = new ConcurrentQueue<string>();
@@ -752,7 +844,7 @@ public sealed class BatchProxyAccountImportTests
                 new SessionPathResolver(configuration));
             var importer = new RecordingSessionImporter(events);
             var importService = new AccountImportService(
-                importer,
+                useLocalSessionReader ? new SessionImporter(configuration, NullLogger<SessionImporter>.Instance, accountManagement) : importer,
                 db,
                 accountManagement,
                 NullLogger<AccountImportService>.Instance,

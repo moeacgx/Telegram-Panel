@@ -1,8 +1,11 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
 using TelegramPanel.Core.BatchTasks;
 using TelegramPanel.Core.Interfaces;
 using TelegramPanel.Core.Services;
+using TelegramPanel.Core.Services.Telegram;
+using TelegramPanel.Data;
 using TelegramPanel.Data.Entities;
 using TelegramPanel.Modules;
 
@@ -22,7 +25,7 @@ public sealed class ChannelGroupPublicizeTaskHandler : IModuleTaskHandler
         var config = Deserialize(host.Config);
         Validate(config);
 
-        var accountManagement = host.Services.GetRequiredService<AccountManagementService>();
+        var db = host.Services.GetRequiredService<AppDbContext>();
         var channelManagement = host.Services.GetRequiredService<ChannelManagementService>();
         var groupManagement = host.Services.GetRequiredService<GroupManagementService>();
         var channelService = host.Services.GetRequiredService<IChannelService>();
@@ -31,41 +34,30 @@ public sealed class ChannelGroupPublicizeTaskHandler : IModuleTaskHandler
         var templateRendering = host.Services.GetRequiredService<TemplateRenderingService>();
         var assetStorage = host.Services.GetRequiredService<ImageAssetStorageService>();
 
-        var selectedCategoryIds = config.CategoryIds.Where(x => x > 0).ToHashSet();
-        var selectedAccountNumbers = config.AccountNumbers.Where(x => x > 0).ToHashSet();
-        var accounts = (await accountManagement.GetActiveAccountsAsync())
-            .Where(x => x.UserId > 0)
-            .Where(x =>
-                (x.CategoryId.HasValue && selectedCategoryIds.Contains(x.CategoryId.Value))
-                || selectedAccountNumbers.Contains(x.DisplayNumber))
-            .Where(x => x.Category?.ExcludeFromOperations != true)
-            .OrderBy(x => x.DisplayNumber)
-            .ThenBy(x => x.Id)
-            .ToList();
-        if (accounts.Count == 0)
-            throw new InvalidOperationException("所选账号分类或账号编号下没有可用账号");
-
-        var now = DateTime.UtcNow;
+        var accounts = await ChannelGroupTaskQueries.SelectedAccountsAsync(
+            db, config.CategoryIds, config.AccountNumbers, cancellationToken);
+        var publishChannels = config.TargetType == ChannelGroupAutomationTaskObjectTypes.Channel;
+        var publicCounts = await ChannelGroupTaskQueries.CountByCreatorAsync(
+            db, accounts, publishChannels, publicOnly: true, cancellationToken);
+        var cutoff = DateTime.UtcNow.AddDays(-config.MinSystemCreatedDays);
         var processed = 0;
         var failed = 0;
-        if (string.Equals(config.TargetType, ChannelGroupAutomationTaskObjectTypes.Channel, StringComparison.OrdinalIgnoreCase))
+        if (publishChannels)
         {
-            var channels = (await channelManagement.GetAllChannelsAsync()).ToList();
-            foreach (var account in accounts)
+            var channels = await db.Channels
+                .Where(x => x.IsBroadcast && x.CreatorAccountId.HasValue && accounts.Contains(x.CreatorAccountId.Value))
+                .Where(x => string.IsNullOrWhiteSpace(x.Username) && x.GroupId == config.ChannelGroupId)
+                .Where(x => x.SystemCreatedAtUtc <= cutoff)
+                .OrderBy(x => x.SystemCreatedAtUtc).ThenBy(x => x.Id).ToListAsync(cancellationToken);
+            var byCreator = channels.ToLookup(x => x.CreatorAccountId!.Value);
+            foreach (var accountId in accounts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!await host.IsStillRunningAsync(cancellationToken))
                     return;
 
-                var publicCount = channels.Count(x => x.CreatorAccountId == account.Id && !string.IsNullOrWhiteSpace(x.Username));
-                var candidates = channels
-                    .Where(x => x.CreatorAccountId == account.Id)
-                    .Where(x => string.IsNullOrWhiteSpace(x.Username))
-                    .Where(x => x.GroupId == config.ChannelGroupId)
-                    .Where(x => x.SystemCreatedAtUtc.HasValue && x.SystemCreatedAtUtc.Value <= now.AddDays(-config.MinSystemCreatedDays))
-                    .OrderBy(x => x.SystemCreatedAtUtc)
-                    .ThenBy(x => x.Id)
-                    .ToList();
+                var publicCount = publicCounts.GetValueOrDefault(accountId);
+                var candidates = byCreator[accountId];
 
                 var processedForAccount = 0;
                 foreach (var channel in candidates)
@@ -82,29 +74,34 @@ public sealed class ChannelGroupPublicizeTaskHandler : IModuleTaskHandler
                         var username = NormalizeUsername(await templateRendering.RenderTextTemplateAsync(config.UsernameTemplate, cancellationToken));
                         ValidateUsername(username);
 
-                        await channelService.UpdateChannelInfoAsync(account.Id, channel.TelegramId, title, about);
-                        await ApplyAvatarIfNeededAsync(config, channel.TelegramId, true, account.Id, templateRendering, assetStorage, channelService, groupService, cancellationToken);
-                        await channelService.SetChannelVisibilityAsync(account.Id, channel.TelegramId, true, username);
+                        var titleChange = title == channel.Title ? null : title;
+                        var aboutChange = about == channel.About ? null : about;
+                        if (titleChange != null || aboutChange != null)
+                            await channelService.UpdateChannelInfoAsync(accountId, channel.TelegramId, titleChange, aboutChange);
+                        await ApplyAvatarIfNeededAsync(config, channel.TelegramId, true, accountId, templateRendering, assetStorage, channelService, groupService, cancellationToken);
+                        if (!await channelService.SetChannelVisibilityAsync(accountId, channel.TelegramId, true, username))
+                            throw new InvalidOperationException("公开用户名未设置成功");
 
                         channel.Title = title;
                         channel.About = about;
                         channel.Username = username;
                         if (config.TargetChannelGroupId.HasValue)
                             channel.GroupId = config.TargetChannelGroupId.Value > 0 ? config.TargetChannelGroupId.Value : null;
-                        channel.SyncedAt = DateTime.UtcNow;
-                        await channelManagement.UpdateChannelAsync(channel);
+                        await channelManagement.SaveProfileChangesAsync(channel);
 
                         publicCount++;
                         processedForAccount++;
                         processed++;
                         await host.UpdateProgressAsync(processed, failed, cancellationToken);
                     }
-                    catch
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         processedForAccount++;
                         processed++;
                         failed++;
                         await host.UpdateProgressAsync(processed, failed, cancellationToken);
+                        if (TelegramRpcErrorTranslator.IsFloodWait(ex))
+                            break;
                     }
 
                     if (processedForAccount < config.PerAccountBatchSize && publicCount < config.MaxPublicCount)
@@ -123,22 +120,20 @@ public sealed class ChannelGroupPublicizeTaskHandler : IModuleTaskHandler
         }
         else
         {
-            var groups = (await groupManagement.GetAllGroupsAsync()).ToList();
-            foreach (var account in accounts)
+            var groups = await db.Groups
+                .Where(x => x.CreatorAccountId.HasValue && accounts.Contains(x.CreatorAccountId.Value))
+                .Where(x => string.IsNullOrWhiteSpace(x.Username) && x.CategoryId == config.GroupCategoryId)
+                .Where(x => x.SystemCreatedAtUtc <= cutoff)
+                .OrderBy(x => x.SystemCreatedAtUtc).ThenBy(x => x.Id).ToListAsync(cancellationToken);
+            var byCreator = groups.ToLookup(x => x.CreatorAccountId!.Value);
+            foreach (var accountId in accounts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!await host.IsStillRunningAsync(cancellationToken))
                     return;
 
-                var publicCount = groups.Count(x => x.CreatorAccountId == account.Id && !string.IsNullOrWhiteSpace(x.Username));
-                var candidates = groups
-                    .Where(x => x.CreatorAccountId == account.Id)
-                    .Where(x => string.IsNullOrWhiteSpace(x.Username))
-                    .Where(x => x.CategoryId == config.GroupCategoryId)
-                    .Where(x => x.SystemCreatedAtUtc.HasValue && x.SystemCreatedAtUtc.Value <= now.AddDays(-config.MinSystemCreatedDays))
-                    .OrderBy(x => x.SystemCreatedAtUtc)
-                    .ThenBy(x => x.Id)
-                    .ToList();
+                var publicCount = publicCounts.GetValueOrDefault(accountId);
+                var candidates = byCreator[accountId];
 
                 var processedForAccount = 0;
                 foreach (var group in candidates)
@@ -155,29 +150,34 @@ public sealed class ChannelGroupPublicizeTaskHandler : IModuleTaskHandler
                         var username = NormalizeUsername(await templateRendering.RenderTextTemplateAsync(config.UsernameTemplate, cancellationToken));
                         ValidateUsername(username);
 
-                        await groupService.UpdateGroupInfoAsync(account.Id, group.TelegramId, title, about);
-                        await ApplyAvatarIfNeededAsync(config, group.TelegramId, false, account.Id, templateRendering, assetStorage, channelService, groupService, cancellationToken);
-                        await groupService.SetGroupVisibilityAsync(account.Id, group.TelegramId, true, username);
+                        var titleChange = title == group.Title ? null : title;
+                        var aboutChange = about == group.About ? null : about;
+                        if (titleChange != null || aboutChange != null)
+                            await groupService.UpdateGroupInfoAsync(accountId, group.TelegramId, titleChange, aboutChange);
+                        await ApplyAvatarIfNeededAsync(config, group.TelegramId, false, accountId, templateRendering, assetStorage, channelService, groupService, cancellationToken);
+                        if (!await groupService.SetGroupVisibilityAsync(accountId, group.TelegramId, true, username))
+                            throw new InvalidOperationException("公开用户名未设置成功");
 
                         group.Title = title;
                         group.About = about;
                         group.Username = username;
                         if (config.TargetGroupCategoryId.HasValue)
                             group.CategoryId = config.TargetGroupCategoryId.Value > 0 ? config.TargetGroupCategoryId.Value : null;
-                        group.SyncedAt = DateTime.UtcNow;
-                        await groupManagement.UpdateGroupAsync(group);
+                        await groupManagement.SaveProfileChangesAsync(group);
 
                         publicCount++;
                         processedForAccount++;
                         processed++;
                         await host.UpdateProgressAsync(processed, failed, cancellationToken);
                     }
-                    catch
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         processedForAccount++;
                         processed++;
                         failed++;
                         await host.UpdateProgressAsync(processed, failed, cancellationToken);
+                        if (TelegramRpcErrorTranslator.IsFloodWait(ex))
+                            break;
                     }
 
                     if (processedForAccount < config.PerAccountBatchSize && publicCount < config.MaxPublicCount)

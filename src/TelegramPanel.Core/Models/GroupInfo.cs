@@ -12,6 +12,7 @@ public record GroupInfo
     public string? Username { get; init; }
     public int MemberCount { get; init; }
     public string? About { get; init; }
+    internal bool DetailsAvailable { get; init; } = true;
     public int? CreatorAccountId { get; init; }
     public bool IsCreator { get; init; }
     public bool IsAdmin { get; init; }

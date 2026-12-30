@@ -31,6 +31,9 @@
           <el-radio-button value="global">全局设置</el-radio-button>
           <el-radio-button value="direct">直连（确认风险）</el-radio-button>
         </el-radio-group>
+        <div v-if="!proxyRouteLocked && (!proxyStrategy || proxyStrategy === 'warp_pool')" class="cell-sub" role="status">
+          {{ warpPoolHint }}
+        </div>
         <el-select
           v-if="proxyStrategy === 'existing'"
           v-model="proxyId"
@@ -47,6 +50,9 @@
             :disabled="!proxy.isEnabled"
           />
         </el-select>
+        <div v-if="proxyStrategy === 'existing' && proxyId && proxySelectionInvalid" class="login-proxy-notice warning">
+          所选代理当前不可用，请重新选择。
+        </div>
         <div v-if="!proxyStrategy" class="login-proxy-notice warning">
           为防止首个 Telegram 请求使用面板直连 IP，请明确选择已有代理或自动分配空闲 WARP。
         </div>
@@ -57,11 +63,11 @@
           仅在已配置全局代理时可用；未配置会在首次连接前拒绝，请改选已有代理、自动分配空闲 WARP 或明确直连。
         </div>
         <div v-else-if="proxyStrategy === 'warp_pool'" class="login-proxy-notice warning">
-          将独占分配一个已检测通过的空闲 WARP；不会创建新容器。当前可分配 {{ availableWarpPoolCount }} 个出口。
+          将独占分配一个已检测通过的空闲 WARP，不会创建新容器。
         </div>
-        <div v-if="proxyStrategy === 'warp_per_account'" class="login-proxy-notice warning">
-          <el-checkbox v-model="acceptWarpTerms" :disabled="proxyRouteLocked">我已阅读并接受</el-checkbox>
-          <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">Cloudflare WARP 条款</a>
+        <div v-if="waitingForWarp" class="login-proxy-notice warning" role="status">
+          正在准备登录，出口验证失败会自动重连。
+          <el-button link type="danger" @click="cancelWarpRequest">取消本次登录</el-button>
         </div>
       </section>
 
@@ -70,10 +76,22 @@
           <span class="material-icons">fingerprint</span>
           <div>
             <div class="cell-main">本次登录设备指纹</div>
-            <div class="cell-sub">发送验证码或生成二维码前生效；成功后保存到账号，类似 TokensPro 的设备画像选择</div>
+            <div class="cell-sub">{{ loginMode === 'qr' ? '重新登录请先选已有账号，新账号留空。' : '手机号已在面板中时，自动沿用原设备和 API。' }}</div>
           </div>
         </div>
-        <el-select v-model="deviceProfileKey" class="login-device-select" filterable :disabled="proxyRouteLocked">
+        <StoredAccountSelect
+          v-if="loginMode === 'qr'"
+          v-model="qrStoredAccountId"
+          class="full"
+          :disabled="proxyRouteLocked"
+          placeholder="新账号扫码，或选择已有账号重新登录"
+        />
+        <div v-if="qrStoredAccountId" class="login-device-summary">
+          <span class="material-icons">lock</span>
+          <span>沿用该账号的固定设备和 API，请使用所选账号扫码。</span>
+        </div>
+        <el-select v-else v-model="deviceProfileKey" class="login-device-select" filterable :disabled="proxyRouteLocked">
+          <el-option label="跟随 API 申请平台" value="auto" />
           <el-option label="随机设备指纹" value="random" />
           <el-option
             v-for="profile in deviceProfiles"
@@ -82,11 +100,15 @@
             :label="`${profile.name} · ${profile.family}`"
           />
         </el-select>
-        <div v-if="randomDeviceProfileSelected" class="login-device-summary">
-          <span class="material-icons">casino</span>
-          <span>按账号/会话稳定随机选择适合当前 API 的内置画像</span>
+        <div v-if="!qrStoredAccountId && deviceProfileKey === 'auto'" class="login-device-summary">
+          <span class="material-icons">devices</span>
+          <span>新账号按 API 申请平台匹配设备，首次登录成功后固定。</span>
         </div>
-        <div v-else-if="selectedDeviceProfile" class="login-device-summary">
+        <div v-else-if="!qrStoredAccountId && randomDeviceProfileSelected" class="login-device-summary">
+          <span class="material-icons">casino</span>
+          <span>新账号在 API 申请平台内随机选择一次，首次登录后固定设备参数。</span>
+        </div>
+        <div v-else-if="!qrStoredAccountId && selectedDeviceProfile" class="login-device-summary">
           <span class="material-icons">devices</span>
           <span>{{ selectedDeviceProfile.deviceModel }} · {{ selectedDeviceProfile.systemVersion }} · App {{ selectedDeviceProfile.appVersion }}</span>
         </div>
@@ -95,27 +117,30 @@
       <template v-if="loginMode === 'qr'">
         <div class="qr-body">
           <el-alert
-            v-if="telegramApiChecked && !telegramApiConfigured"
+            v-if="telegramApiChecked && !telegramApiConfigured && !qrStoredAccountId"
             type="error"
             :closable="false"
             show-icon
             class="mb-3"
           >
-            <template #title>Telegram API 当前不可用，无法登录。</template>
+            <template #title>请为新账号启用 API 并补选申请平台，或选择已有账号重新登录。</template>
             <div class="login-api-warning">
               <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
-              <el-button size="small" type="primary" @click="router.push('/settings')">去系统设置</el-button>
+              <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
             </div>
           </el-alert>
 
           <el-result v-if="qrStatus === 'authorized'" icon="success" title="登录成功并保存到数据库">
             <template #sub-title>
-              <div v-if="savedAccount" class="success-lines">
-                <div>编号：#{{ savedAccount.displayNumber }}</div>
+              <div v-if="savedAccount" class="tg-identity success-account">
+                <TelegramAvatar kind="account" :id="savedAccount.id" :name="accountAvatarName(savedAccount)" :version="savedAccount.lastSyncAt" />
+                <div class="success-lines">
+                  <div>编号：#{{ savedAccount.displayNumber }}</div>
 
-                <div>手机号：{{ savedAccount.displayPhone }}</div>
-                <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
-                <div>用户ID：{{ savedAccount.userId }}</div>
+                  <div>手机号：{{ savedAccount.displayPhone }}</div>
+                  <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
+                  <div>用户ID：{{ savedAccount.userId }}</div>
+                </div>
               </div>
             </template>
             <template #extra>
@@ -152,25 +177,8 @@
                   <input tabindex="-1" autocomplete="username" name="username" type="text" />
                   <input tabindex="-1" autocomplete="current-password" name="password" type="password" />
                 </div>
-                <el-form-item label="系统账号已保存二级密码">
-                  <el-select
-                    v-model="qrStoredAccountId"
-                    class="full"
-                    filterable
-                    clearable
-                    :loading="storedAccountsLoading"
-                    placeholder="可选：选择系统中已有账号"
-                    @visible-change="onStoredAccountSelectVisible"
-                    @change="onQrStoredAccountChanged"
-                  >
-                    <el-option
-                      v-for="account in storedAccounts"
-                      :key="account.id"
-                      :label="accountLabel(account)"
-                      :value="account.id"
-                    />
-                  </el-select>
-                  <div class="muted mt-2">扫码登录无法提前识别手机号，选择对应账号后会带入系统已保存的二级密码。</div>
+                <el-form-item v-if="qrStoredAccountId">
+                  <el-button @click="loadQrPassword">使用所选账号已保存的二级密码</el-button>
                 </el-form-item>
                 <el-alert
                   v-if="qrPasswordSource"
@@ -219,14 +227,14 @@
             show-icon
             class="mb-3"
           >
-            <template #title>Telegram API 当前不可用，无法登录。</template>
+          <template #title>请为新账号启用 API 并补选申请平台，已有账号可使用原 API 登录。</template>
             <div class="login-api-warning">
               <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
-              <el-button size="small" type="primary" @click="router.push('/settings')">去系统设置</el-button>
+              <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
             </div>
           </el-alert>
           <el-alert
-            title="手机号需包含国家代码，例如 +8613800138000。系统会使用系统设置里的 Telegram API 池发送验证码。"
+            title="手机号需包含国家代码，例如 +8613800138000。"
             type="info"
             :closable="false"
             show-icon
@@ -296,12 +304,15 @@
         <div v-else class="step-body">
           <el-result icon="success" title="登录成功并保存到数据库">
             <template #sub-title>
-              <div v-if="savedAccount" class="success-lines">
-                <div>编号：#{{ savedAccount.displayNumber }}</div>
+              <div v-if="savedAccount" class="tg-identity success-account">
+                <TelegramAvatar kind="account" :id="savedAccount.id" :name="accountAvatarName(savedAccount)" :version="savedAccount.lastSyncAt" />
+                <div class="success-lines">
+                  <div>编号：#{{ savedAccount.displayNumber }}</div>
 
-                <div>手机号：{{ savedAccount.displayPhone }}</div>
-                <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
-                <div>用户ID：{{ savedAccount.userId }}</div>
+                  <div>手机号：{{ savedAccount.displayPhone }}</div>
+                  <div>用户名：{{ savedAccount.username ? `@${savedAccount.username}` : '无' }}</div>
+                  <div>用户ID：{{ savedAccount.userId }}</div>
+                </div>
               </div>
             </template>
             <template #extra>
@@ -321,7 +332,7 @@
             <el-button
               type="primary"
               :loading="logging"
-              :disabled="(telegramApiChecked && !telegramApiConfigured) || proxySelectionInvalid"
+              :disabled="(telegramApiChecked && !telegramApiConfigured && !qrStoredAccountId) || proxySelectionInvalid"
               @click="startQrLogin"
             >
               {{ qrLoginId > 0 ? '重新生成二维码' : '生成二维码' }}
@@ -334,7 +345,7 @@
               v-if="currentStep !== 'done'"
               type="primary"
               :loading="logging"
-              :disabled="currentStep === 'phone' && ((telegramApiChecked && !telegramApiConfigured) || proxySelectionInvalid)"
+              :disabled="currentStep === 'phone' && proxySelectionInvalid"
               @click="next"
             >
               {{ primaryButtonText }}
@@ -353,16 +364,17 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { panelApi } from '@/api/panel'
-import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import { useFirstConnectionProxies } from '@/utils/useFirstConnectionProxies'
+import { useWarpRequest } from '@/utils/useWarpRequest'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import StoredAccountSelect from '@/components/StoredAccountSelect.vue'
 import type {
-  AccountDetail,
+  AccountIdentity,
   AccountListItem,
   AccountLoginResponse,
   AccountProxyStrategy,
   AccountQrLoginResponse,
-  OutboundProxy,
   TelegramDeviceProfile,
-  WgcfRuntimeStatus,
 } from '@/api/types'
 type LoginStep = 'phone' | 'code' | 'password' | 'done'
 type LoginMode = 'qr' | 'phone'
@@ -385,25 +397,21 @@ const qrStatus = ref('idle')
 const qrMessage = ref('')
 const qrExpiresAt = ref<string | null>(null)
 const qrPassword = ref('')
-const qrPolling = ref(false)
-const storedAccounts = ref<AccountListItem[]>([])
-const storedAccountsLoading = ref(false)
-const storedAccountsLoaded = ref(false)
 const qrStoredAccountId = ref<number | null>(null)
 const qrPasswordSource = ref('')
 const phonePasswordLoading = ref(false)
 const phonePasswordSource = ref('')
 const savePhonePasswordToSystem = ref(false)
 const saveQrPasswordToSystem = ref(false)
-const proxies = ref<OutboundProxy[]>([])
 const proxyStrategy = ref<AccountProxyStrategy | ''>('')
 const proxyId = ref<number | null>(null)
-const warpStatus = ref<WgcfRuntimeStatus | null>(null)
-const acceptWarpTerms = ref(false)
+const { waitingForWarp, cancelWarpRequest, runWarpRequest } = useWarpRequest()
 const warpRequestId = ref('')
 const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const deviceProfileKey = ref('')
 let qrTimer: number | undefined
+let qrGeneration = 0
+let renderedQrUrl = ''
 
 const modeOptions = [
   { label: '扫码登录', value: 'qr' },
@@ -412,15 +420,14 @@ const modeOptions = [
 
 const activeLoginId = computed(() => (loginMode.value === 'qr' ? qrLoginId.value : loginId.value))
 const hasActiveLoginSession = computed(() => loginId.value > 0 || qrLoginId.value > 0)
-const selectableProxies = computed(() => proxies.value.filter((proxy) => canShareProxy(proxy, warpStatus.value)))
-const availableWarpPoolCount = computed(() => countAvailableWgcfPool(proxies.value, warpStatus.value))
+const proxyRouteLocked = computed(() => logging.value || hasActiveLoginSession.value)
+const { warpStatus, selectableProxies, availableWarpPoolCount, warpPoolHint } = useFirstConnectionProxies(proxyRouteLocked)
 const proxySelectionInvalid = computed(() =>
   !proxyStrategy.value
-  || (proxyStrategy.value === 'existing' && !proxyId.value)
+  || (proxyStrategy.value === 'existing' && !selectableProxies.value.some(proxy => proxy.id === proxyId.value))
   || (proxyStrategy.value === 'warp_pool' && availableWarpPoolCount.value === 0)
-  || (proxyStrategy.value === 'warp_per_account' && (!warpStatus.value?.available || !acceptWarpTerms.value)),
+  || (proxyStrategy.value === 'warp_per_account' && !warpStatus.value?.available),
 )
-const proxyRouteLocked = computed(() => logging.value || hasActiveLoginSession.value)
 const randomDeviceProfileSelected = computed(() => deviceProfileKey.value === 'random')
 const selectedDeviceProfile = computed(() => deviceProfiles.value.find((profile) => profile.key === deviceProfileKey.value))
 
@@ -474,7 +481,7 @@ function ensureProxySelected() {
     ElMessage.warning('请先明确选择本次登录首次连接使用的代理方式')
   } else {
     ElMessage.warning(proxyStrategy.value === 'warp_per_account'
-      ? !acceptWarpTerms.value ? '请先阅读并接受 Cloudflare WARP 条款' : warpStatus.value?.reason || '当前环境无法创建轻量 WARP'
+      ? warpStatus.value?.reason || '当前环境无法创建轻量 WARP'
       : proxyStrategy.value === 'warp_pool' ? '当前没有可自动分配的已有 WARP' : '请选择已有代理')
   }
   return false
@@ -486,34 +493,17 @@ function selectedProxyPayload() {
   return {
     proxyStrategy: strategy,
     proxyId: strategy === 'existing' ? proxyId.value : null,
-    acceptWarpTerms: strategy === 'warp_per_account' && acceptWarpTerms.value,
+    acceptWarpTerms: strategy === 'warp_per_account',
     warpRequestId: strategy === 'warp_per_account' ? warpRequestId.value : null,
   }
 }
 
-async function loadLoginProxyOptions() {
-  proxies.value = await panelApi.proxies()
-}
-
-async function loadWarpStatus() {
-  try {
-    warpStatus.value = await panelApi.wgcfStatus()
-  } catch {
-    warpStatus.value = null
-  }
-}
-
-watch([proxyStrategy, phone, deviceProfileKey], () => {
+watch([proxyStrategy, phone, deviceProfileKey, qrStoredAccountId], () => {
   if (!hasActiveLoginSession.value) warpRequestId.value = ''
 }, { flush: 'sync' })
-watch(proxyStrategy, () => { acceptWarpTerms.value = false }, { flush: 'sync' })
 
 async function next() {
   if (logging.value) return
-  if (currentStep.value === 'phone' && telegramApiChecked.value && !telegramApiConfigured.value) {
-    ElMessage.warning('请先检查 Telegram API 配置')
-    return
-  }
   if (currentStep.value === 'phone' && !ensureProxySelected()) return
 
   logging.value = true
@@ -523,13 +513,13 @@ async function next() {
         ElMessage.warning('请输入手机号（包含国家代码）')
         return
       }
-      const response = await panelApi.startAccountLogin({
+      const response = await runWarpRequest(proxyStrategy.value, signal => panelApi.startAccountLogin({
         phone: phone.value,
         loginId: loginId.value,
         deviceProfileKey: deviceProfileKey.value || null,
         ...selectedProxyPayload(),
-      })
-      await handleLoginResponse(response)
+      }, signal))
+      if (response) await handleLoginResponse(response)
       return
     }
 
@@ -568,24 +558,11 @@ async function next() {
 
 async function loadTelegramApiStatus() {
   try {
-    const settings = await panelApi.settings()
-    deviceProfiles.value = settings.telegram.deviceProfiles || []
-    if (!deviceProfileKey.value) {
-      deviceProfileKey.value = settings.telegram.defaultDeviceProfileKey || deviceProfiles.value[0]?.key || ''
-    }
-    const apiId = (settings.telegram.apiId || '').trim()
-    const apiHash = (settings.telegram.apiHash || '').trim()
-    const enabledProfile = (settings.telegram.profiles || []).find((profile) => {
-      const profileApiId = (profile.apiId || '').trim()
-      const profileApiHash = (profile.apiHash || '').trim()
-      return profile.enabled && !!profileApiId && !!profileApiHash
-    })
-    const profileApiId = (enabledProfile?.apiId || '').trim()
-    const effectiveApiIdFromSettings = (settings.telegram.effectiveApiId || settings.system.effectiveApiId || '').trim()
-    effectiveApiId.value = ((effectiveApiIdFromSettings !== '0' ? effectiveApiIdFromSettings : '') || (apiId !== '0' ? apiId : '') || profileApiId || '').trim()
-    telegramApiConfigured.value = typeof settings.telegram.hasUsableApi === 'boolean'
-      ? settings.telegram.hasUsableApi
-      : ((!!apiId && apiId !== '0' && !!apiHash) || !!enabledProfile)
+    const data = await panelApi.deviceProfiles()
+    deviceProfiles.value = data.items
+    if (!deviceProfileKey.value) deviceProfileKey.value = data.defaultKey || 'auto'
+    effectiveApiId.value = data.effectiveApiId === '0' ? '' : data.effectiveApiId
+    telegramApiConfigured.value = data.hasUsableApi
   } catch {
     telegramApiConfigured.value = true
   } finally {
@@ -595,8 +572,8 @@ async function loadTelegramApiStatus() {
 
 async function startQrLogin() {
   if (logging.value) return
-  if (telegramApiChecked.value && !telegramApiConfigured.value) {
-    ElMessage.warning('请先检查 Telegram API 配置')
+  if (telegramApiChecked.value && !telegramApiConfigured.value && !qrStoredAccountId.value) {
+    ElMessage.warning('请先启用 Telegram API 并核对申请平台')
     return
   }
   if (!ensureProxySelected()) return
@@ -604,59 +581,55 @@ async function startQrLogin() {
   logging.value = true
   try {
     stopQrPolling()
+    const generation = qrGeneration
     // 重新生成二维码必须携带原登录 ID，让服务端复用已经冻结的代理状态。
     // 若先调用取消接口，独立 WARP/Resin 身份会被释放并重建，导致登录中途更换出口。
     const existingLoginId = qrLoginId.value
     qrDataUrl.value = ''
     qrPassword.value = ''
     qrPasswordSource.value = ''
-    qrStoredAccountId.value = null
     saveQrPasswordToSystem.value = false
     qrStatus.value = 'pending'
     qrMessage.value = '正在生成二维码'
 
-    const response = await panelApi.startAccountQrLogin({
+    const response = await runWarpRequest(existingLoginId ? '' : proxyStrategy.value, signal => panelApi.startAccountQrLogin({
       loginId: existingLoginId || undefined,
-      deviceProfileKey: deviceProfileKey.value || null,
+      accountId: qrStoredAccountId.value || null,
+      deviceProfileKey: qrStoredAccountId.value ? null : deviceProfileKey.value || null,
       ...selectedProxyPayload(),
-    })
-    await handleQrResponse(response)
-    if (response.status === 'pending') startQrPolling()
+    }, signal))
+    if (!response) {
+      qrStatus.value = 'idle'
+      qrMessage.value = ''
+      return
+    }
+    await handleQrResponse(response, generation)
   } finally {
     logging.value = false
   }
 }
 
 async function pollQrLogin() {
+  qrTimer = undefined
   if (qrLoginId.value <= 0) return
+  const generation = qrGeneration
   try {
     const response = await panelApi.pollAccountQrLogin(qrLoginId.value)
-    await handleQrResponse(response)
-    if (['authorized', 'failed', 'expired', 'password'].includes(response.status)) {
-      stopQrPolling()
-    }
+    await handleQrResponse(response, generation)
   } catch {
-    stopQrPolling()
+    if (generation === qrGeneration) stopQrPolling()
   }
-}
-
-function startQrPolling() {
-  stopQrPolling()
-  qrPolling.value = true
-  qrTimer = window.setInterval(() => {
-    void pollQrLogin()
-  }, 2500)
 }
 
 function stopQrPolling() {
-  if (qrTimer) {
-    window.clearInterval(qrTimer)
-    qrTimer = undefined
-  }
-  qrPolling.value = false
+  qrGeneration++
+  window.clearTimeout(qrTimer)
+  qrTimer = undefined
+  renderedQrUrl = ''
 }
 
 async function submitQrPassword() {
+  if (logging.value) return
   if (qrLoginId.value <= 0) {
     ElMessage.warning('扫码登录会话已失效，请重新生成二维码')
     return
@@ -668,8 +641,9 @@ async function submitQrPassword() {
 
   logging.value = true
   try {
+    const generation = qrGeneration
     const response = await panelApi.submitAccountQrLoginPassword(qrLoginId.value, qrPassword.value, saveQrPasswordToSystem.value)
-    await handleQrResponse(response)
+    await handleQrResponse(response, generation)
   } finally {
     logging.value = false
   }
@@ -681,35 +655,21 @@ function normalizePhoneDigits(value?: string | null) {
   return digits
 }
 
-function accountLabel(account: AccountListItem | AccountDetail) {
-  const nickname = account.nickname ? ` / ${account.nickname}` : ''
-  const username = account.username ? ` / @${account.username}` : ''
-  return `#${account.displayNumber} ${account.displayPhone}${nickname}${username}`
+function accountAvatarName(account: AccountIdentity) {
+  return account.nickname || account.username || account.displayPhone || ''
 }
 
-async function ensureStoredAccountsLoaded() {
-  if (storedAccountsLoaded.value || storedAccountsLoading.value) return
-  storedAccountsLoading.value = true
-  try {
-    const result = await panelApi.accounts({ page: 1, pageSize: 500 })
-    storedAccounts.value = result.items
-    storedAccountsLoaded.value = true
-  } finally {
-    storedAccountsLoading.value = false
-  }
-}
-
-function onStoredAccountSelectVisible(visible: boolean) {
-  if (visible) void ensureStoredAccountsLoaded()
-}
-
-async function onQrStoredAccountChanged(value: number | null) {
-  qrStoredAccountId.value = value || null
+async function loadQrPassword() {
+  const value = qrStoredAccountId.value
+  if (qrPasswordSource.value) qrPassword.value = ''
   qrPasswordSource.value = ''
-  if (!qrStoredAccountId.value) return
+  if (!value) return
 
+  const generation = qrGeneration
+  const previous = qrPassword.value
   try {
-    const account = await panelApi.account(qrStoredAccountId.value)
+    const account = await panelApi.account(value)
+    if (generation !== qrGeneration || value !== qrStoredAccountId.value || previous !== qrPassword.value) return
     if (!account.twoFactorPassword?.trim()) {
       ElMessage.warning('该账号没有保存二级密码')
       return
@@ -718,7 +678,9 @@ async function onQrStoredAccountChanged(value: number | null) {
     qrPassword.value = account.twoFactorPassword
     qrPasswordSource.value = `已从系统账号 ${account.displayPhone} 带入已保存的二级密码`
   } catch {
-    ElMessage.warning('读取账号已保存二级密码失败')
+    if (generation === qrGeneration && value === qrStoredAccountId.value) {
+      ElMessage.warning('读取账号已保存二级密码失败')
+    }
   }
 }
 
@@ -746,22 +708,31 @@ async function prefillPhonePasswordFromStoredAccount() {
   }
 }
 
-async function handleQrResponse(response: AccountQrLoginResponse) {
+async function handleQrResponse(response: AccountQrLoginResponse, generation: number) {
+  if (generation !== qrGeneration) return
   qrLoginId.value = response.loginId
   qrStatus.value = response.status
   qrMessage.value = response.message || ''
   qrExpiresAt.value = response.expiresAtUtc || null
 
-  if (response.qrLoginUrl) {
-    qrDataUrl.value = await QRCode.toDataURL(response.qrLoginUrl, {
-      width: 248,
-      margin: 1,
-      color: { dark: '#111827', light: '#ffffff' },
-    })
+  if (!response.success && response.status === 'pending' && qrLoginId.value > 0) {
+    if (response.qrLoginUrl && response.qrLoginUrl !== renderedQrUrl) {
+      const image = await QRCode.toDataURL(response.qrLoginUrl, {
+        width: 248,
+        margin: 1,
+        color: { dark: '#111827', light: '#ffffff' },
+      })
+      if (generation !== qrGeneration) return
+      renderedQrUrl = response.qrLoginUrl
+      qrDataUrl.value = image
+    }
+    // 只在上一次轮询和二维码绘制都结束后，再安排下一次请求。
+    qrTimer = window.setTimeout(pollQrLogin, 2500)
+    return
   }
 
+  stopQrPolling()
   if (response.success) {
-    stopQrPolling()
     savedAccount.value = response.account || null
     qrStatus.value = 'authorized'
     qrMessage.value = response.message || '扫码登录成功'
@@ -772,13 +743,7 @@ async function handleQrResponse(response: AccountQrLoginResponse) {
   }
 
   if (response.status === 'password') {
-    void ensureStoredAccountsLoaded()
     ElMessage.info(response.message || '请输入两步验证密码')
-    return
-  }
-
-  if (response.status === 'pending' && qrLoginId.value > 0 && !qrPolling.value) {
-    startQrPolling()
     return
   }
 
@@ -949,13 +914,7 @@ onBeforeUnmount(() => {
   }
 })
 
-onMounted(async () => {
-  await Promise.allSettled([
-    loadTelegramApiStatus(),
-    loadLoginProxyOptions(),
-    loadWarpStatus(),
-  ])
-})
+onMounted(loadTelegramApiStatus)
 </script>
 
 <style scoped>
@@ -1137,6 +1096,10 @@ onMounted(async () => {
   display: grid;
   gap: 4px;
   color: var(--tp-muted);
+}
+
+.success-account {
+  text-align: left;
 }
 
 .login-api-warning {

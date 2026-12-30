@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using TelegramPanel.Data.Entities;
 
@@ -10,6 +11,14 @@ public class AccountRepository : Repository<Account>, IAccountRepository
 {
     public AccountRepository(AppDbContext context) : base(context)
     {
+    }
+
+    public override Task UpdateAsync(Account entity)
+    {
+        // 同步和状态检测可能长时间等待 Telegram。已跟踪的账号只提交实际变更的列。
+        return _context.Entry(entity).State == EntityState.Detached
+            ? base.UpdateAsync(entity)
+            : SaveChangesWithSqliteLockRetryAsync();
     }
 
     private IQueryable<Account> BuildQuery(int? categoryId, string? search, bool onlyWaste)
@@ -44,45 +53,36 @@ public class AccountRepository : Repository<Account>, IAccountRepository
                 || (a.Remark != null && EF.Functions.Like(a.Remark, like)));
         }
 
-        if (onlyWaste)
-        {
-            // 仅废号：基于“上次 Telegram 状态检测摘要（Summary）”做筛选。
-            // 注意：未检测的账号（Summary 为空）不会被包含。
-            query = query.Where(a =>
-                a.TelegramStatusSummary != null
-                && (
-                    // 账号封禁/停用
-                    EF.Functions.Like(a.TelegramStatusSummary, "%账号被封禁%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%被封禁/停用%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%USER_DEACTIVATED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%PHONE_NUMBER_BANNED%")
-
-                    // Session 失效/损坏
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 失效%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_UNREGISTERED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 冲突%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%AUTH_KEY_DUPLICATED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 已被撤销%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_REVOKED%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Session 无法读取%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Can't read session block%")
-
-                    // 受限/冻结/未登录
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号受限%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%Restricted%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号被冻结%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%FROZEN_METHOD_INVALID%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%需要两步验证密码%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%SESSION_PASSWORD_NEEDED%")
-
-                    // 注销/删除
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%账号已注销%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%已注销/被删除%")
-                    || EF.Functions.Like(a.TelegramStatusSummary, "%被删除%")
-                ));
-        }
-
+        if (onlyWaste) query = FilterWaste(query);
         return query.OrderByDescending(a => a.Id);
+    }
+
+    // 只认复查写入的完整结论。重新登录之前的结果和诊断提示都不能计入废号。
+    private static readonly Expression<Func<Account, bool>> IsConfirmedWaste = a =>
+        a.TelegramStatusOk == false && a.TelegramStatusCheckedAtUtc != null
+        && (a.LastLoginAt == null || a.LastLoginAt <= a.TelegramStatusCheckedAtUtc)
+        && (a.TelegramStatusSummary == ConfirmedAccountStatus.Banned
+            || a.TelegramStatusSummary == ConfirmedAccountStatus.Deleted);
+
+    public static IQueryable<Account> FilterWaste(IQueryable<Account> query) => query.Where(IsConfirmedWaste);
+
+    public async Task<bool> TrySaveConfirmedWasteAsync(Account account, DateTime checkedAtUtc, string summary, string? details,
+        CancellationToken cancellationToken)
+    {
+        // 复查开始后可能已重新登录或完成另一次检测。判断与写入放在同一条 SQL 中。
+        var updated = await ExecuteUpdateWithSqliteLockRetryAsync(token => _dbSet
+            .Where(a => a.Id == account.Id && a.UserId == account.UserId && a.SessionPath == account.SessionPath
+                && (a.LastLoginAt == null || a.LastLoginAt <= checkedAtUtc)
+                && (a.TelegramStatusCheckedAtUtc == null || a.TelegramStatusCheckedAtUtc < checkedAtUtc))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(a => a.TelegramStatusOk, false)
+                .SetProperty(a => a.TelegramStatusSummary, summary)
+                .SetProperty(a => a.TelegramStatusDetails, details)
+                .SetProperty(a => a.TelegramStatusCheckedAtUtc, checkedAtUtc), token), cancellationToken);
+
+        // ExecuteUpdate 不会更新已跟踪的实体，同一页面再次检测时需要使用最新快照。
+        await _context.Entry(account).ReloadAsync(cancellationToken);
+        return updated == 1;
     }
 
     private static string NormalizeDigits(string text)
@@ -109,6 +109,28 @@ public class AccountRepository : Repository<Account>, IAccountRepository
             .Include(a => a.Channels)
             .Include(a => a.Groups)
             .FirstOrDefaultAsync(a => a.Id == id);
+    }
+
+    public Task<Account?> GetForOperationAsync(int id, CancellationToken cancellationToken = default) =>
+        _dbSet.Include(a => a.Category).Include(a => a.Proxy)
+            .FirstOrDefaultAsync(a => a.Id == id, cancellationToken);
+
+    public Task<int> SetCategoriesAsync(
+        IReadOnlyCollection<int> ids, int? categoryId, bool replaceAssignments, CancellationToken cancellationToken)
+    {
+        // 绑定页会移出原分类里未勾选的账号，列表批量操作只处理勾选项。
+        var selected = ids.ToArray();
+        if (!replaceAssignments || categoryId == null)
+        {
+            return ExecuteUpdateWithSqliteLockRetryAsync(token => _dbSet
+                .Where(a => selected.Contains(a.Id) && a.CategoryId != categoryId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(a => a.CategoryId, categoryId), token), cancellationToken);
+        }
+
+        var changed = _dbSet.Where(a => (selected.Contains(a.Id) && a.CategoryId != categoryId)
+            || (a.CategoryId == categoryId && !selected.Contains(a.Id)));
+        return ExecuteUpdateWithSqliteLockRetryAsync(token => changed.ExecuteUpdateAsync(setters => setters
+            .SetProperty(a => a.CategoryId, a => selected.Contains(a.Id) ? categoryId : null), token), cancellationToken);
     }
 
     public override async Task<IEnumerable<Account>> GetAllAsync()
@@ -160,9 +182,13 @@ public class AccountRepository : Repository<Account>, IAccountRepository
             .CountAsync(a => a.IsActive && (a.Category == null || !a.Category.ExcludeFromOperations), cancellationToken);
     }
 
-    public async Task<(int Total, int Normal, int Limited, int Invalid)> CountDashboardAsync(CancellationToken cancellationToken = default)
+    public Task<(int Total, int Normal, int Limited, int Invalid)> CountDashboardAsync(CancellationToken cancellationToken = default) =>
+        CountDashboardAsync(_dbSet, cancellationToken);
+
+    public static async Task<(int Total, int Normal, int Limited, int Invalid)> CountDashboardAsync(
+        IQueryable<Account> accounts, CancellationToken cancellationToken)
     {
-        var counts = await _dbSet
+        var counts = await accounts
             .AsNoTracking()
             .GroupBy(_ => 1)
             .Select(g => new
@@ -215,24 +241,7 @@ public class AccountRepository : Repository<Account>, IAccountRepository
                         || EF.Functions.Like(a.TelegramStatusSummary!, "%FLOOD_WAIT%")
                         || EF.Functions.Like(a.TelegramStatusSummary!, "%创建频道接口被冻结%")
                     )),
-                Invalid = g.Count(a =>
-                    a.TelegramStatusSummary != null
-                    && a.TelegramStatusSummary != ""
-                    && (
-                        EF.Functions.Like(a.TelegramStatusSummary!, "%封禁%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%注销%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%停用%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%USER_DEACTIVATED%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%PHONE_NUMBER_BANNED%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 失效%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%AUTH_KEY_UNREGISTERED%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 冲突%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%AUTH_KEY_DUPLICATED%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 已被撤销%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%SESSION_REVOKED%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 无法读取%")
-                        || EF.Functions.Like(a.TelegramStatusSummary!, "%Can't read session block%")
-                    ))
+                Invalid = g.AsQueryable().Count(IsConfirmedWaste)
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -243,35 +252,8 @@ public class AccountRepository : Repository<Account>, IAccountRepository
 
     public async Task<(int Limited, int Banned)> CountTelegramStatusBucketsAsync(CancellationToken cancellationToken = default)
     {
-        var summaries = _dbSet
-            .AsNoTracking()
-            .Where(a => a.TelegramStatusSummary != null && a.TelegramStatusSummary != "");
-
-        var limited = await summaries.CountAsync(a =>
-            EF.Functions.Like(a.TelegramStatusSummary!, "%受限%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%冻结%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Restricted%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%FROZEN_METHOD_INVALID%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%PEER_FLOOD%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%FLOOD_WAIT%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%创建频道接口被冻结%"), cancellationToken);
-
-        var banned = await summaries.CountAsync(a =>
-            EF.Functions.Like(a.TelegramStatusSummary!, "%封禁%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%注销%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%停用%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%USER_DEACTIVATED%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%PHONE_NUMBER_BANNED%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 失效%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%AUTH_KEY_UNREGISTERED%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 冲突%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%AUTH_KEY_DUPLICATED%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 已被撤销%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%SESSION_REVOKED%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Session 无法读取%")
-            || EF.Functions.Like(a.TelegramStatusSummary!, "%Can't read session block%"), cancellationToken);
-
-        return (limited, banned);
+        var counts = await CountDashboardAsync(cancellationToken);
+        return (counts.Limited, counts.Invalid);
     }
 
     public async Task<IReadOnlyList<Account>> GetTransientFailedStatusAccountsAsync(
@@ -350,47 +332,42 @@ public class AccountRepository : Repository<Account>, IAccountRepository
         if (accountIds.Length == 0)
             return;
 
-        var linkedChannelPairs = await _context.Set<AccountChannel>()
+        var linkedChannelPairs = _context.Set<AccountChannel>()
             .AsNoTracking()
             .Join(
                 _context.Set<Channel>().AsNoTracking().Where(x => x.IsBroadcast),
                 link => link.ChannelId,
                 channel => channel.Id,
                 (link, channel) => new { link.AccountId, link.ChannelId })
-            .Where(x => accountIds.Contains(x.AccountId))
-            .ToListAsync(cancellationToken);
+            .Where(x => accountIds.Contains(x.AccountId));
 
-        var createdChannelPairs = await _context.Set<Channel>()
+        var createdChannelPairs = _context.Set<Channel>()
             .AsNoTracking()
             .Where(x => x.IsBroadcast && x.CreatorAccountId.HasValue && accountIds.Contains(x.CreatorAccountId.Value))
-            .Select(x => new { AccountId = x.CreatorAccountId!.Value, ChannelId = x.Id })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { AccountId = x.CreatorAccountId!.Value, ChannelId = x.Id });
 
-        var channelCountMap = linkedChannelPairs
-            .Concat(createdChannelPairs)
+        // 同一账号可能既是创建者又有成员记录，先在数据库按账号和资源去重再计数。
+        var channelCountMap = await linkedChannelPairs
+            .Union(createdChannelPairs)
             .GroupBy(x => x.AccountId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(x => x.ChannelId).Distinct().Count());
+            .Select(g => new { AccountId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Count, cancellationToken);
 
-        var linkedGroupPairs = await _context.Set<AccountGroup>()
+        var linkedGroupPairs = _context.Set<AccountGroup>()
             .AsNoTracking()
             .Where(x => accountIds.Contains(x.AccountId))
-            .Select(x => new { x.AccountId, x.GroupId })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { x.AccountId, x.GroupId });
 
-        var createdGroupPairs = await _context.Set<Group>()
+        var createdGroupPairs = _context.Set<Group>()
             .AsNoTracking()
             .Where(x => x.CreatorAccountId.HasValue && accountIds.Contains(x.CreatorAccountId.Value))
-            .Select(x => new { AccountId = x.CreatorAccountId!.Value, GroupId = x.Id })
-            .ToListAsync(cancellationToken);
+            .Select(x => new { AccountId = x.CreatorAccountId!.Value, GroupId = x.Id });
 
-        var groupCountMap = linkedGroupPairs
-            .Concat(createdGroupPairs)
+        var groupCountMap = await linkedGroupPairs
+            .Union(createdGroupPairs)
             .GroupBy(x => x.AccountId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(x => x.GroupId).Distinct().Count());
+            .Select(g => new { AccountId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Count, cancellationToken);
 
         foreach (var account in items)
         {

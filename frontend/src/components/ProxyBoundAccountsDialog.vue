@@ -7,8 +7,13 @@
     <el-table v-loading="dialog.loading" :data="dialog.accounts" empty-text="暂无专属绑定账号" class="bound-table">
       <el-table-column label="账号" min-width="170">
         <template #default="{ row }">
-          <div>{{ row.remark || row.nickname || '未命名账号' }} (#{{ row.displayNumber || row.id }})</div>
-          <div class="bound-meta">昵称：{{ row.nickname || '未设置' }} · 手机尾号 {{ row.phoneLastFour }}</div>
+          <div class="tg-identity">
+            <TelegramAvatar kind="account" :id="row.id" :name="row.nickname || row.remark || ''" />
+            <div>
+              <div>{{ row.remark || row.nickname || '未命名账号' }} (#{{ row.displayNumber || row.id }})</div>
+              <div class="bound-meta">昵称：{{ row.nickname || '未设置' }} · 手机尾号 {{ row.phoneLastFour }}</div>
+            </div>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="当前代理" min-width="140">
@@ -21,7 +26,13 @@
     <el-pagination v-if="dialog.total > 20" :current-page="dialog.page" :page-size="20" :total="dialog.total" :disabled="dialog.running || dialog.loading"
       layout="prev, pager, next" @current-change="loadAccounts" />
     <el-form v-if="dialog.selected" label-position="top" :disabled="dialog.running" class="bound-form">
-      <el-form-item :label="`账号 #${dialog.selected.displayNumber || dialog.selected.id} 的解绑方式`" required>
+      <el-form-item required>
+        <template #label>
+          <span class="tg-identity compact">
+            <TelegramAvatar kind="account" :id="dialog.selected.id" :name="dialog.selected.nickname || dialog.selected.remark || ''" :size="24" />
+            <span>账号 #{{ dialog.selected.displayNumber || dialog.selected.id }} 的解绑方式</span>
+          </span>
+        </template>
         <el-select v-model="dialog.strategy" placeholder="请选择解绑后的出口" class="bound-full" @change="dialog.targetId = null">
           <el-option label="解绑并绑定到指定代理" value="existing" />
           <el-option label="解绑并使用全局代理" value="global" />
@@ -51,6 +62,7 @@ import { computed, onBeforeUnmount, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 import { onBeforeRouteLeave } from 'vue-router'
 import { panelApi } from '@/api/panel'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
 import type { OutboundProxy, ProxyBoundAccount, WgcfRuntimeStatus } from '@/api/types'
 
 const emit = defineEmits<{ changed: [] }>()

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using Microsoft.Extensions.Options;
+using TelegramPanel.Web.OpenApi;
 
 namespace TelegramPanel.Web.Services;
 
@@ -125,6 +126,7 @@ public sealed class BucketBackupService
         count += await AddFileIfExistsAsync(zip, LocalConfigFile.ResolvePath(_configuration, _environment), "appsettings.local.json", cancellationToken);
         count += await AddFileIfExistsAsync(zip, _configuration["AdminAuth:CredentialsPath"] ?? "/data/admin_auth.json", "admin_auth.json", cancellationToken);
 
+        count += await AddOpenApiFilesAsync(zip, cancellationToken);
         var sessions = _configuration["Telegram:SessionsPath"] ?? Path.Combine(_environment.ContentRootPath, "sessions");
         if (Directory.Exists(sessions))
         {
@@ -138,6 +140,46 @@ public sealed class BucketBackupService
         return count;
     }
 
+    private async Task<int> AddOpenApiFilesAsync(ZipArchive zip, CancellationToken cancellationToken)
+    {
+        var root = new DirectoryInfo(OpenTokenStore.ResolveRoot(_configuration, _environment));
+        if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 0;
+
+        var count = 0;
+        foreach (var name in new[] { "tokens.json", "reply-pause.json" })
+        {
+            var file = new FileInfo(Path.Combine(root.FullName, name));
+            if (file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                count += await AddFileIfExistsAsync(zip, file.FullName, $"open-api/{name}", cancellationToken);
+        }
+
+        // 从在线数据库取一致快照，恢复后仍能识别已答和结果待核对的消息。
+        var ledger = new FileInfo(Path.Combine(root.FullName, "reply-ledger.db"));
+        if (ledger.Exists && !ledger.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = Path.GetTempFileName();
+            try
+            {
+                PersistentStorageBootstrapper.CreateValidatedSqliteSnapshot(ledger.FullName, snapshot);
+                count += await AddFileIfExistsAsync(zip, snapshot, $"open-api/{ledger.Name}", cancellationToken);
+            }
+            finally
+            {
+                File.Delete(snapshot);
+            }
+        }
+
+        var requests = new DirectoryInfo(Path.Combine(root.FullName, "requests"));
+        if (!requests.Exists || requests.Attributes.HasFlag(FileAttributes.ReparsePoint)) return count;
+        foreach (var file in requests.EnumerateFiles("*.json").Where(OpenTokenStore.IsReceipt))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            count += await AddFileIfExistsAsync(zip, file.FullName, $"open-api/requests/{file.Name}", cancellationToken, file.LastWriteTimeUtc);
+        }
+        return count;
+    }
+
     private string ResolveDatabasePath()
     {
         var cs = _configuration.GetConnectionString("DefaultConnection") ?? "Data Source=telegram-panel.db";
@@ -146,10 +188,12 @@ public sealed class BucketBackupService
         return Path.IsPathRooted(source) ? source : Path.GetFullPath(Path.Combine(_environment.ContentRootPath, source));
     }
 
-    private static async Task<int> AddFileIfExistsAsync(ZipArchive zip, string? file, string entryName, CancellationToken cancellationToken)
+    private static async Task<int> AddFileIfExistsAsync(ZipArchive zip, string? file, string entryName, CancellationToken cancellationToken,
+        DateTime? lastWriteTimeUtc = null)
     {
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file)) return 0;
         var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+        if (lastWriteTimeUtc.HasValue) entry.LastWriteTime = lastWriteTimeUtc.Value.ToLocalTime();
         await using var entryStream = entry.Open();
         await using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         await input.CopyToAsync(entryStream, cancellationToken);

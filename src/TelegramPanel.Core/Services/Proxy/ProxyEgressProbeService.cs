@@ -30,10 +30,13 @@ public interface IProxyEgressProbeService
         string stableAccountKey,
         CancellationToken cancellationToken = default) =>
         ProbeProxyAsync(proxy, stableAccountKey, cancellationToken);
+
+    Task<EgressProbeResult> VerifyWarpRouteAsync(OutboundProxy proxy, CancellationToken cancellationToken) =>
+        ProbeProxyAsync(proxy, $"telegram_panel_probe_{proxy.Id}", cancellationToken);
 }
 
 /// <summary>
-/// 检测代理和面板的公网出口；手动元数据检测使用 Trace，后台健康巡检使用轻量 ProbeUrl。
+/// 手动检测和内置 WARP 巡检使用 Trace，普通代理的后台健康巡检使用轻量 ProbeUrl。
 /// </summary>
 public sealed class ProxyEgressProbeService : IProxyEgressProbeService
 {
@@ -92,6 +95,17 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
             new Uri(ProbeOptions.MetadataUrl),
             requireWarp,
             cancellationToken);
+    }
+
+    public async Task<EgressProbeResult> VerifyWarpRouteAsync(OutboundProxy proxy, CancellationToken cancellationToken)
+    {
+        // 故障切换只依赖 Trace 和实际 Telegram 连接，地理信息服务超时不能拦住一条可用线路。
+        var options = AccountProxyResolver.BuildConnectionOptions(proxy, $"telegram_panel_probe_{proxy.Id}");
+        var result = await ProbeMetadataAsync(CreateProxyHandler(options), new Uri(ProbeOptions.MetadataUrl),
+            requireWarp: true, cancellationToken, resolveGeo: false);
+        return result.Success && result.Ip == proxy.EgressIp
+            ? result with { Country = proxy.EgressCountry ?? result.Country, City = proxy.EgressCity, Isp = proxy.EgressIsp }
+            : result;
     }
 
     public Task<EgressProbeResult> ProbeProxyHealthAsync(
@@ -197,17 +211,18 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
         SocketsHttpHandler handler,
         Uri metadataUri,
         bool requireWarp,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool resolveGeo = true)
     {
         var checkedAtUtc = DateTime.UtcNow;
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            // ResponseHeadersRead 的 HttpClient 超时只覆盖响应头，Trace 正文也要有截止时间。
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(25));
             using (handler)
-            using (var client = new HttpClient(handler)
-            {
-                Timeout = TimeSpan.FromSeconds(25)
-            })
+            using (var client = new HttpClient(handler))
             using (var request = new HttpRequestMessage(HttpMethod.Get, metadataUri))
             {
                 request.Headers.UserAgent.ParseAdd("TelegramPanel-EgressProbe/1.0");
@@ -216,12 +231,12 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
                 using var response = await client.SendAsync(
                     request,
                     HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken);
+                    timeout.Token);
                 if (!response.IsSuccessStatusCode)
                     throw new HttpRequestException($"出口检测返回 HTTP {(int)response.StatusCode}");
 
-                await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                var body = await ReadLimitedAsync(responseStream, cancellationToken);
+                await using var responseStream = await response.Content.ReadAsStreamAsync(timeout.Token);
+                var body = await ReadLimitedAsync(responseStream, timeout.Token);
                 var values = ParseTrace(body);
 
                 if (!values.TryGetValue("ip", out var ipText)
@@ -234,9 +249,13 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
                 values.TryGetValue("loc", out var country);
                 values.TryGetValue("warp", out var warpStatus);
                 if (requireWarp && warpStatus is not ("on" or "plus"))
-                    throw new InvalidDataException($"Cloudflare Trace 未报告 WARP 已启用：warp={warpStatus ?? "unknown"}");
+                {
+                    var status = warpStatus == "off" ? "off" : null;
+                    return new EgressProbeResult(false, null, null, null, null, status, null, checkedAtUtc,
+                        $"Cloudflare Trace 未报告 WARP 已启用：warp={status ?? "unknown"}");
+                }
 
-                var geo = await ResolveGeoMetadataAsync(ip, cancellationToken);
+                var geo = resolveGeo ? await ResolveGeoMetadataAsync(ip, cancellationToken) : null;
 
                 stopwatch.Stop();
                 return new EgressProbeResult(
@@ -508,6 +527,9 @@ public sealed class ProxyEgressProbeService : IProxyEgressProbeService
 
     private static string SanitizeError(Exception exception)
     {
+        if (exception is OperationCanceledException or TimeoutException
+            || exception.InnerException is OperationCanceledException or TimeoutException)
+            return "出口检测超时，请检查代理线路和检测地址的连通性";
         var message = exception.Message.Replace('\r', ' ').Replace('\n', ' ').Trim();
         return message.Length <= 500 ? message : message[..500];
     }

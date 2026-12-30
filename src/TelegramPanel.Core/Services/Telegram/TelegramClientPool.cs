@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -24,6 +23,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
     private readonly ILogger<TelegramClientPool> _logger;
     private readonly TelegramAccountUpdateHub _updateHub;
     private readonly IAccountProxyResolver _proxyResolver;
+    private readonly IManagedWarpRecovery? _warpRecovery;
     private readonly ISessionPathResolver _sessionPathResolver;
     private readonly object _lifecycleGate = new();
     private readonly SemaphoreSlim _removeAllLock = new(1, 1);
@@ -38,13 +38,15 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         ILogger<TelegramClientPool> logger,
         TelegramAccountUpdateHub updateHub,
         IAccountProxyResolver proxyResolver,
-        ISessionPathResolver sessionPathResolver)
+        ISessionPathResolver sessionPathResolver,
+        IManagedWarpRecovery? warpRecovery = null)
     {
         TelegramLayerCompatibility.EnsureRegistered();
         _configuration = configuration;
         _logger = logger;
         _updateHub = updateHub;
         _proxyResolver = proxyResolver;
+        _warpRecovery = warpRecovery;
         _sessionPathResolver = sessionPathResolver;
         ConfigureWTelegramLoggingOnce();
     }
@@ -141,6 +143,11 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
             proxyResolution);
     }
 
+    public Task<Client> GetOrCreateLoginClientAsync(int loginId, TelegramLoginParameters login,
+        string sessionPath, string phoneNumber, AccountProxyResolution proxyResolution) =>
+        GetOrCreateClientCoreAsync(loginId, login.Api.ApiId, login.Api.ApiHash, sessionPath, login.Api.ApiHash,
+            phoneNumber, null, login.Device.Key, proxyResolution, login.Device.Profile);
+
     private async Task<Client> GetOrCreateClientCoreAsync(
         int accountId,
         int apiId,
@@ -150,7 +157,8 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         string? phoneNumber,
         long? userId,
         string? deviceProfileKey,
-        AccountProxyResolution? proxyOverride)
+        AccountProxyResolution? proxyOverride,
+        TelegramClientDeviceProfile? frozenDevice = null)
     {
         sessionPath = _sessionPathResolver.Resolve(sessionPath);
 
@@ -196,21 +204,34 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
 
             // 手动登录使用尚未入库的临时 ID，必须优先采用调用方在首次连接前
             // 明确解析的路由，禁止因为数据库查不到账号而降级到全局或直连。
-            var proxyResolution = proxyOverride
-                                  ?? await _proxyResolver.ResolveAsync(accountId);
+            var proxyResolution = proxyOverride;
+            if (proxyResolution == null)
+            {
+                var stored = await _proxyResolver.ResolveClientAsync(accountId);
+                proxyResolution = stored.Route;
+                if (stored.Login is { } login)
+                {
+                    // 旧模块可能按全局配置传入 API。正式连接始终以账号记录为准。
+                    if (string.IsNullOrWhiteSpace(sessionKey) || string.Equals(sessionKey, apiHash, StringComparison.OrdinalIgnoreCase))
+                        sessionKey = login.Api.ApiHash;
+                    apiId = login.Api.ApiId;
+                    apiHash = login.Api.ApiHash;
+                    phoneNumber = login.Phone;
+                    userId = login.UserId ?? userId;
+                    frozenDevice = login.Device.Profile;
+                }
+            }
             var accountProxy = proxyResolution.Proxy
                                ?? (proxyResolution.UseGlobalProxy
                                    ? throw new InvalidOperationException(
                                        "全局代理路由未在客户端创建前解析，已阻止降级为直连；旧出口客户端不会被复用")
                                    : null);
 
-            // 使用配置的账号画像；没有账号专属选择时回退到系统默认画像。
+            // 首次登录与正式客户端都优先使用已固定的值，老接口的自定义解析器仍可按键取值。
             phoneNumber = NormalizePhone(phoneNumber);
-            var deviceProfile = TelegramDeviceProfileCatalog.ResolveClientProfile(
-                _configuration,
-                apiId,
-                deviceProfileKey,
-                $"{apiId}:{phoneNumber}:{sessionPath}");
+            var deviceProfile = frozenDevice ?? TelegramDeviceBinding.Create(_configuration,
+                new TelegramApiCredentials(apiId, apiHash), deviceProfileKey,
+                phoneNumber ?? userId?.ToString() ?? accountId.ToString()).Profile;
             string Config(string what)
             {
                 return what switch
@@ -230,8 +251,18 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
                 };
             }
 
-            var client = new Client(Config);
-            TelegramClientProxyConfigurator.Apply(client, accountProxy);
+            // SDK 默认会在短期限流时等待并重发请求。让调用方收到原始等待时间，按业务暂停或提示。
+            var client = new Client(Config) { FloodRetryThreshold = 0 };
+            if (proxyOverride == null && _warpRecovery != null
+                && accountProxy is { Kind: OutboundProxyKinds.WireGuardWarp, ManagedWgcfProfile: not null })
+            {
+                var connection = new ManagedWarpConnection(accountId, accountProxy, _warpRecovery, _logger);
+                client.TcpHandler = connection.ConnectAsync;
+            }
+            else
+            {
+                TelegramClientProxyConfigurator.Apply(client, accountProxy);
+            }
             if (accountProxy is { Protocol: OutboundProxyProtocols.Http or OutboundProxyProtocols.Socks5 })
             {
                 _logger.LogInformation(
@@ -248,8 +279,6 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
                     accountId,
                     accountProxy.ProxyId);
             }
-            TryRebindApiIdForLoadedSession(client, apiId);
-
             UpdateManager? updateManager = null;
             updateManager = client.WithUpdateManager(update => HandleTelegramUpdateAsync(accountId, updateManager!, update));
 
@@ -257,7 +286,8 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
             client.OnOther += (update) =>
             {
                 _logger.LogDebug("Account {AccountId} received update: {Update}", accountId, update.GetType().Name);
-                return Task.CompletedTask;
+                return client.TcpHandler.Target is ManagedWarpConnection connection
+                    ? connection.OnOtherAsync(update) : Task.CompletedTask;
             };
 
             var accepted = false;
@@ -421,6 +451,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
 
         try
         {
+            (client.TcpHandler.Target as ManagedWarpConnection)?.Stop();
             await client.DisposeAsync();
             lock (_lifecycleGate)
             {
@@ -469,6 +500,7 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         {
             try
             {
+                (client.TcpHandler.Target as ManagedWarpConnection)?.Stop();
                 client.Dispose();
             }
             catch
@@ -478,69 +510,6 @@ public class TelegramClientPool : ITelegramClientPool, IDisposable
         }
 
         GC.SuppressFinalize(this);
-    }
-
-    private void TryRebindApiIdForLoadedSession(Client client, int desiredApiId)
-    {
-        try
-        {
-            var clientType = typeof(Client);
-            var sessionField = clientType.GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic);
-            var sessionObj = sessionField?.GetValue(client);
-            if (sessionObj == null)
-                return;
-
-            var sessionType = sessionObj.GetType();
-
-            int? currentApiId = null;
-            var apiIdField = sessionType.GetField("ApiId", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (apiIdField?.FieldType == typeof(int))
-                currentApiId = (int)apiIdField.GetValue(sessionObj)!;
-
-            var apiIdProp = sessionType.GetProperty("ApiId", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (currentApiId == null && apiIdProp?.PropertyType == typeof(int) && apiIdProp.CanRead)
-                currentApiId = (int)apiIdProp.GetValue(sessionObj)!;
-
-            if (currentApiId.HasValue && currentApiId.Value == desiredApiId)
-                return;
-
-            var updated = false;
-            if (apiIdField?.FieldType == typeof(int))
-            {
-                apiIdField.SetValue(sessionObj, desiredApiId);
-                updated = true;
-            }
-            else if (apiIdProp?.PropertyType == typeof(int) && apiIdProp.CanWrite)
-            {
-                apiIdProp.SetValue(sessionObj, desiredApiId);
-                updated = true;
-            }
-
-            var clientApiIdField = clientType.GetField("_api_id", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (clientApiIdField?.FieldType == typeof(int))
-            {
-                clientApiIdField.SetValue(client, desiredApiId);
-                updated = true;
-            }
-
-            if (!updated)
-                return;
-
-            var save = sessionType.GetMethod("Save", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (save != null)
-            {
-                lock (sessionObj) save.Invoke(sessionObj, null);
-            }
-
-            _logger.LogInformation(
-                "Rebound WTelegram session ApiId from {OldApiId} to {NewApiId} to apply new global Telegram API config",
-                currentApiId,
-                desiredApiId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Failed to rebind WTelegram session ApiId (ignored)");
-        }
     }
 
     private void ConfigureWTelegramLoggingOnce()

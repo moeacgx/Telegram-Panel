@@ -21,6 +21,7 @@ public class GroupService : IGroupService
     private readonly IAccountProxyResolver _proxyResolver;
     private readonly ILogger<GroupService> _logger;
     private readonly ISessionPathResolver _sessionPathResolver;
+    private readonly TelegramAvatarCache _avatars;
 
     public GroupService(
         ITelegramClientPool clientPool,
@@ -28,7 +29,8 @@ public class GroupService : IGroupService
         IConfiguration configuration,
         IAccountProxyResolver proxyResolver,
         ILogger<GroupService> logger,
-        ISessionPathResolver sessionPathResolver)
+        ISessionPathResolver sessionPathResolver,
+        TelegramAvatarCache avatars)
     {
         _clientPool = clientPool;
         _accountManagement = accountManagement;
@@ -36,6 +38,7 @@ public class GroupService : IGroupService
         _proxyResolver = proxyResolver;
         _logger = logger;
         _sessionPathResolver = sessionPathResolver;
+        _avatars = avatars;
     }
 
     public async Task<List<GroupInfo>> GetOwnedGroupsAsync(int accountId)
@@ -109,323 +112,108 @@ public class GroupService : IGroupService
     public async Task<List<GroupInfo>> GetVisibleGroupsAsync(int accountId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         var client = await GetOrCreateConnectedClientAsync(accountId, cancellationToken);
+        var startedAt = DateTime.UtcNow;
+        var dialogs = await ExecuteTelegramRequestAsync(accountId, "拉取频道/群组对话列表",
+            () => client.Messages_GetAllDialogs(), cancellationToken, resetClientOnTimeout: true);
+        _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt);
+        return await ReadGroupsAsync(accountId, client, dialogs.chats.Values, cancellationToken);
+    }
 
+    internal async Task<List<GroupInfo>> ReadGroupsAsync(int accountId, Client client,
+        IEnumerable<ChatBase> chats, CancellationToken cancellationToken)
+    {
         var groups = new List<GroupInfo>();
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            cancellationToken,
-            resetClientOnTimeout: true);
-
-        foreach (var (_, chat) in dialogs.chats)
+        foreach (var chat in chats)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            // 基础群组（Chat 类型，非 Channel）
-            if (chat is Chat basicChat && basicChat.IsActive)
-            {
-                var memberCount = (int)basicChat.participants_count;
-                var about = ReadString(basicChat, null, "about", "About");
-                var username = ReadString(basicChat, null, "username", "Username", "MainUsername");
-                var isCreator = false;
-                var isAdmin = false;
-
-                try
-                {
-                    var fullChat = await ExecuteTelegramRequestAsync(
-                        accountId,
-                        $"拉取基础群详情({basicChat.id})",
-                        () => client.Messages_GetFullChat(basicChat.id),
-                        cancellationToken,
-                        resetClientOnTimeout: false);
-                    if (fullChat.full_chat is ChatFull cf)
-                    {
-                        about = ReadString(cf, about, "about", "About");
-                        memberCount = Math.Max(memberCount, ReadInt(cf, memberCount, "participants_count", "ParticipantsCount", "participantsCount"));
-
-                        if (cf.participants is ChatParticipants cp)
-                        {
-                            memberCount = Math.Max(memberCount, cp.participants.Count());
-                            var self = cp.participants.FirstOrDefault(p => GetChatParticipantUserId(p) == client.User!.id);
-                            isCreator = self is ChatParticipantCreator;
-                            isAdmin = isCreator || self is ChatParticipantAdmin;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (TryGetFloodWaitSeconds(ex.Message, out var seconds))
-                    {
-                        _logger.LogWarning("GetFullChat hit rate limit, retry after {Seconds}s (chatId={ChatId})", seconds, basicChat.id);
-                        await Task.Delay(TimeSpan.FromSeconds(seconds));
-                    }
-                    else
-                    {
-                        _logger.LogWarning("Failed to get full chat info for {ChatId}: {Error}", basicChat.id, ex.Message);
-                        _logger.LogDebug(ex, "GetFullChat debug details (chatId={ChatId})", basicChat.id);
-                    }
-                }
-
-                groups.Add(new GroupInfo
-                {
-                    TelegramId = basicChat.id,
-                    Title = basicChat.title,
-                    Username = username,
-                    MemberCount = memberCount,
-                    About = about,
-                    CreatorAccountId = isCreator ? accountId : null,
-                    IsCreator = isCreator,
-                    IsAdmin = isAdmin,
-                    SyncedAt = DateTime.UtcNow
-                });
-
-                continue;
-            }
-
-            // 超级群组（Channel 类型但 megagroup=true，即 !IsChannel）
-            if (chat is not Channel channel || !channel.IsActive || channel.IsChannel)
+            if (!chat.IsActive || chat.IsChannel || chat is not (Chat or Channel))
                 continue;
 
-            try
-            {
-                var isCreator =
-                    ReadBool(channel, "creator", "Creator", "is_creator", "IsCreator")
-                    || ReadFlagsHas(channel, flagName: "creator", memberNames: new[] { "flags", "Flags" });
-                var adminRights = ReadObject(channel, "admin_rights", "AdminRights", "adminRights");
-                var isAdmin = isCreator || adminRights != null;
-
-                var memberCount = ReadInt(channel, 0, "participants_count", "ParticipantsCount", "participantsCount", "memberCount", "MemberCount");
-                string? about = null;
-                try
-                {
-                    var fullChannel = await ExecuteTelegramRequestAsync(
-                        accountId,
-                        $"拉取超级群详情({channel.id})",
-                        () => client.Channels_GetFullChannel(channel),
-                        cancellationToken,
-                        resetClientOnTimeout: false);
-                    memberCount = fullChannel.full_chat.ParticipantsCount;
-                    about = (fullChannel.full_chat as ChannelFull)?.about;
-                }
-                catch (Exception ex)
-                {
-                    if (ex.Message.Contains("CHANNEL_MONOFORUM_UNSUPPORTED", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _logger.LogDebug("Skipping full info for group {GroupId}: {Error}", channel.id, ex.Message);
-                    }
-                    else if (TryGetFloodWaitSeconds(ex.Message, out var seconds))
-                    {
-                        _logger.LogWarning("GetFullGroup hit rate limit, retry after {Seconds}s (groupId={GroupId})", seconds, channel.id);
-                        await Task.Delay(TimeSpan.FromSeconds(seconds));
-                    }
-                    else
-                    {
-                        _logger.LogWarning("Failed to get full group info for {GroupId}: {Error}", channel.id, ex.Message);
-                        _logger.LogDebug(ex, "GetFullGroup debug details (groupId={GroupId})", channel.id);
-                    }
-                }
-
-                groups.Add(new GroupInfo
-                {
-                    TelegramId = channel.id,
-                    AccessHash = channel.access_hash,
-                    Title = channel.title,
-                    Username = channel.MainUsername,
-                    MemberCount = memberCount,
-                    About = about,
-                    CreatorAccountId = isCreator ? accountId : null,
-                    IsCreator = isCreator,
-                    IsAdmin = isAdmin,
-                    CreatedAt = channel.date,
-                    SyncedAt = DateTime.UtcNow
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to get visible group info for {GroupId}", channel.id);
-            }
+            groups.Add(await ReadGroupAsync(accountId, client, chat, cancellationToken));
         }
 
-        _logger.LogInformation("Found {Count} visible groups for account {AccountId}", groups.Count, accountId);
+        _logger.LogInformation("账号 {AccountId} 读取到 {Count} 个群组", accountId, groups.Count);
         return groups;
     }
 
-    private static bool TryGetFloodWaitSeconds(string message, out int seconds)
+    private async Task<GroupInfo> ReadGroupAsync(int accountId, Client client, ChatBase chat, CancellationToken cancellationToken)
     {
-        seconds = 0;
-        if (string.IsNullOrWhiteSpace(message))
-            return false;
-
-        if (!TelegramRpcErrorTranslator.TryGetRpcWaitSeconds(message, "FLOOD_WAIT_", out seconds))
-            return false;
-
-        if (seconds < 1) seconds = 1;
-        if (seconds > 120) seconds = 120;
-        return true;
-    }
-
-    private static bool ReadBool(object obj, params string[] names)
-    {
-        foreach (var name in names)
+        ChatFullBase? details = null;
+        try
         {
-            if (TryReadMember(obj, name, out var value) && value is bool b)
-                return b;
+            var full = await ExecuteTelegramRequestAsync(accountId, $"拉取群组详情({chat.ID})",
+                () => chat is Channel mega ? client.Channels_GetFullChannel(mega) : client.Messages_GetFullChat(chat.ID),
+                cancellationToken, resetClientOnTimeout: false);
+            details = full.full_chat;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !TelegramRpcErrorTranslator.IsFloodWait(ex))
+        {
+            _logger.LogDebug(ex, "读取群组 {GroupId} 详情失败，使用对话列表中的信息", chat.ID);
         }
 
-        return false;
-    }
-
-    private static bool ReadFlagsHas(object obj, string flagName, string[] memberNames)
-    {
-        foreach (var memberName in memberNames)
+        if (chat is Chat basic)
         {
-            if (!TryReadMember(obj, memberName, out var value) || value == null)
-                continue;
-
-            if (value is Enum enumValue)
+            var full = details as ChatFull;
+            var participants = (full?.participants as ChatParticipants)?.participants;
+            var self = participants?.FirstOrDefault(p => p.UserId == client.User!.id);
+            var creator = self is ChatParticipantCreator || (self == null && basic.flags.HasFlag(Chat.Flags.creator));
+            return new GroupInfo
             {
-                var flagEnum = TryGetEnumFlag(enumValue.GetType(), flagName);
-                if (flagEnum != null)
-                    return enumValue.HasFlag(flagEnum);
-                continue;
-            }
-
-            if (value is int intFlags)
-                return ReadNumericFlagsHas(obj, flagName, intFlags);
-            if (value is long longFlags)
-                return ReadNumericFlagsHas(obj, flagName, longFlags);
+                TelegramId = basic.id,
+                Title = basic.title,
+                MemberCount = Math.Max(basic.participants_count, participants?.Length ?? 0),
+                About = full?.about,
+                DetailsAvailable = full != null,
+                CreatorAccountId = creator ? accountId : null,
+                IsCreator = creator,
+                IsAdmin = creator || self is ChatParticipantAdmin || (self == null && basic.admin_rights != null),
+                SyncedAt = DateTime.UtcNow
+            };
         }
 
-        return false;
-    }
-
-    private static bool ReadNumericFlagsHas(object obj, string flagName, long flagsValue)
-    {
-        var flagsType = obj.GetType().GetNestedType("Flags");
-        if (flagsType == null || !flagsType.IsEnum)
-            return false;
-
-        var flagEnum = TryGetEnumFlag(flagsType, flagName);
-        if (flagEnum == null)
-            return false;
-
-        var flagValue = Convert.ToInt64(flagEnum);
-        return (flagsValue & flagValue) == flagValue;
-    }
-
-    private static Enum? TryGetEnumFlag(Type enumType, string flagName)
-    {
-        var names = Enum.GetNames(enumType);
-        var match = names.FirstOrDefault(n => string.Equals(n, flagName, StringComparison.OrdinalIgnoreCase));
-        if (match == null)
-            return null;
-
-        return (Enum)Enum.Parse(enumType, match);
-    }
-
-    private static int ReadInt(object obj, int fallback, params string[] names)
-    {
-        foreach (var name in names)
+        var channel = (Channel)chat;
+        var channelDetails = details as ChannelFull;
+        var isCreator = channel.flags.HasFlag(Channel.Flags.creator);
+        return new GroupInfo
         {
-            if (TryReadMember(obj, name, out var value))
-            {
-                if (value is int i) return i;
-                if (value is long l) return unchecked((int)l);
-                if (value is short s) return s;
-                if (value is byte by) return by;
-            }
-        }
-
-        return fallback;
-    }
-
-    private static long ReadLong(object obj, long fallback, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value))
-            {
-                if (value is long l) return l;
-                if (value is int i) return i;
-                if (value is short s) return s;
-                if (value is byte by) return by;
-            }
-        }
-
-        return fallback;
-    }
-
-    private static string? ReadString(object obj, string? fallback, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value) && value is string s)
-                return s;
-        }
-
-        return fallback;
-    }
-
-    private static object? ReadObject(object obj, params string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (TryReadMember(obj, name, out var value) && value != null)
-                return value;
-        }
-
-        return null;
-    }
-
-    private static bool TryReadMember(object obj, string name, out object? value)
-    {
-        var type = obj.GetType();
-
-        var prop = type.GetProperty(name);
-        if (prop != null && prop.CanRead)
-        {
-            value = prop.GetValue(obj);
-            return true;
-        }
-
-        var field = type.GetField(name);
-        if (field != null)
-        {
-            value = field.GetValue(obj);
-            return true;
-        }
-
-        value = null;
-        return false;
-    }
-
-    private static long GetChatParticipantUserId(object participant)
-    {
-        return ReadLong(participant, 0, "user_id", "UserId", "userId");
+            TelegramId = channel.id,
+            AccessHash = channel.access_hash,
+            Title = channel.title,
+            Username = channel.MainUsername,
+            MemberCount = channelDetails?.ParticipantsCount ?? channel.participants_count,
+            About = channelDetails?.about,
+            DetailsAvailable = channelDetails != null,
+            CreatorAccountId = isCreator ? accountId : null,
+            IsCreator = isCreator,
+            IsAdmin = isCreator || channel.admin_rights != null,
+            CreatedAt = channel.date,
+            SyncedAt = DateTime.UtcNow
+        };
     }
 
     public async Task<GroupInfo?> GetGroupInfoAsync(int accountId, long groupId)
     {
-        var groups = await GetVisibleGroupsAsync(accountId);
-        return groups.FirstOrDefault(g => g.TelegramId == groupId);
+        var client = await GetOrCreateConnectedClientAsync(accountId);
+        var chat = await FindGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        return chat == null ? null : await ReadGroupAsync(accountId, client, chat, CancellationToken.None);
     }
 
-    public async Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string title, string? about)
+    public async Task<bool> UpdateGroupInfoAsync(int accountId, long groupId, string? title, string? about)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var group = await GetEditableMegaGroupAsync(accountId, client, groupId, CancellationToken.None);
 
-        title = (title ?? string.Empty).Trim();
-        about = string.IsNullOrWhiteSpace(about) ? null : about.Trim();
-        if (string.IsNullOrWhiteSpace(title))
-            throw new ArgumentException("群组标题不能为空", nameof(title));
-
-        await client.Channels_EditTitle(group, title);
+        if (title != null)
+        {
+            title = title.Trim();
+            if (title.Length == 0) throw new ArgumentException("群组标题不能为空", nameof(title));
+            if (title != group.title)
+                await TelegramChatOperations.ApplyChangeAsync(() => client.Channels_EditTitle(group, title));
+        }
+        // 省略简介时保留，显式传入空字符串时清空。
         if (about != null)
-            await client.Messages_EditChatAbout(group, about);
+            await TelegramChatOperations.ApplyChangeAsync(() => client.Messages_EditChatAbout(group, about.Trim()));
 
         return true;
     }
@@ -434,39 +222,7 @@ public class GroupService : IGroupService
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var group = await GetEditableMegaGroupAsync(accountId, client, groupId, CancellationToken.None);
-
-        if (isPublic)
-        {
-            username = (username ?? string.Empty).Trim().TrimStart('@');
-            if (string.IsNullOrWhiteSpace(username))
-                throw new InvalidOperationException("公开群组需要设置用户名");
-
-            var current = (group.MainUsername ?? string.Empty).Trim();
-            if (string.Equals(current, username, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            var available = await client.Channels_CheckUsername(group, username);
-            if (!available)
-                throw new InvalidOperationException($"用户名 '{username}' 不可用");
-
-            try
-            {
-                await client.Channels_UpdateUsername(group, username);
-            }
-            catch (RpcException ex) when (ex.Message.Contains("USERNAME_NOT_MODIFIED", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-        else
-        {
-            if (string.IsNullOrWhiteSpace(group.MainUsername))
-                return true;
-
-            await client.Channels_UpdateUsername(group, string.Empty);
-        }
-
-        return true;
+        return await TelegramChatOperations.SetVisibilityAsync(client, group, isPublic, username);
     }
 
     public async Task<bool> SetGroupPhotoAsync(
@@ -498,6 +254,7 @@ public class GroupService : IGroupService
                 flags = InputChatUploadedPhoto.Flags.has_file,
                 file = uploaded
             });
+            _avatars.Uploaded(TelegramAvatarCache.ChatKey(group.id, group: true), encoded, chat: true);
 
             return true;
         }
@@ -509,44 +266,39 @@ public class GroupService : IGroupService
 
     private async Task<Channel> GetEditableMegaGroupAsync(int accountId, Client client, long groupId, CancellationToken cancellationToken)
     {
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            cancellationToken,
-            resetClientOnTimeout: true);
-
-        var normalizedId = groupId > 0 ? groupId : Math.Abs(groupId);
-        var mega = dialogs.chats.Values.OfType<Channel>()
-            .FirstOrDefault(x => x.IsActive && !x.IsChannel && x.id == normalizedId);
-        if (mega != null)
-            return mega;
-
-        if (dialogs.chats.Values.OfType<Chat>().Any(x => x.IsActive && x.id == normalizedId))
-            throw new InvalidOperationException("当前仅支持超级群组自动修改资料/公开状态");
-
-        throw new InvalidOperationException($"群组 {groupId} not found");
+        var chat = await GetGroupChatAsync(accountId, client, groupId, cancellationToken);
+        return chat as Channel ?? throw new ChannelAccessException("当前仅支持超级群组自动修改资料/公开状态");
     }
 
-    private async Task<ChatBase> GetGroupChatAsync(int accountId, Client client, long groupId, CancellationToken cancellationToken)
+    private async Task<ChatBase> GetGroupChatAsync(int accountId, Client client, long groupId,
+        CancellationToken cancellationToken, bool includeInactive = false)
     {
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            cancellationToken,
-            resetClientOnTimeout: true);
+        return await FindGroupChatAsync(accountId, client, groupId, cancellationToken, includeInactive)
+            ?? throw new ChannelAccessException("找不到该群组，请同步群组并检查账号是否仍在群内");
+    }
 
-        var normalizedId = NormalizeGroupId(groupId);
-        var chat = dialogs.chats.Values.FirstOrDefault(x =>
-            x switch
-            {
-                Chat basicChat => basicChat.IsActive && basicChat.id == normalizedId,
-                Channel channel => channel.IsActive && !channel.IsChannel && channel.id == normalizedId,
-                _ => false
-            });
+    private async Task<ChatBase?> FindGroupChatAsync(int accountId, Client client, long groupId,
+        CancellationToken cancellationToken, bool includeInactive = false)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var id = NormalizeGroupId(groupId);
+        var key = TelegramAvatarCache.ChatKey(id, group: true);
+        if (_avatars.TryReadDialogs(accountId, key, out var cached) && cached is Chat or Channel { access_hash: not 0 })
+        {
+            var fresh = await ExecuteTelegramRequestAsync(accountId, $"读取群组({id})",
+                () => TelegramChatOperations.RefreshAsync(client, id, (cached as Channel)?.access_hash),
+                cancellationToken, resetClientOnTimeout: true);
+            if (fresh is Chat or Channel { IsChannel: false })
+                return fresh;
+        }
 
-        return chat ?? throw new InvalidOperationException($"群组 {groupId} not found");
+        cancellationToken.ThrowIfCancellationRequested();
+        var startedAt = DateTime.UtcNow;
+        var dialogs = await ExecuteTelegramRequestAsync(accountId, "拉取频道/群组对话列表",
+            () => client.Messages_GetAllDialogs(), cancellationToken, resetClientOnTimeout: true);
+        _avatars.RememberDialogs(accountId, dialogs.chats.Values, startedAt, syncAvatars: false);
+        return dialogs.chats.Values.FirstOrDefault(chat => chat.ID == id && (includeInactive || chat.IsActive)
+            && chat is Chat or Channel { IsChannel: false });
     }
 
     private static long NormalizeGroupId(long groupId)
@@ -557,10 +309,30 @@ public class GroupService : IGroupService
         return groupId > 0 ? groupId : Math.Abs(groupId);
     }
 
-    private static AdminRights SanitizeGroupAdminRights(AdminRights rights)
+    internal static AdminRights? ResolveAdminRights(ChatBase chat, AdminRights? rights, string? title, bool strict)
     {
-        var sanitized = rights & ~AdminRights.PostMessages & ~AdminRights.EditMessages;
-        return sanitized == AdminRights.None ? AdminRights.BasicAdmin & ~AdminRights.PostMessages & ~AdminRights.EditMessages : sanitized;
+        if (chat is Chat)
+        {
+            if (strict && (rights.HasValue || title != null))
+                throw new UnsupportedChatOptionException("普通群只支持设置管理员，请省略 rights 和 admin_title");
+            return null;
+        }
+        if (chat is not Channel group) throw new InvalidOperationException("群组类型无效");
+
+        const AdminRights channelOnly = AdminRights.PostMessages | AdminRights.EditMessages;
+        var requested = rights ?? (AdminRights.BasicAdmin & ~channelOnly);
+        var effective = requested & ~channelOnly;
+        if (effective == AdminRights.None || (strict && requested != effective))
+            throw new UnsupportedChatOptionException("群组权限不能包含频道发帖或编辑权限（2、4）");
+        if (strict && effective.HasFlag(AdminRights.ManageTopics) && !group.flags.HasFlag(Channel.Flags.forum))
+            throw new UnsupportedChatOptionException("仅启用话题的超级群支持管理话题权限");
+        return effective;
+    }
+
+    internal static void ValidateKick(ChatBase chat, bool permanentBan)
+    {
+        if (permanentBan && chat is Chat)
+            throw new UnsupportedChatOptionException("普通群不支持永久封禁，请使用普通踢出");
     }
 
     private static ChatBannedRights BuildKickRights(bool permanentBan)
@@ -571,36 +343,6 @@ public class GroupService : IGroupService
             flags = ChatBannedRights.Flags.view_messages,
             until_date = until
         };
-    }
-
-    private static ChatAdminRights ConvertAdminRights(AdminRights rights)
-    {
-        ChatAdminRights.Flags flags = 0;
-
-        if (rights.HasFlag(AdminRights.ChangeInfo))
-            flags |= ChatAdminRights.Flags.change_info;
-        if (rights.HasFlag(AdminRights.PostMessages))
-            flags |= ChatAdminRights.Flags.post_messages;
-        if (rights.HasFlag(AdminRights.EditMessages))
-            flags |= ChatAdminRights.Flags.edit_messages;
-        if (rights.HasFlag(AdminRights.DeleteMessages))
-            flags |= ChatAdminRights.Flags.delete_messages;
-        if (rights.HasFlag(AdminRights.BanUsers))
-            flags |= ChatAdminRights.Flags.ban_users;
-        if (rights.HasFlag(AdminRights.InviteUsers))
-            flags |= ChatAdminRights.Flags.invite_users;
-        if (rights.HasFlag(AdminRights.PinMessages))
-            flags |= ChatAdminRights.Flags.pin_messages;
-        if (rights.HasFlag(AdminRights.ManageCall))
-            flags |= ChatAdminRights.Flags.manage_call;
-        if (rights.HasFlag(AdminRights.AddAdmins))
-            flags |= ChatAdminRights.Flags.add_admins;
-        if (rights.HasFlag(AdminRights.Anonymous))
-            flags |= ChatAdminRights.Flags.anonymous;
-        if (rights.HasFlag(AdminRights.ManageTopics))
-            flags |= ChatAdminRights.Flags.manage_topics;
-
-        return new ChatAdminRights { flags = flags };
     }
 
     public async Task<InviteResult> InviteUserAsync(int accountId, long groupId, string username)
@@ -629,6 +371,8 @@ public class GroupService : IGroupService
         catch (RpcException ex)
         {
             _logger.LogWarning("Failed to invite @{Username} to group {GroupId}: {Error}", username, groupId, ex.Message);
+            if (TelegramRpcErrorTranslator.IsFloodWait(ex))
+                return new InviteResult(username, false, TelegramRpcErrorTranslator.FloodWaitMessage("邀请成员", ex));
             if (ex.Message.Contains("USER_ALREADY_PARTICIPANT", StringComparison.OrdinalIgnoreCase))
                 return new InviteResult(username, true);
             if (ex.Message.Contains("USER_BOT", StringComparison.OrdinalIgnoreCase))
@@ -652,8 +396,9 @@ public class GroupService : IGroupService
         {
             var result = await InviteUserAsync(accountId, groupId, username);
             results.Add(result);
+            if (result.Error?.Contains("FLOOD_WAIT", StringComparison.OrdinalIgnoreCase) == true) break;
 
-            if (usernames.IndexOf(username) < usernames.Count - 1 && delayMs > 0)
+            if (results.Count < usernames.Count && delayMs > 0)
                 await Task.Delay(delayMs + Random.Shared.Next(500, 1500));
         }
 
@@ -662,27 +407,37 @@ public class GroupService : IGroupService
 
     public async Task<bool> SetAdminAsync(int accountId, long groupId, string username, AdminRights rights, string title = "Admin")
     {
+        await SetAdminCoreAsync(accountId, groupId, username, rights, title, strict: false);
+        return true;
+    }
+
+    public Task<AdminGrant> SetAdminAndVerifyAsync(int accountId, long groupId, string username, AdminRights? rights, string? title)
+        => SetAdminCoreAsync(accountId, groupId, username, rights, title, strict: true);
+
+    private async Task<AdminGrant> SetAdminCoreAsync(int accountId, long groupId, string username, AdminRights? rights, string? title, bool strict)
+    {
         username = (username ?? string.Empty).Trim().TrimStart('@');
         if (string.IsNullOrWhiteSpace(username))
             throw new ArgumentException("请输入管理员用户名", nameof(username));
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        var effectiveRights = ResolveAdminRights(chat, rights, title, strict);
         var resolved = await client.Contacts_ResolveUsername(username);
 
         if (chat is Chat basicGroup)
         {
             await client.Messages_EditChatAdmin(basicGroup.id, resolved.User, is_admin: true);
-            return true;
+            return new(null, null);
         }
 
         if (chat is not Channel megaGroup)
             throw new InvalidOperationException("群组类型无效");
 
-        var effectiveRights = SanitizeGroupAdminRights(rights);
+        var grant = ChannelService.ConvertAdminRights(effectiveRights!.Value);
         try
         {
-            await client.Channels_EditAdmin(megaGroup, resolved.User, ConvertAdminRights(effectiveRights), string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
+            await client.Channels_EditAdmin(megaGroup, resolved.User, grant, string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
         }
         catch (RpcException ex) when (ex.Message.Contains("USER_NOT_PARTICIPANT", StringComparison.OrdinalIgnoreCase))
         {
@@ -703,7 +458,7 @@ public class GroupService : IGroupService
                 throw new InvalidOperationException("目标用户不在群组，且执行账号缺少“邀请用户”权限，无法先邀请再设置管理员。", inviteEx);
             }
 
-            await client.Channels_EditAdmin(megaGroup, resolved.User, ConvertAdminRights(effectiveRights), string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
+            await client.Channels_EditAdmin(megaGroup, resolved.User, grant, string.IsNullOrWhiteSpace(title) ? "Admin" : title.Trim());
         }
         catch (RpcException ex) when (ex.Message.Contains("RIGHT_FORBIDDEN", StringComparison.OrdinalIgnoreCase))
         {
@@ -711,7 +466,7 @@ public class GroupService : IGroupService
         }
 
         _logger.LogInformation("Set @{Username} as admin in group {GroupId}", username, groupId);
-        return true;
+        return strict ? await ChannelService.VerifyAdminAsync(client, megaGroup, resolved.User.id, _logger) : new(null, null);
     }
 
     public async Task<List<SetAdminResult>> BatchSetAdminsAsync(int accountId, long groupId, List<AdminRequest> requests)
@@ -727,6 +482,7 @@ public class GroupService : IGroupService
             catch (Exception ex)
             {
                 results.Add(new SetAdminResult(request.Username, false, ex.Message));
+                if (TelegramRpcErrorTranslator.IsFloodWait(ex)) break;
             }
         }
 
@@ -741,6 +497,7 @@ public class GroupService : IGroupService
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        ValidateKick(chat, permanentBan);
         var resolved = await client.Contacts_ResolveUsername(username);
         var inputUser = new InputUser(resolved.User.id, resolved.User.access_hash);
 
@@ -752,7 +509,7 @@ public class GroupService : IGroupService
 
         if (chat is Chat basicGroup)
         {
-            await client.Messages_DeleteChatUser(basicGroup.id, inputUser, revoke_history: permanentBan);
+            await client.Messages_DeleteChatUser(basicGroup.id, inputUser, revoke_history: false);
             return true;
         }
 
@@ -766,6 +523,7 @@ public class GroupService : IGroupService
 
         var client = await GetOrCreateConnectedClientAsync(accountId);
         var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        ValidateKick(chat, permanentBan);
 
         try
         {
@@ -777,7 +535,7 @@ public class GroupService : IGroupService
 
             if (chat is Chat basicGroup)
             {
-                await client.Messages_DeleteChatUser(basicGroup.id, new InputUser(userId, 0), revoke_history: permanentBan);
+                await client.Messages_DeleteChatUser(basicGroup.id, new InputUser(userId, 0), revoke_history: false);
                 return true;
             }
         }
@@ -855,13 +613,13 @@ public class GroupService : IGroupService
         if (fullChat.full_chat is not ChatFull chatFull || chatFull.participants is not ChatParticipants participants)
             throw new InvalidOperationException("无法读取基础群管理员列表，请刷新后重试");
 
-        var target = participants.participants.FirstOrDefault(item => GetChatParticipantUserId(item) == targetUserId);
+        var target = participants.participants.FirstOrDefault(item => item.UserId == targetUserId);
         if (target is ChatParticipantCreator)
             throw new InvalidOperationException("目标是群组创建者，不能移除或踢出");
         if (target is not ChatParticipantAdmin)
             throw new InvalidOperationException("目标已不是群组管理员，请刷新列表后重试");
 
-        var executor = participants.participants.FirstOrDefault(item => GetChatParticipantUserId(item) == executorUserId);
+        var executor = participants.participants.FirstOrDefault(item => item.UserId == executorUserId);
         if (executor is not ChatParticipantCreator && executor is not ChatParticipantAdmin)
             throw new InvalidOperationException("执行账号不是该群组管理员，无法移除管理员");
 
@@ -1071,28 +829,11 @@ public class GroupService : IGroupService
         try
         {
             var client = await GetOrCreateConnectedClientAsync(accountId);
-            var dialogs = await ExecuteTelegramRequestAsync(
-                accountId,
-                "拉取频道/群组对话列表",
-                () => client.Messages_GetAllDialogs(),
-                CancellationToken.None,
-                resetClientOnTimeout: true);
-
-            var normalizedId = groupId > 0 ? groupId : Math.Abs(groupId);
-            var chat = dialogs.chats.Values.FirstOrDefault(x =>
-                x switch
-                {
-                    Chat basicChat => basicChat.id == normalizedId,
-                    Channel channel => !channel.IsChannel && channel.id == normalizedId,
-                    _ => false
-                });
-
-            if (chat == null)
-                throw new InvalidOperationException($"群组 {groupId} not found");
+            var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None, includeInactive: true);
 
             await ExecuteTelegramRequestAsync(
                 accountId,
-                $"退出群组({normalizedId})",
+                $"退出群组({chat.ID})",
                 () => client.LeaveChat(chat.ToInputPeer()),
                 CancellationToken.None,
                 resetClientOnTimeout: false);
@@ -1108,24 +849,7 @@ public class GroupService : IGroupService
     public async Task<bool> DisbandGroupAsync(int accountId, long groupId)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            CancellationToken.None,
-            resetClientOnTimeout: true);
-
-        var normalizedId = groupId > 0 ? groupId : Math.Abs(groupId);
-        var chat = dialogs.chats.Values.FirstOrDefault(x =>
-            x switch
-            {
-                Chat basicChat => basicChat.id == normalizedId,
-                Channel channel => !channel.IsChannel && channel.id == normalizedId,
-                _ => false
-            });
-
-        if (chat == null)
-            throw new InvalidOperationException($"群组 {groupId} not found");
+        var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None, includeInactive: true);
 
         if (chat is Chat)
             throw new InvalidOperationException("基础群暂不支持一键解散，请在 Telegram 客户端手动操作或先升级为超级群");
@@ -1136,7 +860,7 @@ public class GroupService : IGroupService
         var input = new InputChannel(megaGroup.id, megaGroup.access_hash);
         await ExecuteTelegramRequestAsync(
             accountId,
-            $"解散群组({normalizedId})",
+            $"解散群组({chat.ID})",
             () => client.Channels_DeleteChannel(input),
             CancellationToken.None,
             resetClientOnTimeout: false);
@@ -1147,24 +871,7 @@ public class GroupService : IGroupService
     public async Task<bool> TransferOwnershipAsync(int accountId, long groupId, string targetUsername, string password)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
-        var dialogs = await ExecuteTelegramRequestAsync(
-            accountId,
-            "拉取频道/群组对话列表",
-            () => client.Messages_GetAllDialogs(),
-            CancellationToken.None,
-            resetClientOnTimeout: true);
-
-        var normalizedId = groupId > 0 ? groupId : Math.Abs(groupId);
-        var chat = dialogs.chats.Values.FirstOrDefault(x =>
-            x switch
-            {
-                Chat basicChat => basicChat.IsActive && basicChat.id == normalizedId,
-                Channel channel => channel.IsActive && !channel.IsChannel && channel.id == normalizedId,
-                _ => false
-            });
-
-        if (chat == null)
-            throw new InvalidOperationException($"群组 {groupId} not found");
+        var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
 
         var user = await ResolveTransferTargetUserAsync(client, targetUsername);
         var srp = await BuildOwnershipTransferPasswordCheckAsync(client, password);
@@ -1184,44 +891,14 @@ public class GroupService : IGroupService
     public async Task<string> ExportJoinLinkAsync(int accountId, long groupId)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
-        var dialogs = await client.Messages_GetAllDialogs();
+        var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        if (chat is Channel mega && !string.IsNullOrWhiteSpace(mega.MainUsername))
+            return $"https://t.me/{mega.MainUsername}";
 
-        var basic = dialogs.chats.Values.OfType<Chat>().FirstOrDefault(c => c.IsActive && c.id == groupId);
-        if (basic != null)
-        {
-            var invite = await client.Messages_ExportChatInvite(basic);
-            var link = invite switch
-            {
-                ChatInviteExported e => e.link,
-                _ => null
-            };
-
-            if (string.IsNullOrWhiteSpace(link))
-                throw new InvalidOperationException("无法导出群组邀请链接（可能无权限）");
-
-            return link;
-        }
-
-        var mega = dialogs.chats.Values.OfType<Channel>().FirstOrDefault(c => c.IsActive && !c.IsChannel && c.id == groupId);
-        if (mega != null)
-        {
-            if (!string.IsNullOrWhiteSpace(mega.MainUsername))
-                return $"https://t.me/{mega.MainUsername}";
-
-            var invite = await client.Messages_ExportChatInvite(mega);
-            var link = invite switch
-            {
-                ChatInviteExported e => e.link,
-                _ => null
-            };
-
-            if (string.IsNullOrWhiteSpace(link))
-                throw new InvalidOperationException("无法导出群组邀请链接（可能无权限）");
-
-            return link;
-        }
-
-        throw new InvalidOperationException($"群组 {groupId} not found");
+        var invite = await client.Messages_ExportChatInvite(chat.ToInputPeer());
+        if (invite is ChatInviteExported exported && !string.IsNullOrWhiteSpace(exported.link))
+            return exported.link;
+        throw new ChannelAccessException("无法导出群组邀请链接（可能无权限）");
     }
 
     private static async Task<InputUser> ResolveTransferTargetUserAsync(Client client, string targetUsername)
@@ -1292,10 +969,8 @@ public class GroupService : IGroupService
     public async Task<List<ChannelAdminInfo>> GetAdminsAsync(int accountId, long groupId)
     {
         var client = await GetOrCreateConnectedClientAsync(accountId);
-        var dialogs = await client.Messages_GetAllDialogs();
-
-        var basic = dialogs.chats.Values.OfType<Chat>().FirstOrDefault(c => c.IsActive && c.id == groupId);
-        if (basic != null)
+        var chat = await GetGroupChatAsync(accountId, client, groupId, CancellationToken.None);
+        if (chat is Chat basic)
         {
             var fullChat = await client.Messages_GetFullChat(basic.id);
             if (fullChat.full_chat is not ChatFull cf || cf.participants is not ChatParticipants cp)
@@ -1328,7 +1003,7 @@ public class GroupService : IGroupService
                     LastName: u?.last_name,
                     IsCreator: isCreator,
                     Rank: null
-                ));
+                ) { AvatarPeer = u });
             }
 
             return list
@@ -1337,8 +1012,7 @@ public class GroupService : IGroupService
                 .ToList();
         }
 
-        var mega = dialogs.chats.Values.OfType<Channel>().FirstOrDefault(c => c.IsActive && !c.IsChannel && c.id == groupId);
-        if (mega != null)
+        if (chat is Channel mega)
         {
             var participants = await client.Channels_GetParticipants(mega, new ChannelParticipantsAdmins());
             var list = new List<ChannelAdminInfo>();
@@ -1372,7 +1046,7 @@ public class GroupService : IGroupService
                     LastName: u?.last_name,
                     IsCreator: isCreator,
                     Rank: rank
-                ));
+                ) { AvatarPeer = u });
             }
 
             return list
@@ -1384,20 +1058,16 @@ public class GroupService : IGroupService
         throw new InvalidOperationException($"群组 {groupId} not found");
     }
 
-    private async Task<WTelegram.Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+    private Task<WTelegram.Client> GetOrCreateConnectedClientAsync(int accountId, CancellationToken cancellationToken = default)
+        => TelegramClientConnection.GetOrConnectAsync(_clientPool, accountId,
+            () => ConnectAccountAsync(accountId, cancellationToken), cancellationToken);
+
+    private async Task<WTelegram.Client> ConnectAccountAsync(int accountId, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var existing = _clientPool.GetClient(accountId);
-        if (existing?.User != null)
-            return existing;
-
-        var account = await _accountManagement.GetAccountAsync(accountId)
+        var account = await _accountManagement.GetForOperationAsync(accountId)
             ?? throw new InvalidOperationException($"账号不存在：{accountId}");
 
-        var apiId = ResolveApiId(account);
-        var apiHash = ResolveApiHash(account);
-        var sessionKey = ResolveSessionKey(account, apiHash);
+        var api = TelegramApiProfilePool.RequireAccountCredentials(account);
 
         if (string.IsNullOrWhiteSpace(account.SessionPath))
             throw new InvalidOperationException("账号缺少 SessionPath，无法创建 Telegram 客户端");
@@ -1416,12 +1086,13 @@ public class GroupService : IGroupService
 
             var converted = await SessionDataConverter.TryConvertSqliteSessionFromJsonAsync(
                 phone: account.Phone,
-                apiId: apiId,
-                apiHash: apiHash,
+                apiId: api.ApiId,
+                apiHash: api.ApiHash,
                 sqliteSessionPath: absoluteSessionPath,
                 logger: _logger,
                 proxy: proxy,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                deviceProfile: TelegramDeviceBinding.ForAccount(account, _configuration, _sessionPathResolver).Profile
             );
 
             if (!converted.Ok)
@@ -1433,7 +1104,8 @@ public class GroupService : IGroupService
             }
         }
 
-        var client = await _clientPool.GetOrCreateClientAsync(accountId, apiId, apiHash, absoluteSessionPath, sessionKey, account.Phone, account.UserId, account.DeviceProfileKey);
+        var client = await _clientPool.GetOrCreateClientAsync(accountId, api.ApiId, api.ApiHash, absoluteSessionPath,
+            api.ApiHash, account.Phone, account.UserId, account.DeviceProfileKey);
 
         try
         {
@@ -1492,7 +1164,7 @@ public class GroupService : IGroupService
 
         try
         {
-            await action().WaitAsync(timeout, cancellationToken);
+            await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -1520,7 +1192,7 @@ public class GroupService : IGroupService
 
         try
         {
-            return await action().WaitAsync(timeout, cancellationToken);
+            return await ManagedWarpConnection.WaitAsync(_clientPool, accountId, action, timeout, cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -1535,30 +1207,6 @@ public class GroupService : IGroupService
 
             throw new TimeoutException($"Telegram 请求超时：{operation} 超过 {timeout.TotalSeconds:0} 秒，可能是 Session 失效、账号受限、网络异常或代理异常");
         }
-    }
-
-    private int ResolveApiId(TelegramPanel.Data.Entities.Account account)
-    {
-        if (account.ApiId > 0)
-            return account.ApiId;
-        if (int.TryParse(_configuration["Telegram:ApiId"], out var globalApiId) && globalApiId > 0)
-            return globalApiId;
-        throw new InvalidOperationException("账号缺少 ApiId，且未配置全局 ApiId");
-    }
-
-    private string ResolveApiHash(TelegramPanel.Data.Entities.Account account)
-    {
-        if (!string.IsNullOrWhiteSpace(account.ApiHash))
-            return account.ApiHash.Trim();
-        var global = _configuration["Telegram:ApiHash"];
-        if (!string.IsNullOrWhiteSpace(global))
-            return global.Trim();
-        throw new InvalidOperationException("账号缺少 ApiHash，且未配置全局 ApiHash");
-    }
-
-    private static string ResolveSessionKey(TelegramPanel.Data.Entities.Account account, string apiHash)
-    {
-        return !string.IsNullOrWhiteSpace(account.ApiHash) ? account.ApiHash.Trim() : apiHash.Trim();
     }
 
     private static bool LooksLikeSessionApiMismatchOrCorrupted(Exception ex)

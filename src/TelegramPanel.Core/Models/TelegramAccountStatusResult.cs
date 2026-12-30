@@ -11,7 +11,11 @@ public record TelegramAccountStatusResult(
     string? Details,
     DateTime CheckedAtUtc,
     TelegramAccountProfile? Profile = null
-);
+)
+{
+    // 只在本次复查中传递。历史摘要和接口返回的文案无法还原删除依据。
+    internal int? ConfirmedWasteAccountId { get; init; }
+}
 
 /// <summary>
 /// Telegram 账号资料快照

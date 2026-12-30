@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Reflection;
 using TelegramPanel.Core.Interfaces;
@@ -72,6 +73,31 @@ public sealed class ManualLoginProxyRoutingTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 一对一出口就绪后在登录响应前取消会回收临时出口(bool qr)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var cancel = new CancellationTokenSource();
+        var login = new CancelDuringLogin(fixture, cancel);
+        var pool = new TelegramApiProfilePool(fixture.Configuration);
+        var operation = qr
+            ? InvokeApiAsync("StartAccountQrLoginAsync",
+                new StartAccountQrLoginRequestDto(ProxyStrategy: "warp_per_account", AcceptWarpTerms: true),
+                login, fixture.AccountManagement, pool, fixture.Coordinator, fixture.Configuration, cancel.Token)
+            : InvokeApiAsync("StartAccountLoginAsync",
+                new StartAccountLoginRequestDto("12025550123", ProxyStrategy: "warp_per_account", AcceptWarpTerms: true),
+                login, fixture.AccountManagement, pool, fixture.Coordinator, fixture.Configuration, cancel.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+        Assert.True(login.LoginId > 0);
+        Assert.False(fixture.Coordinator.HasState(login.LoginId));
+        Assert.Single(fixture.ManagedWarp.Requests);
+        Assert.Single(fixture.ManagedWarp.Stopped);
+        Assert.Equal(1, fixture.ManagedWarp.ReleaseCount);
+    }
+
+    [Theory]
     [InlineData("CancelAccountQrLoginAsync")]
     [InlineData("ResetAccountLoginAsync")]
     public async Task 登录取消和重置清理失败返回结构化错误并可重试(string endpoint)
@@ -79,8 +105,7 @@ public sealed class ManualLoginProxyRoutingTests
         await using var fixture = await Fixture.CreateAsync();
         await fixture.Coordinator.PrepareAsync(1921, "warp_per_account", null, acceptWarpTerms: true);
         fixture.ManagedWarp.StopError = new IOException("模拟停止失败");
-        var response = await InvokeApiAsync(endpoint, new AccountLoginSessionRequestDto(1921),
-            fixture.AccountService, fixture.Coordinator);
+        var response = await InvokeApiAsync(endpoint, new AccountLoginSessionRequestDto(1921), fixture.Coordinator);
         Assert.Equal(400, ((IStatusCodeHttpResult)response).StatusCode);
         var result = Assert.IsType<OperationResultDto>(((IValueHttpResult)response).Value);
         Assert.False(result.Success);
@@ -89,8 +114,7 @@ public sealed class ManualLoginProxyRoutingTests
         Assert.True(fixture.Coordinator.HasState(1921));
         Assert.Equal(0, fixture.ManagedWarp.ReleaseCount);
         fixture.ManagedWarp.StopError = null;
-        var retry = await InvokeApiAsync(endpoint, new AccountLoginSessionRequestDto(1921),
-            fixture.AccountService, fixture.Coordinator);
+        var retry = await InvokeApiAsync(endpoint, new AccountLoginSessionRequestDto(1921), fixture.Coordinator);
         Assert.True(Assert.IsType<OperationResultDto>(((IValueHttpResult)retry).Value).Success);
         Assert.False(fixture.Coordinator.HasState(1921));
         Assert.Equal(1, fixture.ManagedWarp.ReleaseCount);
@@ -406,15 +430,47 @@ public sealed class ManualLoginProxyRoutingTests
     }
 
     [Fact]
+    public async Task 旧会话转换优先读取已绑定设备且新账号必须匹配自建API()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var account = await fixture.AddInactiveAccountAsync();
+        var configuration = fixture.Configuration;
+        configuration["Telegram:ApiProfiles:0:ApiId"] = account.ApiId.ToString();
+        configuration["Telegram:ApiProfiles:0:ApiHash"] = account.ApiHash;
+        configuration["Telegram:ApiProfiles:0:Platform"] = "desktop";
+        var device = TelegramDeviceBinding.Create(configuration, new(account.ApiId, account.ApiHash), "linux-default");
+        device.Bind(account);
+        await fixture.Db.SaveChangesAsync();
+        await using var services = new ServiceCollection().AddSingleton(fixture.AccountManagement).BuildServiceProvider();
+        var resolver = new AccountProxyResolver(services.GetRequiredService<IServiceScopeFactory>(), configuration);
+
+        configuration["Telegram:ApiProfiles:0:Platform"] = "ios";
+        var existing = await resolver.ResolveConversionDeviceAsync(account.Phone, null, account.ApiId, account.ApiHash);
+        Assert.Equal(device.Profile, existing);
+        var added = await resolver.ResolveConversionDeviceAsync("12025550126", null, account.ApiId, account.ApiHash);
+        Assert.Equal("iOS 17.5", added.SystemVersion);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ResolveConversionDeviceAsync(
+            account.Phone, null, 2040, account.ApiHash));
+        await Assert.ThrowsAsync<ArgumentException>(() => resolver.ResolveConversionDeviceAsync(
+            "12025550126", null, 9876, account.ApiHash));
+    }
+
+    [Fact]
     public async Task 临时登录客户端优先使用显式路由且不会查询不存在的账号()
     {
         var resolver = new CountingProxyResolver();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Telegram:ApiProfiles:0:ApiId"] = "12345",
+            ["Telegram:ApiProfiles:0:ApiHash"] = "0123456789abcdef0123456789abcdef",
+            ["Telegram:ApiProfiles:0:Platform"] = "desktop"
+        }).Build();
         using var pool = new TelegramClientPool(
-            new ConfigurationBuilder().Build(),
+            configuration,
             NullLogger<TelegramClientPool>.Instance,
             new TelegramAccountUpdateHub(),
             resolver,
-            new SessionPathResolver(new ConfigurationBuilder().Build()));
+            new SessionPathResolver(configuration));
         var sessionPath = Path.Combine(
             Path.GetTempPath(),
             $"telegram-panel-manual-login-{Guid.NewGuid():N}.session");
@@ -442,6 +498,7 @@ public sealed class ManualLoginProxyRoutingTests
                 new AccountProxyResolution(proxy, false));
 
             Assert.NotNull(client.TcpHandler);
+            Assert.Equal(0, client.FloodRetryThreshold);
             Assert.Equal(0, resolver.CallCount);
         }
         finally
@@ -977,6 +1034,269 @@ public sealed class ManualLoginProxyRoutingTests
     }
 
     [Fact]
+    public async Task 扫码重试和保存以及手机号重登都保留首次实际参数()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var pool = new TelegramApiProfilePool(fixture.Configuration);
+        var first = pool.PrepareLogin(null, "random");
+        await fixture.Coordinator.PrepareAsync(1810, "direct", null, login: first);
+        fixture.Configuration["Telegram:DefaultDeviceProfileKey"] = "windows-default";
+        fixture.Configuration["Telegram:OfficialApiEnabled"] = "false";
+        using (var retry = fixture.Coordinator.ClaimFrozenState(1810, "direct", null))
+            Assert.Same(first, retry.State.Login);
+
+        var info = new AccountInfo
+        {
+            Phone = "+12025550106", TelegramUserId = 106, ApiId = first.Api.ApiId, ApiHash = first.Api.ApiHash
+        };
+        using var lease = fixture.Coordinator.ClaimAuthorizedLogin(1810);
+        Assert.NotNull(lease);
+        Assert.Null(fixture.Coordinator.ClaimAuthorizedLogin(1810));
+        Assert.Null(await fixture.Coordinator.ClaimLoginTargetAsync(1810, info.Phone, telegramUserId: 106));
+        var account = await fixture.AccountManagement.SaveLoggedInAccountAsync(info, lease.State.Login);
+        Assert.False(account.IsActive);
+        await fixture.Coordinator.CompleteAsync(lease, account.Id, CancellationToken.None);
+        Assert.False(fixture.Coordinator.HasState(1810));
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.True(stored.IsActive);
+        Assert.Equal(first.Device.Profile, TelegramDeviceBinding.ReadSnapshot(stored.DeviceProfileSnapshot));
+        var sms = pool.PrepareLogin(stored, "windows-default", stored.Phone);
+        Assert.Equal(first.Device, sms.Device);
+        Assert.Equal(first.Api.ApiId, sms.Api.ApiId);
+        Assert.Equal(first.Api.ApiHash, sms.Api.ApiHash);
+        var updated = await fixture.AccountManagement.SaveLoggedInAccountAsync(info, sms);
+        Assert.Equal(stored.Id, updated.Id);
+        Assert.Equal(stored.DeviceProfileSnapshot, updated.DeviceProfileSnapshot);
+    }
+
+    [Theory]
+    [InlineData(false, "8613800000000", 123)]
+    [InlineData(true, "8613800000000", 456)]
+    [InlineData(true, "12025550107", 123)]
+    [InlineData(true, "12025550107", 456)]
+    public async Task 扫码未选原账号或身份不一致时保留原设备和在线状态(bool chooseExisting, string phone, long userId)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var existing = await fixture.AddInactiveAccountAsync();
+        existing.IsActive = true;
+        existing.UserId = 123;
+        TelegramDeviceBinding.Create(fixture.Configuration, new(existing.ApiId, existing.ApiHash) { Platform = "desktop" },
+            "windows-default").Bind(existing);
+        await fixture.Db.SaveChangesAsync();
+        var login = new TelegramApiProfilePool(fixture.Configuration).PrepareLogin(chooseExisting ? existing : null, "random");
+        await fixture.Coordinator.PrepareAsync(1811, "direct", null, login: login);
+        var info = new AccountInfo
+        {
+            Phone = phone, TelegramUserId = userId, ApiId = login.Api.ApiId, ApiHash = login.Api.ApiHash
+        };
+        var response = await InvokeApiAsync("BuildQrLoginResponseAsync", new QrLoginResult(true, 1811, "authorized", null, Account: info),
+            fixture.AccountService, fixture.AccountManagement, fixture.Coordinator, fixture.Configuration, null, CancellationToken.None);
+        var failed = Assert.IsType<AccountQrLoginResponseDto>(((IValueHttpResult)response).Value);
+        Assert.False(failed.Success);
+        Assert.False(fixture.Coordinator.HasState(1811));
+        var reloaded = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.True(reloaded.IsActive);
+        Assert.DoesNotContain(existing.Id, fixture.ClientPool.StrictlyRemovedAccountIds);
+        Assert.Equal(existing.DeviceProfileSnapshot, reloaded.DeviceProfileSnapshot);
+        Assert.Equal(existing.SessionPath, reloaded.SessionPath);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task 扫码回调只提交匹配账号的临时文件并回收登录状态(bool matches, bool hasFile)
+    {
+        var root = Directory.CreateTempSubdirectory("panel-device-qr-");
+        await using var fixture = await Fixture.CreateAsync(new Dictionary<string, string?>
+        {
+            ["Telegram:SessionsPath"] = root.FullName
+        });
+        var account = await fixture.AddInactiveAccountAsync();
+        account.UserId = 202;
+        account.IsActive = true;
+        account.UseGlobalProxy = false;
+        var device = TelegramDeviceBinding.Create(fixture.Configuration, new(account.ApiId, account.ApiHash) { Platform = "android" }, "random");
+        device.Bind(account);
+        var target = Path.Combine(root.FullName, account.Phone + ".session");
+        account.SessionPath = target;
+        await fixture.Db.SaveChangesAsync();
+        var login = new TelegramApiProfilePool(fixture.Configuration).PrepareLogin(account, "windows-default");
+        var loginId = matches ? 1812 : 1813;
+        var info = new AccountInfo
+        {
+            Phone = account.Phone, TelegramUserId = matches ? 202 : 203, ApiId = account.ApiId, ApiHash = account.ApiHash
+        };
+        var temporary = Path.Combine(root.FullName, ".qr-login-test.session");
+        try
+        {
+            await File.WriteAllTextAsync(target, "previous");
+            if (hasFile)
+                await File.WriteAllTextAsync(temporary, "authorized");
+            await fixture.Coordinator.PrepareAsync(loginId, "direct", null, login: login);
+            // 模拟二维码已经授权、临时客户端已经断开，后续使用真实保存和清理流程。
+            var sessionType = typeof(AccountService).GetNestedType("QrLoginSession", BindingFlags.NonPublic)!;
+            var session = Activator.CreateInstance(sessionType, loginId, temporary, account.ApiId, account.ApiHash,
+                new CancellationTokenSource(), true)!;
+            sessionType.GetProperty("Account")!.SetValue(session, info);
+            sessionType.GetProperty("Status")!.SetValue(session, "authorized");
+            var sessions = (System.Collections.IDictionary)typeof(AccountService)
+                .GetField("QrLoginSessions", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            sessions.Add(loginId, session);
+            var result = await fixture.AccountService.PollQrLoginAsync(loginId);
+            Assert.True(result.Success);
+            Assert.Equal("previous", await File.ReadAllTextAsync(target));
+            var response = await InvokeApiAsync("BuildQrLoginResponseAsync", result, fixture.AccountService,
+                fixture.AccountManagement, fixture.Coordinator, fixture.Configuration, null, CancellationToken.None);
+            var dto = Assert.IsType<AccountQrLoginResponseDto>(((IValueHttpResult)response).Value);
+            Assert.Equal(matches && hasFile, dto.Success);
+            Assert.Equal(matches && hasFile ? "authorized" : "previous", await File.ReadAllTextAsync(target));
+            Assert.Single(root.EnumerateFiles());
+            Assert.False(sessions.Contains(loginId));
+            Assert.False(fixture.Coordinator.HasState(loginId));
+            var saved = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+            Assert.True(saved.IsActive);
+            Assert.Equal(device.Profile, TelegramDeviceBinding.ReadSnapshot(saved.DeviceProfileSnapshot));
+        }
+        finally
+        {
+            await fixture.AccountService.CancelQrLoginAsync(loginId);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task 手机号重登核对身份后才替换会话并保留原设备()
+    {
+        var root = Directory.CreateTempSubdirectory("panel-device-phone-");
+        await using var fixture = await Fixture.CreateAsync(new Dictionary<string, string?>
+        {
+            ["Telegram:SessionsPath"] = root.FullName
+        });
+        const int loginId = 1820;
+        var service = Assert.IsType<AccountService>(fixture.AccountService);
+        var account = await fixture.AddInactiveAccountAsync();
+        account.UserId = 202;
+        account.SessionPath = Path.Combine(root.FullName, account.Phone + ".session");
+        var device = TelegramDeviceBinding.ForAccount(account, fixture.Configuration);
+        device.Bind(account);
+        await fixture.Db.SaveChangesAsync();
+        var login = TelegramLoginParameters.ForExisting(account, fixture.Configuration, account.Phone);
+        var info = new AccountInfo
+        {
+            Phone = account.Phone, TelegramUserId = account.UserId, ApiId = account.ApiId, ApiHash = account.ApiHash
+        };
+        try
+        {
+            await File.WriteAllTextAsync(account.SessionPath, "previous");
+            await fixture.Coordinator.PrepareAsync(loginId, "direct", null, login: login);
+            await fixture.Coordinator.QuiesceExistingAccountAsync(loginId, account.Phone);
+            var candidate = service.PreparePhoneSession(loginId, login, account.SessionPath, deferSave: true);
+            Assert.Equal("previous", await File.ReadAllTextAsync(candidate));
+            await File.WriteAllTextAsync(candidate, "authorized");
+            Assert.Equal("previous", await File.ReadAllTextAsync(account.SessionPath));
+
+            var response = await InvokeApiAsync("BuildLoginResponseAsync", loginId, new LoginResult(true, null, null, info),
+                service, fixture.AccountManagement, fixture.Coordinator, fixture.Configuration, null, CancellationToken.None);
+            var dto = Assert.IsType<AccountLoginResponseDto>(((IValueHttpResult)response).Value);
+            Assert.True(dto.Success, dto.Message);
+            Assert.Equal("authorized", await File.ReadAllTextAsync(account.SessionPath));
+            Assert.Single(root.EnumerateFiles());
+            var saved = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+            Assert.True(saved.IsActive);
+            Assert.Equal(device.Profile, TelegramDeviceBinding.ReadSnapshot(saved.DeviceProfileSnapshot));
+        }
+        finally
+        {
+            await fixture.Coordinator.AbandonAsync(loginId);
+            await service.ReleaseClientStrictAsync(loginId);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 手机号重登取消或数据库写入失败时保留旧会话(bool cancel)
+    {
+        var root = Directory.CreateTempSubdirectory("panel-device-phone-rollback-");
+        await using var fixture = await Fixture.CreateAsync();
+        const int loginId = 1821;
+        var service = Assert.IsType<AccountService>(fixture.AccountService);
+        var account = await fixture.AddInactiveAccountAsync();
+        var target = Path.Combine(root.FullName, account.Phone + ".session");
+        account.SessionPath = target;
+        var login = TelegramLoginParameters.ForExisting(account, fixture.Configuration, account.Phone);
+        const string oldSession = "SQLite format 3\0original";
+        try
+        {
+            await File.WriteAllTextAsync(target, oldSession);
+            await fixture.Coordinator.PrepareAsync(loginId, "direct", null, login: login);
+            var candidate = service.PreparePhoneSession(loginId, login, target, deferSave: true);
+            Assert.False(File.Exists(candidate));
+            await File.WriteAllTextAsync(candidate, "new");
+            Assert.Equal(oldSession, await File.ReadAllTextAsync(target));
+            if (cancel)
+                await fixture.Coordinator.AbandonAsync(loginId);
+            else
+                await Assert.ThrowsAsync<DbUpdateException>(() => service.SavePhoneLoginAsync(loginId, () =>
+                {
+                    Assert.Equal("new", File.ReadAllText(target));
+                    throw new DbUpdateException("模拟保存失败");
+                }));
+
+            Assert.Equal(oldSession, await File.ReadAllTextAsync(target));
+            Assert.Single(root.EnumerateFiles());
+        }
+        finally
+        {
+            await fixture.Coordinator.AbandonAsync(loginId);
+            await service.ReleaseClientStrictAsync(loginId);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task 编辑账号可改备注但不能清空或替换固定画像()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var account = await fixture.AddInactiveAccountAsync();
+        var device = TelegramDeviceBinding.Create(fixture.Configuration, new(account.ApiId, account.ApiHash) { Platform = "android" }, "random");
+        device.Bind(account);
+        await fixture.Db.SaveChangesAsync();
+        foreach (var key in new[] { "", "windows-default" })
+        {
+            var rejected = await InvokeApiAsync("UpdateAccountAsync", account.Id,
+                new UpdateAccountRequestDto("被拒绝", null, null, key), fixture.AccountManagement);
+            Assert.Equal(400, ((IStatusCodeHttpResult)rejected).StatusCode);
+        }
+        var response = await InvokeApiAsync("UpdateAccountAsync", account.Id,
+            new UpdateAccountRequestDto("新备注", null, null, null), fixture.AccountManagement);
+        var details = Assert.IsType<AccountDetailDto>(((IValueHttpResult)response).Value);
+        Assert.Equal("新备注", details.Remark);
+        Assert.Equal(device.Profile, details.DeviceProfile);
+        Assert.Equal("random", details.DeviceProfileKey);
+    }
+
+    [Fact]
+    public async Task 快照损坏时账号详情仍能展示错误并保存备注且禁止重登()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var account = await fixture.AddInactiveAccountAsync();
+        account.DeviceProfileSnapshot = "{}";
+        await fixture.Db.SaveChangesAsync();
+        var response = await InvokeApiAsync("UpdateAccountAsync", account.Id,
+            new UpdateAccountRequestDto("可正常保存", null, null, null), fixture.AccountManagement);
+        var details = Assert.IsType<AccountDetailDto>(((IValueHttpResult)response).Value);
+        Assert.Null(details.DeviceProfile);
+        Assert.Contains("快照损坏", details.DeviceProfileError);
+        var stored = await fixture.Db.Accounts.AsNoTracking().SingleAsync();
+        Assert.Equal("可正常保存", stored.Remark);
+        Assert.Equal("{}", stored.DeviceProfileSnapshot);
+        Assert.Throws<InvalidOperationException>(() => TelegramLoginParameters.ForExisting(stored, fixture.Configuration));
+    }
+
+    [Fact]
     public async Task 手动登录首次连接会冻结设备指纹Key()
     {
         await using var fixture = await Fixture.CreateAsync(new Dictionary<string, string?>
@@ -1260,6 +1580,28 @@ public sealed class ManualLoginProxyRoutingTests
         private sealed class ReleaseAction(Action action) : IDisposable
         {
             public void Dispose() => action();
+        }
+    }
+
+    private sealed class CancelDuringLogin(Fixture fixture, CancellationTokenSource cancel)
+        : AccountService(fixture.ClientPool, NullLogger<AccountService>.Instance, fixture.Configuration), IAccountService
+    {
+        public int LoginId { get; private set; }
+
+        Task<LoginResult> IAccountService.StartLoginAsync(int accountId, string phone,
+            AccountProxyResolution proxyResolution, TelegramLoginParameters login)
+        {
+            LoginId = accountId;
+            cancel.Cancel();
+            return Task.FromResult(new LoginResult(false, "code", null));
+        }
+
+        Task<QrLoginResult> IAccountService.StartQrLoginAsync(int loginId,
+            AccountProxyResolution proxyResolution, TelegramLoginParameters login)
+        {
+            LoginId = loginId;
+            cancel.Cancel();
+            return Task.FromResult(new QrLoginResult(false, loginId, "pending", null));
         }
     }
 

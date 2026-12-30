@@ -15,6 +15,7 @@ using TelegramPanel.Data;
 using TelegramPanel.Modules;
 using TelegramPanel.Web.Modules;
 using TelegramPanel.Web.Api;
+using TelegramPanel.Web.OpenApi;
 using TelegramPanel.Web.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.DataProtection;
@@ -159,6 +160,8 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
             TelegramPanel.Core.Services.Telegram.SessionDataConverter.SessionConvertResult converted;
             if (TelegramPanel.Core.Services.Telegram.SessionDataConverter.LooksLikeSqliteSession(sessionPath))
             {
+                var device = TelegramDeviceBinding.ForPackage(diagConfiguration, root, apiId, apiHash, null,
+                    TelegramPanel.Core.Utils.PhoneNumberFormatter.NormalizeToDigits(phone)).Profile;
                 if (!string.IsNullOrWhiteSpace(sessionString))
                 {
                     converted = await TelegramPanel.Core.Services.Telegram.SessionDataConverter.TryCreateWTelegramSessionFromSessionStringAsync(
@@ -169,7 +172,9 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
                         phone: phone,
                         userId: userId,
                         logger: logger,
-                        proxy: diagProxy);
+                        proxy: diagProxy,
+                        cancellationToken: CancellationToken.None,
+                        deviceProfile: device);
                 }
                 else
                 {
@@ -181,7 +186,9 @@ if (args.Length >= 2 && string.Equals(args[0], "--diag-session-dir", StringCompa
                         phone: phone,
                         userId: userId,
                         logger: logger,
-                        proxy: diagProxy);
+                        proxy: diagProxy,
+                        cancellationToken: CancellationToken.None,
+                        deviceProfile: device);
                 }
             }
             else
@@ -414,6 +421,7 @@ builder.Services.AddRazorComponents()
 
 // MudBlazor
 builder.Services.AddMudServices();
+builder.Services.AddPanelSpaCompression();
 builder.Services.AddMemoryCache();
 
 // DataProtection keys 持久化：避免容器重建/重启后出现 antiforgery token 无法解密
@@ -485,12 +493,15 @@ builder.Services.AddHostedService<AccountLoginProxyCleanupService>();
 builder.Services.AddHostedService<ProxyEgressMaintenanceBackgroundService>();
 builder.Services.AddSingleton<WgcfWarpService>();
 builder.Services.AddSingleton<IManagedWarpProvisioner>(sp => sp.GetRequiredService<WgcfWarpService>());
+builder.Services.AddSingleton<IManagedWarpRecovery>(sp => sp.GetRequiredService<WgcfWarpService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WgcfWarpService>());
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<DataSyncService>();
+builder.Services.AddScoped<PanelAvatarService>();
 builder.Services.AddScoped<UiPreferencesService>();
 builder.Services.AddScoped<BotAdminPresetsService>();
 builder.Services.AddScoped<BotChannelAdminDefaultsService>();
+builder.Services.AddScoped<BotChannelAdminPermissionService>();
 builder.Services.AddScoped<ChannelAdminDefaultsService>();
 builder.Services.AddScoped<ChannelAdminPresetsService>();
 builder.Services.AddScoped<ChannelInvitePresetsService>();
@@ -518,6 +529,10 @@ builder.Services.AddScoped<IModuleTaskHandler, UserChatActiveTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelInviteUsersTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, GroupInviteUsersTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPrivateCreateTaskHandler>();
+builder.Services.AddScoped<IModuleTaskHandler, OpenCreationHandler>();
+builder.Services.AddSingleton<OpenTokenStore>();
+builder.Services.AddSingleton<OpenReplyLedger>();
+builder.Services.AddSingleton<OpenPanelCatalog>();
 builder.Services.AddScoped<IModuleTaskHandler, ChannelGroupPublicizeTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, AutoChangeLoginEmailTaskHandler>();
 builder.Services.AddScoped<IModuleTaskHandler, AccountAutoSyncTaskHandler>();
@@ -528,10 +543,12 @@ builder.Services.AddHostedService<BatchTaskBackgroundService>();
 builder.Services.AddHostedService<PersistentModuleTaskBackgroundService>();
 builder.Services.AddHostedService<ScheduledTaskBackgroundService>();
 builder.Services.AddHostedService<AccountDataAutoSyncBackgroundService>();
+builder.Services.AddHostedService<AccountOnlineBackgroundService>();
 builder.Services.AddHostedService<AccountStatusAutoRefreshBackgroundService>();
 builder.Services.AddHostedService<BotAutoSyncBackgroundService>();
 builder.Services.AddHostedService<TelegramPanel.Web.Services.WebhookRegistrationService>();
-builder.Services.AddHttpClient<TelegramBotApiClient>();
+// Bot API 路径中包含令牌，关闭默认的完整 URL 日志。
+builder.Services.AddHttpClient<TelegramBotApiClient>().RemoveAllLoggers();
 builder.Services.AddHttpClient<TelegramPanel.Web.Services.CloudMailClient>();
 builder.Services.AddHttpClient(nameof(TelegramPanelAiService));
 builder.Services.AddScoped<TelegramPanel.Modules.ITelegramEmailCodeService, TelegramPanel.Web.Services.TelegramEmailCodeService>();
@@ -587,6 +604,8 @@ builder.Services.AddAuthorization();
 // builder.Services.AddHangfireServer();
 
 var app = builder.Build();
+if (app.Services.GetRequiredService<IAccountProxyResolver>() is AccountProxyResolver accountResolver)
+    SessionDataConverter.RegisterHostAccounts(accountResolver, app.Lifetime.ApplicationStopped);
 
 // 确保数据库已创建并应用最新迁移
 // 注意：SQLite 在首次连接时只会创建空文件，不会自动建表，因此需要显式执行迁移。
@@ -686,6 +705,10 @@ using (var scope = app.Services.CreateScope())
                 Log.Error("Accounts table missing. Existing tables: {Tables}", string.Join(", ", tables));
             }
         }
+
+        // 在常驻在线和后台任务启动前，按旧版实际选取规则一次性固定存量账号。
+        await TelegramDeviceBinding.PinExistingAccountsAsync(
+            db, app.Configuration, scope.ServiceProvider.GetRequiredService<ISessionPathResolver>(), app.Logger);
 
         void ConfigureSqliteConnection(System.Data.Common.DbConnection connection)
         {
@@ -992,6 +1015,7 @@ app.MapGet("/logout", async (HttpContext http) =>
 var adminAuthEnabled = adminCredentials.Enabled;
 
 app.MapPanelAdminApi(adminAuthEnabled);
+app.MapTelegramOpenApi();
 
 app.MapPanelSpa(spaRoot);
 
@@ -1003,7 +1027,7 @@ if (adminAuthEnabled)
 // 下载：导出账号 Zip（用于备份/迁移）
 var accountsZipDownload = app.MapGet("/downloads/accounts.zip", async (
     HttpContext http,
-    AccountManagementService accountManagement,
+    AppDbContext db,
     AccountExportService exporter,
     CancellationToken cancellationToken) =>
 {
@@ -1018,8 +1042,9 @@ var accountsZipDownload = app.MapGet("/downloads/accounts.zip", async (
             .ToHashSet();
     }
 
-    var all = (await accountManagement.GetAllAccountsAsync()).ToList();
-    var accounts = ids == null ? all : all.Where(a => ids.Contains(a.Id)).ToList();
+    var query = db.Accounts.AsNoTracking();
+    if (ids != null) query = query.Where(account => ids.Contains(account.Id));
+    var accounts = await query.OrderBy(account => account.Id).ToListAsync(cancellationToken);
 
     var formatRaw = (http.Request.Query["format"].ToString() ?? string.Empty).Trim();
     var format = string.Equals(formatRaw, "tdata", StringComparison.OrdinalIgnoreCase)
@@ -1050,22 +1075,7 @@ var botInvitesDownload = app.MapGet("/downloads/bots/{botId:int}/invites.txt", a
     var bot = await botManagement.GetBotAsync(botId)
         ?? throw new InvalidOperationException($"机器人不存在：{botId}");
 
-    var idsRaw = http.Request.Query["ids"].ToString();
-    IReadOnlyList<long> telegramIds;
-    if (string.IsNullOrWhiteSpace(idsRaw))
-    {
-        telegramIds = (await botManagement.GetChannelsAsync(botId)).Select(x => x.TelegramId).ToList();
-    }
-    else
-    {
-        telegramIds = idsRaw
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => long.TryParse(s, out var x) ? x : 0)
-            .Where(x => x > 0)
-            .Distinct()
-            .ToList();
-    }
-
+    var telegramIds = ChatInviteExport.ParseIds(http.Request.Query["ids"].ToString(), botApi: true);
     var links = await botTelegram.ExportInviteLinksAsync(botId, telegramIds, cancellationToken);
 
     var lines = new List<string>
@@ -1076,13 +1086,10 @@ var botInvitesDownload = app.MapGet("/downloads/bots/{botId:int}/invites.txt", a
         ""
     };
 
-    foreach (var id in telegramIds)
-    {
-        if (links.TryGetValue(id, out var link))
-            lines.Add($"{id}\t{link}");
-        else
-            lines.Add($"{id}\t(无法生成/不可见/无权限)");
-    }
+    foreach (var (id, link) in links)
+        lines.Add($"{id}\t{link}");
+
+    http.Response.Headers.CacheControl = "no-store";
 
     var text = string.Join(Environment.NewLine, lines);
     var bytes = System.Text.Encoding.UTF8.GetBytes(text);
@@ -1093,146 +1100,18 @@ if (adminAuthEnabled)
     botInvitesDownload.RequireAuthorization();
 
 // 下载：导出频道邀请链接（文本）
-var channelInvitesDownload = app.MapGet("/downloads/channels/invites.txt", async (
-    HttpContext http,
-    ChannelManagementService channelManagement,
-    IChannelService channelService,
-    CancellationToken cancellationToken) =>
-{
-    var idsRaw = http.Request.Query["ids"].ToString();
-    IReadOnlyList<long> telegramIds;
-    if (string.IsNullOrWhiteSpace(idsRaw))
-    {
-        telegramIds = (await channelManagement.GetAllChannelsAsync()).Select(x => x.TelegramId).Where(x => x > 0).Distinct().ToList();
-    }
-    else
-    {
-        telegramIds = idsRaw
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => long.TryParse(s, out var x) ? x : 0)
-            .Where(x => x > 0)
-            .Distinct()
-            .ToList();
-    }
-
-    var preferredAccountIdRaw = http.Request.Query["accountId"].ToString();
-    var preferredAccountId = int.TryParse(preferredAccountIdRaw, out var x) ? x : 0;
-    if (preferredAccountId <= 0)
-        preferredAccountId = 0;
-
-    var lines = new List<string>
-    {
-        $"# ExportedAtUtc: {DateTime.UtcNow:O}",
-        "# Format: <TelegramId>\\t<Title>\\t<Link>",
-        ""
-    };
-
-    foreach (var telegramId in telegramIds)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var ch = await channelManagement.GetChannelByTelegramIdAsync(telegramId);
-        if (ch == null)
-        {
-            lines.Add($"{telegramId}\t(unknown)\t(频道不存在)");
-            continue;
-        }
-
-        var executeAccountId = await channelManagement.ResolveExecuteAccountIdAsync(ch, preferredAccountId: preferredAccountId);
-        if (executeAccountId is not > 0)
-        {
-            lines.Add($"{telegramId}\t{ch.Title}\t(无可用执行账号)");
-            continue;
-        }
-
-        try
-        {
-            var link = await channelService.ExportJoinLinkAsync(executeAccountId.Value, telegramId);
-            lines.Add($"{telegramId}\t{ch.Title}\t{link}");
-        }
-        catch
-        {
-            lines.Add($"{telegramId}\t{ch.Title}\t(无法生成/不可见/无权限)");
-        }
-    }
-
-    var text = string.Join(Environment.NewLine, lines);
-    var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-    var fileName = $"telegram-panel-channel-invites-{DateTime.UtcNow:yyyyMMdd-HHmmss}.txt";
-    return Results.File(bytes, "text/plain; charset=utf-8", fileName);
-}).DisableAntiforgery();
+var channelInvitesDownload = app.MapGet("/downloads/channels/invites.txt", (
+    HttpContext http, AppDbContext db, IChannelService telegram, CancellationToken cancellationToken) =>
+    ChatInviteExport.DownloadAsync(http, db, groups: false, telegram.ExportJoinLinkAsync, cancellationToken))
+    .DisableAntiforgery();
 if (adminAuthEnabled)
     channelInvitesDownload.RequireAuthorization();
 
 // 下载：导出群组加入链接（文本）
-var groupInvitesDownload = app.MapGet("/downloads/groups/invites.txt", async (
-    HttpContext http,
-    GroupManagementService groupManagement,
-    IGroupService groupService,
-    CancellationToken cancellationToken) =>
-{
-    var idsRaw = http.Request.Query["ids"].ToString();
-    IReadOnlyList<long> telegramIds;
-    if (string.IsNullOrWhiteSpace(idsRaw))
-    {
-        telegramIds = (await groupManagement.GetAllGroupsAsync()).Select(x => x.TelegramId).Where(x => x > 0).Distinct().ToList();
-    }
-    else
-    {
-        telegramIds = idsRaw
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => long.TryParse(s, out var x) ? x : 0)
-            .Where(x => x > 0)
-            .Distinct()
-            .ToList();
-    }
-
-    var preferredAccountIdRaw = http.Request.Query["accountId"].ToString();
-    var preferredAccountId = int.TryParse(preferredAccountIdRaw, out var x) ? x : 0;
-    if (preferredAccountId <= 0)
-        preferredAccountId = 0;
-
-    var lines = new List<string>
-    {
-        $"# ExportedAtUtc: {DateTime.UtcNow:O}",
-        "# Format: <TelegramId>\\t<Title>\\t<Link>",
-        ""
-    };
-
-    foreach (var telegramId in telegramIds)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var group = await groupManagement.GetGroupByTelegramIdAsync(telegramId);
-        if (group == null)
-        {
-            lines.Add($"{telegramId}\t(unknown)\t(群组不存在)");
-            continue;
-        }
-
-        var executeAccountId = await groupManagement.ResolveExecuteAccountIdAsync(group, preferredAccountId: preferredAccountId);
-        if (executeAccountId is not > 0)
-        {
-            lines.Add($"{telegramId}\t{group.Title}\t(无可用执行账号)");
-            continue;
-        }
-
-        try
-        {
-            var link = await groupService.ExportJoinLinkAsync(executeAccountId.Value, telegramId);
-            lines.Add($"{telegramId}\t{group.Title}\t{link}");
-        }
-        catch
-        {
-            lines.Add($"{telegramId}\t{group.Title}\t(无法生成/不可见/无权限)");
-        }
-    }
-
-    var text = string.Join(Environment.NewLine, lines);
-    var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-    var fileName = $"telegram-panel-group-invites-{DateTime.UtcNow:yyyyMMdd-HHmmss}.txt";
-    return Results.File(bytes, "text/plain; charset=utf-8", fileName);
-}).DisableAntiforgery();
+var groupInvitesDownload = app.MapGet("/downloads/groups/invites.txt", (
+    HttpContext http, AppDbContext db, IGroupService telegram, CancellationToken cancellationToken) =>
+    ChatInviteExport.DownloadAsync(http, db, groups: true, telegram.ExportJoinLinkAsync, cancellationToken))
+    .DisableAntiforgery();
 if (adminAuthEnabled)
     groupInvitesDownload.RequireAuthorization();
 

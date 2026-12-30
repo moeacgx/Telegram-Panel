@@ -7,10 +7,10 @@
       show-icon
       class="mb-3"
     >
-      <template #title>Telegram API 当前不可用，Session 文件和 StringSession 暂不能导入。</template>
+      <template #title>API 池暂无可分配项，请启用 API 并补选申请平台。已有账号沿用原 API 和设备。</template>
       <div class="import-api-warning">
         <span>当前生效 ApiId：{{ effectiveApiId || '未配置' }}</span>
-        <el-button size="small" type="primary" @click="router.push('/settings')">去系统设置</el-button>
+        <el-button size="small" type="primary" @click="router.push('/telegram-api')">配置 Telegram API</el-button>
       </div>
     </el-alert>
 
@@ -35,6 +35,9 @@
         <el-radio-button value="global">全局设置</el-radio-button>
         <el-radio-button value="direct">直连（确认风险）</el-radio-button>
       </el-radio-group>
+      <div v-if="!busy && (!proxyStrategy || proxyStrategy === 'warp_pool')" class="proxy-route-notice cell-sub" role="status">
+        {{ warpPoolHint }}
+      </div>
       <el-select
         v-if="proxyStrategy === 'existing'"
         v-model="proxyId"
@@ -51,6 +54,9 @@
           :disabled="!proxy.isEnabled"
         />
       </el-select>
+      <div v-if="proxyStrategy === 'existing' && proxyId && proxySelectionInvalid" class="proxy-route-notice warning">
+        所选代理当前不可用，请重新选择。
+      </div>
       <div v-if="!proxyStrategy" class="proxy-route-notice warning">
         为防止首个 Telegram 请求使用面板直连 IP，请明确选择已有代理或自动分配空闲 WARP。
       </div>
@@ -61,14 +67,18 @@
         仅在已配置全局代理时可用；未配置会在首次连接前拒绝，请改选已有代理、自动分配空闲 WARP 或明确直连。
       </div>
       <div v-else-if="proxyStrategy === 'warp_pool'" class="proxy-route-notice warning">
-        每个账号独占分配一个已检测通过的空闲 WARP；不会创建新容器。当前可分配 {{ availableWarpPoolCount }} 个出口。
+        每个账号独占分配一个已检测通过的空闲 WARP，不会创建新容器。
       </div>
       <div v-else-if="proxyStrategy === 'warp_per_account'" class="proxy-route-notice warning">
-        将为每个成功导入账号创建并绑定一个轻量 WARP；单次最多 {{ WARP_PER_ACCOUNT_IMPORT_LIMIT }} 个账号，失败会在账号首次连接前停止。
+        将为每个成功导入账号创建并绑定一个轻量 WARP，单次最多 {{ WARP_PER_ACCOUNT_IMPORT_LIMIT }} 个账号。出口验证失败会自动重连。
       </div>
       <div v-if="proxyStrategy === 'warp_per_account'" class="proxy-route-notice warning">
         <el-checkbox v-model="acceptWarpTerms" :disabled="busy">我已阅读并接受</el-checkbox>
         <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">Cloudflare WARP 条款</a>
+        <div v-if="waitingForWarp" role="status">
+          正在处理导入，取消后会保留已导入的账号。
+          <el-button link type="danger" @click="cancelWarpRequest">取消后续导入</el-button>
+        </div>
       </div>
       <div v-else-if="proxyStrategy === 'proxy_per_account'" class="proxy-route-notice warning">
         批量代理一对一仅适用于 Zip 导入；Session 文件和 StringSession 导入在此模式下不可用。
@@ -97,11 +107,12 @@
       <div class="import-proxy-heading">
         <span class="material-icons">fingerprint</span>
         <div>
-          <div class="cell-main">导入后设备指纹</div>
-          <div class="cell-sub">保存到账号，后续 Telegram 客户端按此画像连接</div>
+          <div class="cell-main">新账号设备指纹</div>
+          <div class="cell-sub">已有账号沿用原设备。新账号优先恢复包内设备，包里没有设备参数时按这里的选择分配。</div>
         </div>
       </div>
       <el-select v-model="deviceProfileKey" class="category-select" filterable :disabled="busy">
+        <el-option label="跟随 API 申请平台" value="auto" />
         <el-option label="随机设备指纹" value="random" />
         <el-option
           v-for="profile in deviceProfiles"
@@ -127,7 +138,7 @@
             <li>tdata 协议包：支持 Zip 内包含 tdata 目录（含 key_datas / D877F783D5D3EF8C*）</li>
             <li>二级密码：自动解析账号目录下的 2fa.txt 文件作为二级密码保存到数据库</li>
           </ul>
-          <div class="mt-2">提示：导入 tdata 会使用系统设置里的 Telegram API 池；未关闭内置官方 API 时可直接回退使用。</div>
+          <div class="mt-2">包内自带的自建 API 需要在 API 池中标注申请平台，设备冲突时会暂停导入。tdata 新账号按 API 池分配。</div>
         </template>
       </el-alert>
       <pre class="tree-example">xx.zip
@@ -217,6 +228,14 @@
         >
           <el-button type="primary" :icon="UploadFilled" :disabled="busy || isPerAccountProxyBatch">选择 Session 文件</el-button>
         </el-upload>
+        <StoredAccountSelect
+          v-if="sessionFiles.length === 1"
+          v-model="sessionAccountId"
+          class="mt-2"
+          :disabled="busy || isPerAccountProxyBatch"
+          placeholder="导入已有账号时请选择原账号"
+        />
+        <div v-if="sessionFiles.length > 1" class="cell-sub">重导已有账号请用带国家代码的手机号命名文件，或单独导入并选择原账号。</div>
         <div v-if="sessionFiles.length" class="file-list">
           <div v-for="file in sessionFiles" :key="file.uid" class="file-item">
             {{ file.name }}（{{ formatBytes(file.size || 0) }}）
@@ -239,6 +258,12 @@
             <span>StringSession 导入</span>
           </div>
         </template>
+        <StoredAccountSelect
+          v-model="stringAccountId"
+          class="mb-2"
+          :disabled="busy || isPerAccountProxyBatch"
+          placeholder="导入已有账号时请选择原账号"
+        />
         <el-input
           v-model="sessionString"
           type="textarea"
@@ -284,8 +309,13 @@
         />
       </div>
       <el-table :data="importResults" stripe>
-        <el-table-column prop="phone" label="手机号" min-width="150">
-          <template #default="{ row }">{{ row.phone || '-' }}</template>
+        <el-table-column prop="phone" label="手机号" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar v-if="row.accountId" kind="account" :id="row.accountId" :name="row.username || row.phone" />
+              <span>{{ row.phone || '-' }}</span>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column prop="userId" label="用户ID" min-width="130">
           <template #default="{ row }">{{ row.userId || '-' }}</template>
@@ -347,7 +377,14 @@
         stripe
         class="mt-4"
       >
-        <el-table-column prop="displayPhone" label="手机号" min-width="150" />
+        <el-table-column prop="displayPhone" label="手机号" min-width="200">
+          <template #default="{ row }">
+            <div class="tg-identity">
+              <TelegramAvatar kind="account" :id="row.id" :name="row.nickname || row.username || row.displayPhone" :version="row.lastSyncAt" />
+              <div class="cell-main">{{ row.displayPhone }}</div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="userId" label="用户ID" min-width="130" />
         <el-table-column prop="username" label="用户名" min-width="130">
           <template #default="{ row }">{{ row.username ? `@${row.username}` : '-' }}</template>
@@ -368,7 +405,7 @@
         <el-table-column label="Telegram 状态" min-width="180">
           <template #default="{ row }">
             <el-tooltip v-if="row.telegramStatusSummary" :content="row.telegramStatusDetails || row.telegramStatusSummary" placement="top">
-              <el-tag :type="telegramStatusTagType(row)" size="small">{{ telegramStatusText(row) }}</el-tag>
+              <el-tag :type="telegramStatusDisplay(row).type" size="small">{{ telegramStatusDisplay(row).text }}</el-tag>
             </el-tooltip>
             <el-tag v-else type="info" size="small">未检测</el-tag>
           </template>
@@ -393,22 +430,23 @@ import {
   UploadFilled,
 } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
-import { countAvailableWgcfPool, canShareProxy } from '@/utils/proxyRows'
+import { useFirstConnectionProxies } from '@/utils/useFirstConnectionProxies'
+import { useWarpRequest } from '@/utils/useWarpRequest'
+import TelegramAvatar from '@/components/TelegramAvatar.vue'
+import StoredAccountSelect from '@/components/StoredAccountSelect.vue'
 import type {
   AccountCategory,
   AccountListItem,
   AccountImportProxyStrategy,
   ImportAccountsResponse,
   ImportResult,
-  OutboundProxy,
   TelegramDeviceProfile,
-  WgcfRuntimeStatus,
   ZipImportProxyStrategy,
 } from '@/api/types'
 import { formatTime } from '@/utils/format'
 import { accountCategoryTagStyle } from '@/utils/categoryStyle'
 import { getImportResultFeedback, summarizeImportResults } from '@/utils/importResultFeedback'
-import { isInconclusiveTelegramStatus, isTransientTelegramStatus } from '@/utils/telegramStatus'
+import { telegramStatusDisplay } from '@/utils/telegramStatus'
 
 type Row = AccountListItem
 const PER_ACCOUNT_PROXY_LIMIT = 100
@@ -420,6 +458,8 @@ const zipUploadFiles = ref<UploadFile[]>([])
 const zipTwoFactorPassword = ref('')
 const perAccountProxyText = ref('')
 const sessionFiles = ref<UploadFile[]>([])
+const sessionAccountId = ref<number | null>(null)
+const stringAccountId = ref<number | null>(null)
 const sessionString = ref('')
 const importingZip = ref(false)
 const importingSessions = ref(false)
@@ -428,13 +468,12 @@ const importingString = ref(false)
 const importResults = ref<ImportResult[]>([])
 const rows = ref<Row[]>([])
 const categories = ref<AccountCategory[]>([])
-const proxies = ref<OutboundProxy[]>([])
 const proxyStrategy = ref<ZipImportProxyStrategy | ''>('')
 const proxyId = ref<number | null>(null)
 const telegramApiChecked = ref(false)
 const telegramApiConfigured = ref(true)
 const effectiveApiId = ref('')
-const warpStatus = ref<WgcfRuntimeStatus | null>(null)
+const { waitingForWarp, cancelWarpRequest, runWarpRequest } = useWarpRequest()
 const acceptWarpTerms = ref(false)
 const warpRequestId = ref('')
 const warpRequestKind = ref('')
@@ -443,15 +482,14 @@ const deviceProfiles = ref<TelegramDeviceProfile[]>([])
 const deviceProfileKey = ref('')
 let importOperationToken = 0
 
-watch([proxyStrategy, zipFile, sessionFiles, sessionString, importCategoryId, deviceProfileKey], () => {
+watch([proxyStrategy, zipFile, sessionFiles, sessionString, sessionAccountId, stringAccountId, importCategoryId, deviceProfileKey], () => {
   if (!busy.value) warpRequestId.value = ''
 }, { deep: true, flush: 'sync' })
 watch(proxyStrategy, () => { acceptWarpTerms.value = false }, { flush: 'sync' })
 
 const busy = computed(() => importingZip.value || importingSessions.value || importingString.value)
 const shouldBlockApiImport = computed(() => telegramApiChecked.value && !telegramApiConfigured.value)
-const selectableProxies = computed(() => proxies.value.filter((proxy) => canShareProxy(proxy, warpStatus.value)))
-const availableWarpPoolCount = computed(() => countAvailableWgcfPool(proxies.value, warpStatus.value))
+const { warpStatus, selectableProxies, availableWarpPoolCount, warpPoolHint } = useFirstConnectionProxies(busy)
 const warpCreateAvailable = computed(() => Boolean(
   warpStatus.value?.available,
 ))
@@ -460,7 +498,7 @@ const perAccountProxyCount = computed(() => countEffectiveProxyLines(perAccountP
 const perAccountProxyLimitExceeded = computed(() => perAccountProxyCount.value > PER_ACCOUNT_PROXY_LIMIT)
 const proxySelectionInvalid = computed(() =>
   !proxyStrategy.value
-  || (proxyStrategy.value === 'existing' && !proxyId.value)
+  || (proxyStrategy.value === 'existing' && !selectableProxies.value.some(proxy => proxy.id === proxyId.value))
   || (proxyStrategy.value === 'warp_pool' && availableWarpPoolCount.value === 0)
   || (proxyStrategy.value === 'warp_per_account' && (!warpCreateAvailable.value || !acceptWarpTerms.value))
   || (isPerAccountProxyBatch.value
@@ -470,14 +508,13 @@ const sessionImportDisabled = computed(() =>
   busy.value
   || isPerAccountProxyBatch.value
   || sessionFiles.value.length === 0
-  || shouldBlockApiImport.value
   || proxySelectionInvalid.value,
 )
 const stringImportDisabled = computed(() =>
   busy.value
   || isPerAccountProxyBatch.value
   || !sessionString.value.trim()
-  || shouldBlockApiImport.value
+  || (shouldBlockApiImport.value && !stringAccountId.value)
   || proxySelectionInvalid.value,
 )
 const importFeedbackSummary = computed(() => summarizeImportResults(importResults.value))
@@ -488,20 +525,6 @@ const hasImportProxyDetails = computed(() => importResults.value.some((result) =
   || Boolean(result.proxyName)
   || Boolean(result.proxyEgressIp),
 ))
-
-function telegramStatusText(row: Row) {
-  if (!row.telegramStatusSummary) return '未检测'
-  if (!row.telegramStatusOk && isTransientTelegramStatus(row.telegramStatusSummary)) return '连接异常'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return '检测异常'
-  return row.telegramStatusOk ? row.telegramStatusSummary : '失效'
-}
-
-function telegramStatusTagType(row: Row) {
-  if (!row.telegramStatusSummary) return 'info'
-  if (!row.telegramStatusOk && isInconclusiveTelegramStatus(row.telegramStatusSummary)) return 'warning'
-  return row.telegramStatusOk ? 'success' : 'danger'
-}
-
 
 function onZipChange(file: UploadFile, files: UploadFile[]) {
   zipUploadFiles.value = files.slice(-1)
@@ -514,10 +537,12 @@ function onZipRemove() {
 }
 
 function onSessionChange(file: UploadFile, files: UploadFile[]) {
+  sessionAccountId.value = null
   sessionFiles.value = files
 }
 
 function onSessionRemove(_file: UploadFile, files: UploadFile[]) {
+  sessionAccountId.value = null
   sessionFiles.value = files
 }
 
@@ -620,14 +645,14 @@ async function importZip() {
   const operationToken = ++importOperationToken
   importingZip.value = true
   try {
-    let response: ImportAccountsResponse
+    let response: ImportAccountsResponse | undefined
     try {
-      response = await panelApi.importAccountsZip(form)
+      response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsZip(form, signal))
     } catch {
       // 响应拦截器已展示错误；禁止把含 proxyText 的 AxiosError 交给全局日志。
       return
     }
-    if (operationToken !== importOperationToken) return
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     if (zipFile.value === selectedZip) {
       zipFile.value = null
@@ -644,7 +669,6 @@ async function importZip() {
 
 async function importSessionFiles() {
   if (busy.value) return
-  if (!ensureTelegramApiConfigured()) return
   if (!ensureProxySelected()) return
 
   const selectedUploadFiles = [...sessionFiles.value]
@@ -663,17 +687,21 @@ async function importSessionFiles() {
   const selectedProxyId = proxyId.value
   appendProxyFields(form, selectedStrategy, selectedProxyId)
   if (importCategoryId.value) form.append('categoryId', String(importCategoryId.value))
-  if (deviceProfileKey.value) form.append('deviceProfileKey', deviceProfileKey.value)
+  if (sessionAccountId.value) form.append('accountId', String(sessionAccountId.value))
+  else if (deviceProfileKey.value) form.append('deviceProfileKey', deviceProfileKey.value)
 
   const operationToken = ++importOperationToken
   importingSessions.value = true
   try {
-    const response = await panelApi.importAccountsSessionFiles(form)
-    if (operationToken !== importOperationToken) return
+    const response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsSessionFiles(form, signal))
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     const selectionUnchanged = sessionFiles.value.length === selectedUploadFiles.length
       && sessionFiles.value.every((file, index) => file.uid === selectedUploadFiles[index]?.uid)
-    if (selectionUnchanged) sessionFiles.value = []
+    if (selectionUnchanged) {
+      sessionFiles.value = []
+      sessionAccountId.value = null
+    }
   } finally {
     if (operationToken === importOperationToken) importingSessions.value = false
   }
@@ -681,7 +709,7 @@ async function importSessionFiles() {
 
 async function importStringSession() {
   if (busy.value) return
-  if (!ensureTelegramApiConfigured()) return
+  if (!stringAccountId.value && !ensureTelegramApiConfigured()) return
   if (!ensureProxySelected()) return
 
   if (!sessionString.value.trim()) {
@@ -696,19 +724,21 @@ async function importStringSession() {
   importingString.value = true
   if (selectedStrategy === 'warp_per_account') ensureWarpRequestId('string-session')
   try {
-    const response = await panelApi.importAccountsStringSession({
+    const response = await runWarpRequest(selectedStrategy, signal => panelApi.importAccountsStringSession({
       sessionString: selectedSessionString,
+      accountId: stringAccountId.value || null,
       proxyStrategy: selectedStrategy,
       acceptWarpTerms: selectedStrategy === 'warp_per_account' && acceptWarpTerms.value,
       warpRequestId: selectedStrategy === 'warp_per_account' ? warpRequestId.value : null,
       proxyId: selectedStrategy === 'existing' ? selectedProxyId : null,
       categoryId: importCategoryId.value,
-      deviceProfileKey: deviceProfileKey.value || null,
-    })
-    if (operationToken !== importOperationToken) return
+      deviceProfileKey: stringAccountId.value ? null : deviceProfileKey.value || null,
+    }, signal))
+    if (!response || operationToken !== importOperationToken) return
     applyImportResponse(response)
     if (response.results.some((x) => x.success) && sessionString.value === selectedSessionString) {
       sessionString.value = ''
+      stringAccountId.value = null
     }
   } finally {
     if (operationToken === importOperationToken) importingString.value = false
@@ -739,7 +769,7 @@ function clearImported() {
 
 function ensureTelegramApiConfigured() {
   if (!shouldBlockApiImport.value) return true
-  ElMessage.warning('请先配置全局 Telegram API')
+  ElMessage.warning('请先启用 Telegram API 并核对申请平台')
   return false
 }
 
@@ -753,36 +783,13 @@ async function loadCategories() {
   categories.value = await panelApi.accountCategories()
 }
 
-async function loadProxies() {
-  proxies.value = await panelApi.proxies()
-}
-
-async function loadWarpStatus() {
-  try {
-    warpStatus.value = await panelApi.wgcfStatus()
-  } catch {
-    warpStatus.value = null
-  }
-}
-
 async function loadTelegramApiStatus() {
   try {
-    const settings = await panelApi.settings()
-    deviceProfiles.value = settings.telegram.deviceProfiles || []
-    deviceProfileKey.value = settings.telegram.defaultDeviceProfileKey || deviceProfiles.value[0]?.key || ''
-    const apiId = (settings.telegram.apiId || '').trim()
-    const apiHash = (settings.telegram.apiHash || '').trim()
-    const enabledProfile = (settings.telegram.profiles || []).find((profile) => {
-      const profileApiId = (profile.apiId || '').trim()
-      const profileApiHash = (profile.apiHash || '').trim()
-      return profile.enabled && !!profileApiId && !!profileApiHash
-    })
-    const profileApiId = (enabledProfile?.apiId || '').trim()
-    const effectiveApiIdFromSettings = (settings.telegram.effectiveApiId || settings.system.effectiveApiId || '').trim()
-    effectiveApiId.value = ((effectiveApiIdFromSettings !== '0' ? effectiveApiIdFromSettings : '') || (apiId !== '0' ? apiId : '') || profileApiId || '').trim()
-    telegramApiConfigured.value = typeof settings.telegram.hasUsableApi === 'boolean'
-      ? settings.telegram.hasUsableApi
-      : ((!!apiId && apiId !== '0' && !!apiHash) || !!enabledProfile)
+    const data = await panelApi.deviceProfiles()
+    deviceProfiles.value = data.items
+    deviceProfileKey.value = data.defaultKey || 'auto'
+    effectiveApiId.value = data.effectiveApiId === '0' ? '' : data.effectiveApiId
+    telegramApiConfigured.value = data.hasUsableApi
   } catch {
     telegramApiConfigured.value = true
   } finally {
@@ -793,9 +800,7 @@ async function loadTelegramApiStatus() {
 onMounted(() => {
   void Promise.allSettled([
     loadCategories(),
-    loadProxies(),
     loadTelegramApiStatus(),
-    loadWarpStatus(),
   ])
 })
 

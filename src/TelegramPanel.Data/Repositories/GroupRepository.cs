@@ -23,14 +23,13 @@ public class GroupRepository : Repository<Group>, IGroupRepository
         membershipRole = (membershipRole ?? "all").Trim().ToLowerInvariant();
         if (accountId > 0)
         {
-            query = query.Where(g => g.AccountGroups.Any(x => x.AccountId == accountId));
-
-            if (membershipRole == "creator")
-                query = query.Where(g => g.AccountGroups.Any(x => x.AccountId == accountId && x.IsCreator));
-            else if (membershipRole == "admin")
-                query = query.Where(g => g.AccountGroups.Any(x => x.AccountId == accountId && x.IsAdmin && !x.IsCreator));
-            else if (membershipRole == "member")
-                query = query.Where(g => g.AccountGroups.Any(x => x.AccountId == accountId && !x.IsAdmin));
+            query = membershipRole switch
+            {
+                "creator" => query.Where(g => g.AccountGroups.Any(m => m.AccountId == accountId && m.IsCreator)),
+                "admin" => query.Where(g => g.AccountGroups.Any(m => m.AccountId == accountId && m.IsAdmin && !m.IsCreator)),
+                "member" => query.Where(g => g.AccountGroups.Any(m => m.AccountId == accountId && !m.IsAdmin)),
+                _ => query.Where(g => g.AccountGroups.Any(m => m.AccountId == accountId))
+            };
         }
         else if (membershipRole == "creator")
         {
@@ -69,24 +68,6 @@ public class GroupRepository : Repository<Group>, IGroupRepository
         return query;
     }
 
-    private IQueryable<Group> BuildPagedDetailQuery(IReadOnlyCollection<int> ids, int accountId)
-    {
-        IQueryable<Group> query = _dbSet
-            .AsNoTracking()
-            .Where(g => ids.Contains(g.Id))
-            .Include(g => g.CreatorAccount)
-            .Include(g => g.Category);
-
-        if (accountId > 0)
-        {
-            query = query
-                .Include(g => g.AccountGroups.Where(x => x.AccountId == accountId))
-                .AsSplitQuery();
-        }
-
-        return query;
-    }
-
     public override async Task<Group?> GetByIdAsync(int id)
     {
         return await _dbSet
@@ -107,6 +88,12 @@ public class GroupRepository : Repository<Group>, IGroupRepository
             .Where(g => g.CreatorAccountId != null || g.AccountGroups.Any())
             .OrderByDescending(g => g.SyncedAt)
             .ToListAsync();
+    }
+
+    public Task SaveProfileChangesAsync(Group group)
+    {
+        group.SyncedAt = DateTime.UtcNow;
+        return SaveChangesWithSqliteLockRetryAsync();
     }
 
     public async Task<Group?> GetByTelegramIdAsync(long telegramId)
@@ -131,53 +118,24 @@ public class GroupRepository : Repository<Group>, IGroupRepository
             .ToListAsync();
     }
 
-    public async Task<int> UpdateCategoryAssignmentsAsync(
+    public Task<int> UpdateCategoryAssignmentsAsync(
         IReadOnlyCollection<int> scopeIds,
         IReadOnlySet<int> selectedIds,
         int? categoryId,
         CancellationToken cancellationToken = default)
     {
-        var ids = scopeIds
-            .Where(x => x > 0)
-            .Distinct()
-            .ToArray();
+        var ids = scopeIds.Where(id => id > 0).Distinct().ToArray();
+        var selected = selectedIds.ToArray();
         if (ids.Length == 0)
-            return 0;
+            return Task.FromResult(0);
 
-        var selected = selectedIds.ToHashSet();
-        // SQLite 对单条 SQL 的参数数量有限制；分类页可能一次提交上千个群组，
-        // 分块查询可以避免 “too many SQL variables” 导致保存失败。
-        var groups = new List<Group>(ids.Length);
-        foreach (var chunk in ids.Chunk(500))
-        {
-            var chunkItems = await _dbSet
-                .Where(x => chunk.Contains(x.Id))
-                .ToListAsync(cancellationToken);
-            groups.AddRange(chunkItems);
-        }
-
-        var changed = 0;
+        // 只更新当前范围内的变更项，取消勾选只能移出当前分类。
+        var changed = _dbSet.Where(g => ids.Contains(g.Id)
+            && (selected.Contains(g.Id) ? g.CategoryId != categoryId : g.CategoryId != null && g.CategoryId == categoryId));
         var now = DateTime.UtcNow;
-        foreach (var group in groups)
-        {
-            // 未勾选项仅在原本属于目标分类时移除，不能误清空其他分类。
-            var targetCategoryId = selected.Contains(group.Id)
-                ? categoryId
-                : group.CategoryId == categoryId
-                    ? null
-                    : group.CategoryId;
-            if (group.CategoryId == targetCategoryId)
-                continue;
-
-            group.CategoryId = targetCategoryId;
-            group.SyncedAt = now;
-            changed++;
-        }
-
-        if (changed > 0)
-            await SaveChangesWithSqliteLockRetryAsync(cancellationToken);
-
-        return changed;
+        return ExecuteUpdateWithSqliteLockRetryAsync(token => changed.ExecuteUpdateAsync(setters => setters
+            .SetProperty(g => g.CategoryId, g => selected.Contains(g.Id) ? categoryId : null)
+            .SetProperty(g => g.SyncedAt, now), token), cancellationToken);
     }
 
     public async Task<int> DeleteOrphanedAsync(CancellationToken cancellationToken = default)
@@ -214,28 +172,19 @@ public class GroupRepository : Repository<Group>, IGroupRepository
         if (total == 0)
             return (Array.Empty<Group>(), 0);
 
-        var pageIds = await filteredQuery
+        IQueryable<Group> page = filteredQuery
             .OrderByDescending(g => g.SyncedAt)
             .ThenByDescending(g => g.Id)
             .Skip(pageIndex * pageSize)
             .Take(pageSize)
-            .Select(g => g.Id)
-            .ToListAsync(cancellationToken);
+            .Include(g => g.CreatorAccount)
+            .Include(g => g.Category);
+        if (accountId > 0)
+        {
+            // 账号和资源有唯一联合索引，过滤后每行最多关联一条成员记录。
+            page = page.Include(g => g.AccountGroups.Where(m => m.AccountId == accountId)).AsSingleQuery();
+        }
 
-        if (pageIds.Count == 0)
-            return (Array.Empty<Group>(), total);
-
-        var orderMap = pageIds
-            .Select((id, index) => new { id, index })
-            .ToDictionary(x => x.id, x => x.index);
-
-        var items = await BuildPagedDetailQuery(pageIds, accountId)
-            .ToListAsync(cancellationToken);
-
-        var orderedItems = items
-            .OrderBy(g => orderMap[g.Id])
-            .ToList();
-
-        return (orderedItems, total);
+        return (await page.ToListAsync(cancellationToken), total);
     }
 }

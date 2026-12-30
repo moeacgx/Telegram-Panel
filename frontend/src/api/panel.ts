@@ -1,9 +1,15 @@
 import { api } from './client'
+import { refreshAvatar } from './avatars'
 import type {
   AccountCategory,
+  ChatAssignmentOption,
+  AccessTokenOverview,
+  CreateAccessTokenRequest,
+  CreateAccessTokenResult,
   AccountBatchOperationResult,
   AccountChatMembership,
   AccountDetail,
+  AccountIdentity,
   AccountListItem,
   AccountProxyBatchResult,
   AccountProxyBindingRequest,
@@ -23,6 +29,7 @@ import type {
   UpdateTaskRequest,
   DashboardSummary,
   DataDictionary,
+  DataDictionarySummary,
   EmailOperationResult,
   ImportAccountsResponse,
   LoginEmailStatus,
@@ -31,6 +38,7 @@ import type {
   BotChatOption,
   ChannelAdminDefaults,
   BotAdminRightsPayload,
+  BotChannelAdminPreview,
   BotChannelDetail,
   BotChannelListItem,
   BotChannelStatusResult,
@@ -39,6 +47,7 @@ import type {
   ChannelDetail,
   ChatAdmin,
   ChannelListItem,
+  ChannelProfilePatch,
   OperationResult,
   ExternalApiCenter,
   ExternalApiDefinition,
@@ -66,6 +75,7 @@ import type {
   SimpleCategory,
   ModuleNavItem,
   SettingsPayload,
+  AccountOnlineMode,
   SyncResult,
   SyncSettings,
   TelegramStatusAutoRefreshSettings,
@@ -92,11 +102,17 @@ import type {
   WgcfProfile,
   WgcfRuntimeStatus,
   CreateWgcfProfileRequest,
+  CreateWgcfBatchRequest,
 } from './types'
 
 const PROXY_SAVE_TIMEOUT_MS = 120_000
 const PROXY_DELETE_TIMEOUT_MS = 900_000
 const PROXY_IMPORT_TIMEOUT_MS = 900_000
+
+// 只有一对一 WARP 创建携带取消信号，等待出口验证期间由操作人控制请求生命周期。
+function firstConnectionOptions(signal?: AbortSignal) {
+  return { signal, timeout: signal ? 0 : 900_000 }
+}
 
 export const panelApi = {
   me: () => api.get<AuthMe>('/auth/me').then((r) => r.data),
@@ -104,9 +120,12 @@ export const panelApi = {
     api.post<AuthMe>('/auth/login', { username, password }).then((r) => r.data),
   logout: () => api.post<OperationResult>('/auth/logout').then((r) => r.data),
 
-  summary: () => api.get<DashboardSummary>('/summary').then((r) => r.data),
+  summary: (signal?: AbortSignal) => api.get<DashboardSummary>('/summary', { signal }).then((r) => r.data),
   networkEgress: () => api.get<NetworkEgress>('/network/egress').then((r) => r.data),
-  proxies: () => api.get<OutboundProxy[]>('/proxies').then((r) => r.data),
+  proxies: (signal?: AbortSignal, silent = false) => {
+    const config = { signal, silent }
+    return api.get<OutboundProxy[]>('/proxies', config).then((r) => r.data)
+  },
   proxyCategories: () => api.get<ProxyCategory[]>('/proxy-categories').then((r) => r.data),
   createProxyCategory: (payload: { name: string; color?: string | null; description?: string | null }) =>
     api.post<ProxyCategory>('/proxy-categories', payload).then((r) => r.data),
@@ -126,14 +145,21 @@ export const panelApi = {
     api.delete<OperationResult>(`/proxies/${id}`, { timeout: PROXY_DELETE_TIMEOUT_MS }).then((r) => r.data),
   batchDeleteProxies: (proxyIds: number[]) =>
     api.post<ProxyBatchResult>('/proxies/batch/delete', { proxyIds }, { timeout: PROXY_DELETE_TIMEOUT_MS }).then((r) => r.data),
+  batchTestProxies: (proxyIds: number[]) =>
+    api.post<ProxyBatchResult>('/proxies/batch/test', { proxyIds }, { timeout: 150_000 }).then((r) => r.data),
   testProxy: (id: number) => api.post<OutboundProxy>(`/proxies/${id}/test`, {}, { timeout: 60_000 }).then((r) => r.data),
   importProxies: (payload: ProxyImportRequest) =>
     api.post<OutboundProxy[]>('/proxies/import', payload, { timeout: PROXY_IMPORT_TIMEOUT_MS }).then((r) => r.data),
   deleteWgcfProfile: (profile: string) =>
     api.delete<OperationResult>(`/proxies/wgcf/${encodeURIComponent(profile)}`, { timeout: PROXY_DELETE_TIMEOUT_MS }).then((r) => r.data),
-  wgcfStatus: () => api.get<WgcfRuntimeStatus>('/proxies/wgcf').then((r) => r.data),
+  wgcfStatus: (signal?: AbortSignal, silent = false) => {
+    const config = { signal, silent }
+    return api.get<WgcfRuntimeStatus>('/proxies/wgcf', config).then((r) => r.data)
+  },
   createWgcfProfile: (payload: CreateWgcfProfileRequest) =>
     api.post<WgcfProfile>('/proxies/wgcf', payload).then((r) => r.data),
+  createWgcfBatch: (payload: CreateWgcfBatchRequest) =>
+    api.post<WgcfProfile[]>('/proxies/wgcf/batch', payload).then((r) => r.data),
   resumeWgcfProfile: (profile: string) =>
     api.post<WgcfProfile>(`/proxies/wgcf/${encodeURIComponent(profile)}/resume`, {}).then((r) => r.data),
   startWgcfProfile: (profile: string) =>
@@ -157,20 +183,26 @@ export const panelApi = {
     categoryId?: number | null
     search?: string
     onlyWaste?: boolean
-  }) => api.get<PagedResult<AccountListItem>>('/accounts', { params }).then((r) => r.data),
+  }, signal?: AbortSignal, silent = false) => {
+    const config = { params, signal, silent }
+    return api.get<PagedResult<AccountListItem>>('/accounts', config).then((r) => r.data)
+  },
   proxyAccounts: (id: number, page = 1) =>
     api.get<PagedResult<import('./types').ProxyBoundAccount>>(`/proxies/${id}/accounts`, { params: { page, pageSize: 20 } }).then((r) => r.data),
-  setAccountProxy: (id: number, payload: AccountProxyBindingRequest) =>
-    api.post<AccountProxyBatchResult>(`/accounts/${id}/proxy`, payload, { timeout: 900_000 }).then((r) => r.data),
-  batchSetAccountProxy: (accountIds: number[], payload: AccountProxyBindingRequest) =>
-    api.post<AccountProxyBatchResult>('/accounts/batch/proxy', { accountIds, ...payload }, { timeout: 900_000 }).then((r) => r.data),
+  setAccountProxy: (id: number, payload: AccountProxyBindingRequest, signal?: AbortSignal) =>
+    api.post<AccountProxyBatchResult>(`/accounts/${id}/proxy`, payload, firstConnectionOptions(signal)).then((r) => r.data),
+  batchSetAccountProxy: (accountIds: number[], payload: AccountProxyBindingRequest, signal?: AbortSignal) =>
+    api.post<AccountProxyBatchResult>('/accounts/batch/proxy', { accountIds, ...payload }, firstConnectionOptions(signal)).then((r) => r.data),
   accountProxyEgress: (id: number) =>
     api.get<AccountProxyEgress>(`/accounts/${id}/proxy/egress`, { timeout: 60_000 }).then((r) => r.data),
   account: (id: number) => api.get<AccountDetail>(`/accounts/${id}`).then((r) => r.data),
   updateAccount: (id: number, payload: { remark?: string | null; twoFactorPassword?: string | null; categoryId?: number | null; deviceProfileKey?: string | null }) =>
     api.put<AccountDetail>(`/accounts/${id}`, payload).then((r) => r.data),
   setAccountActive: (id: number, isActive: boolean) =>
-    api.patch<OperationResult>(`/accounts/${id}/active`, { isActive }).then((r) => r.data),
+    api.patch<OperationResult>(`/accounts/${id}/active`, { isActive }).then(({ data }) => {
+      refreshAvatar('account', id)
+      return data
+    }),
   deleteAccount: (id: number) => api.delete<OperationResult>(`/accounts/${id}`).then((r) => r.data),
   refreshTelegramStatus: (id: number) =>
     api.post<TelegramStatus>(`/accounts/${id}/telegram-status`, { probeCreateChannel: false }, { timeout: 300_000 }).then((r) => r.data),
@@ -214,7 +246,10 @@ export const panelApi = {
   createChatMembershipTask: (payload: CreateChatMembershipTaskRequest) =>
     api.post<BatchTask>('/accounts/chat-membership/tasks', payload).then((r) => r.data),
   updateAccountProfile: (id: number, form: FormData) =>
-    api.post<OperationResult>(`/accounts/${id}/profile`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.post<OperationResult>(`/accounts/${id}/profile`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('avatar')) refreshAvatar('account', id)
+      return data
+    }),
   batchUpdateProfile: (payload: {
     accountIds: number[]
     mode: 'nickname' | 'bio' | 'username'
@@ -225,7 +260,12 @@ export const panelApi = {
     appendPhoneLast4WhenDuplicate?: boolean | null
   }) => api.post<AccountBatchOperationResult>('/accounts/batch/profile', payload, { timeout: 120_000 }).then((r) => r.data),
   batchUpdateAvatar: (form: FormData) =>
-    api.post<AccountBatchOperationResult>('/accounts/batch/avatar', form, { timeout: 300_000 }).then((r) => r.data),
+    api.post<AccountBatchOperationResult>('/accounts/batch/avatar', form, { timeout: 300_000 }).then(({ data }) => {
+      for (const item of data.items) {
+        if (item.success) refreshAvatar('account', item.accountId)
+      }
+      return data
+    }),
   changeTwoFactorPassword: (payload: {
     accountIds: number[]
     currentPassword?: string | null
@@ -255,20 +295,22 @@ export const panelApi = {
     api.post<OperationResult>(`/accounts/${id}/login-email/confirm`, { code }).then((r) => r.data),
   batchChangeRecoveryEmail: (payload: BatchChangeRecoveryEmailRequest) =>
     api.post<AccountBatchOperationResult>('/accounts/batch/recovery-email', payload, { timeout: 900_000 }).then((r) => r.data),
-  importAccountsZip: (form: FormData) =>
-    api.post<ImportAccountsResponse>('/accounts/import/zip', form, { timeout: 900_000 }).then((r) => r.data),
-  importAccountsSessionFiles: (form: FormData) =>
-    api.post<ImportAccountsResponse>('/accounts/import/session-files', form, { timeout: 900_000 }).then((r) => r.data),
+  importAccountsZip: (form: FormData, signal?: AbortSignal) =>
+    api.post<ImportAccountsResponse>('/accounts/import/zip', form, firstConnectionOptions(signal)).then((r) => r.data),
+  importAccountsSessionFiles: (form: FormData, signal?: AbortSignal) =>
+    api.post<ImportAccountsResponse>('/accounts/import/session-files', form, firstConnectionOptions(signal)).then((r) => r.data),
   importAccountsStringSession: (payload: {
     sessionString: string
+    accountId?: number | null
     categoryId?: number | null
     proxyStrategy: AccountImportProxyStrategy
     acceptWarpTerms?: boolean
     warpRequestId?: string | null
     proxyId?: number | null
     deviceProfileKey?: string | null
-  }) =>
-    api.post<ImportAccountsResponse>('/accounts/import/string-session', payload, { timeout: 900_000 }).then((r) => r.data),
+  }, signal?: AbortSignal) =>
+    api.post<ImportAccountsResponse>('/accounts/import/string-session', payload, firstConnectionOptions(signal)).then((r) => r.data),
+  loginAccountOptions: () => api.get<AccountIdentity[]>('/accounts/login/options').then((r) => r.data),
   startAccountLogin: (payload: {
     phone: string
     loginId?: number
@@ -277,17 +319,18 @@ export const panelApi = {
     warpRequestId?: string | null
     proxyId?: number | null
     deviceProfileKey?: string | null
-  }) =>
-    api.post<AccountLoginResponse>('/accounts/login/start', payload, { timeout: 900_000 }).then((r) => r.data),
+  }, signal?: AbortSignal) =>
+    api.post<AccountLoginResponse>('/accounts/login/start', payload, firstConnectionOptions(signal)).then((r) => r.data),
   startAccountQrLogin: (payload: {
     loginId?: number
+    accountId?: number | null
     proxyStrategy: AccountProxyStrategy
     acceptWarpTerms?: boolean
     warpRequestId?: string | null
     proxyId?: number | null
     deviceProfileKey?: string | null
-  }) =>
-    api.post<AccountQrLoginResponse>('/accounts/login/qr/start', { ...payload, loginId: payload.loginId || 0 }, { timeout: 900_000 }).then((r) => r.data),
+  }, signal?: AbortSignal) =>
+    api.post<AccountQrLoginResponse>('/accounts/login/qr/start', { ...payload, loginId: payload.loginId || 0 }, firstConnectionOptions(signal)).then((r) => r.data),
   pollAccountQrLogin: (loginId: number) =>
     api.post<AccountQrLoginResponse>('/accounts/login/qr/poll', { loginId }, { timeout: 120_000 }).then((r) => r.data),
   submitAccountQrLoginPassword: (loginId: number, password: string, saveTwoFactorPassword = false) =>
@@ -306,7 +349,15 @@ export const panelApi = {
   settings: () => api.get<SettingsPayload>('/settings').then((r) => r.data),
   saveTelegramApiSettings: (payload: TelegramApiSettings) =>
     api.post<OperationResult>('/settings/telegram-api', payload).then((r) => r.data),
-  deviceProfiles: () => api.get<{ items: TelegramDeviceProfile[]; defaultKey: string }>('/settings/device-profiles').then((r) => r.data),
+  deviceProfiles: () => api.get<{
+    localConfigPath: string
+    items: TelegramDeviceProfile[]
+    defaultKey: string
+    effectiveApiId: string
+    hasUsableApi: boolean
+  }>('/settings/device-profiles').then((r) => r.data),
+  saveDefaultDeviceProfile: (payload: { defaultDeviceProfileKey: string }) =>
+    api.put<OperationResult>('/settings/device-profiles', payload).then(r => r.data),
   globalProxySettings: () =>
     api.get<GlobalProxySettings>('/settings/global-proxy').then((r) => r.data),
   saveGlobalProxySettings: (payload: SaveGlobalProxySettingsRequest) =>
@@ -325,6 +376,8 @@ export const panelApi = {
     api.post<OperationResult>('/settings/time-zone', payload).then((r) => r.data),
   saveSyncSettings: (payload: SyncSettings) =>
     api.post<OperationResult>('/settings/sync', payload).then((r) => r.data),
+  saveAccountOnlineMode: (mode: AccountOnlineMode) =>
+    api.post<OperationResult>('/settings/account-online-mode', { mode }).then((r) => r.data),
   startSyncNow: () =>
     api.post<OperationResult>('/settings/sync-now', {}, { timeout: 120_000 }).then((r) => r.data),
   saveBotAutoSyncSettings: (payload: BotAutoSyncSettings) =>
@@ -355,7 +408,12 @@ export const panelApi = {
   restartPanel: () =>
     api.post<SystemRestartResult>('/system/restart').then((r) => r.data),
 
-  tasks: (count = 50) => api.get<TaskCenter>('/tasks', { params: { count } }).then((r) => r.data),
+  tasks: (count = 50, signal?: AbortSignal) => api.get<TaskCenter>('/tasks', { params: { count }, signal }).then((r) => r.data),
+  taskDefaults: () => api.get<{
+    aiDefaultModel: string
+    aiPresetModels: string[]
+    cloudMailDomain: string
+  }>('/tasks/form-defaults').then((r) => r.data),
   task: (id: number) => api.get<BatchTask>(`/tasks/${id}`).then((r) => r.data),
   moduleNav: () => api.get<ModuleNavItem[]>('/module-nav').then((r) => r.data),
   createTask: (payload: CreateTaskRequest) =>
@@ -385,7 +443,9 @@ export const panelApi = {
   deleteScheduledTask: (id: number) =>
     api.delete<OperationResult>(`/scheduled-tasks/${id}`).then((r) => r.data),
 
-  dictionaries: () => api.get<DataDictionary[]>('/data-dictionaries').then((r) => r.data),
+  dictionarySummaries: (availableOnly = false) =>
+    api.get<DataDictionarySummary[]>('/data-dictionaries/summaries', { params: { availableOnly } }).then((r) => r.data),
+  dictionary: (id: number) => api.get<DataDictionary>(`/data-dictionaries/${id}`).then((r) => r.data),
   saveTextDictionary: (payload: SaveTextDictionaryRequest) =>
     api.post<DataDictionary>('/data-dictionaries/text', payload).then((r) => r.data),
   saveImageDictionary: (form: FormData) =>
@@ -418,7 +478,19 @@ export const panelApi = {
   externalApiBotChats: (botId: number) =>
     api.get<BotChatOption[]>(`/external-apis/bots/${botId}/chats`).then((r) => r.data),
 
+  accessTokens: (signal?: AbortSignal) => api.get<AccessTokenOverview>('/access-tokens', { signal }).then((r) => r.data),
+  createAccessToken: (payload: CreateAccessTokenRequest) =>
+    api.post<CreateAccessTokenResult>('/access-tokens', payload).then((r) => r.data),
+  setAccessTokenReplyPaused: (id: string, paused: boolean) =>
+    api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/reply-pause`, { paused }).then((r) => r.data),
+  setGlobalReplyPaused: (paused: boolean) =>
+    api.post<OperationResult>('/access-tokens/reply-pause', { paused }).then((r) => r.data),
+  revokeAccessToken: (id: string) =>
+    api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/revoke`).then((r) => r.data),
+
   operationAccounts: () => api.get<OperationAccount[]>('/operation-accounts').then((r) => r.data),
+  chatAssignmentOptions: (kind: 'channel' | 'group', accountId: number, signal: AbortSignal) =>
+    api.get<ChatAssignmentOption[]>('/chat-assignment-options', { params: { kind, accountId }, signal }).then(r => r.data),
 
   channels: (params: {
     page: number
@@ -428,7 +500,7 @@ export const panelApi = {
     filterType?: string
     membershipRole?: string
     search?: string
-  }) => api.get<PagedResult<ChannelListItem>>('/channels', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<ChannelListItem>>('/channels', { params, signal }).then((r) => r.data),
   channelDetail: (id: number) => api.get<ChannelDetail>(`/channels/${id}`).then((r) => r.data),
   channelAdmins: (id: number) =>
     api.get<ChatAdmin[]>(`/channels/${id}/admins`, { timeout: 120_000 }).then((r) => r.data),
@@ -443,7 +515,14 @@ export const panelApi = {
     ignoreRiskWarning: boolean
   }) => api.post<ChannelListItem>('/channels', payload, { timeout: 120_000 }).then((r) => r.data),
   updateChannel: (id: number, form: FormData) =>
-    api.put<ChannelListItem>(`/channels/${id}`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.put<ChannelListItem>(`/channels/${id}`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('photo')) refreshAvatar('channel', id)
+      return data
+    }),
+  patchChannelProfile: async (id: number, patch: ChannelProfilePatch) => {
+    await api.patch<OperationResult>(`/channels/${id}/profile`, patch, { timeout: 120_000 })
+    if (patch.operation === 'avatar') refreshAvatar('channel', id)
+  },
   setChannelGroup: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/channels/${id}/group`, { categoryId }).then((r) => r.data),
   deleteChannel: (id: number) => api.delete<OperationResult>(`/channels/${id}`).then((r) => r.data),
@@ -465,6 +544,18 @@ export const panelApi = {
     api.post<AccountBatchOperationResult>('/channels/batch/kick', payload, { timeout: 300_000 }).then((r) => r.data),
   syncChannels: (accountId?: number | null) =>
     api.post<SyncResult>('/channels/sync', { accountId: accountId || null }, { timeout: 120_000 }).then((r) => r.data),
+  chatInviteLinks: async (kind: 'channel' | 'group', ids: number[]) => {
+    if (!ids.length) throw new Error('请先选择频道或群组')
+    const response = await api.get<string>(`/downloads/${kind}s/invites.txt`, {
+      baseURL: '/', params: { ids: ids.join(',') }, responseType: 'text', timeout: 300_000,
+    })
+    if (!String(response.headers['content-type']).startsWith('text/plain')) throw new Error('未收到邀请链接，请重新登录后重试')
+    return {
+      text: response.data,
+      succeeded: Number(response.headers['x-invite-succeeded']),
+      skipped: Number(response.headers['x-invite-skipped']),
+    }
+  },
   exportChannelLink: (id: number) =>
     api.post<LinkResult>(`/channels/${id}/export-link`, {}, { timeout: 120_000 }).then((r) => r.data),
   leaveChannel: (id: number) =>
@@ -491,7 +582,7 @@ export const panelApi = {
     filterType?: string
     membershipRole?: string
     search?: string
-  }) => api.get<PagedResult<GroupListItem>>('/groups', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<GroupListItem>>('/groups', { params, signal }).then((r) => r.data),
   groupDetail: (id: number) => api.get<GroupDetail>(`/groups/${id}`).then((r) => r.data),
   groupAdmins: (id: number) =>
     api.get<ChatAdmin[]>(`/groups/${id}/admins`, { timeout: 120_000 }).then((r) => r.data),
@@ -507,7 +598,10 @@ export const panelApi = {
     ignoreRiskWarning: boolean
   }) => api.post<GroupListItem>('/groups', payload, { timeout: 120_000 }).then((r) => r.data),
   updateGroup: (id: number, form: FormData) =>
-    api.put<GroupListItem>(`/groups/${id}`, form, { timeout: 120_000 }).then((r) => r.data),
+    api.put<GroupListItem>(`/groups/${id}`, form, { timeout: 120_000 }).then(({ data }) => {
+      if (form.has('photo')) refreshAvatar('group', id)
+      return data
+    }),
   setGroupCategory: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/groups/${id}/category`, { categoryId }).then((r) => r.data),
   deleteGroup: (id: number) => api.delete<OperationResult>(`/groups/${id}`).then((r) => r.data),
@@ -551,9 +645,15 @@ export const panelApi = {
   createBot: (payload: { name: string; token: string; username?: string | null }) =>
     api.post<BotManagementItem>('/bots', payload, { timeout: 120_000 }).then((r) => r.data),
   updateBot: (id: number, payload: { name: string; token?: string | null; username?: string | null }) =>
-    api.put<BotManagementItem>(`/bots/${id}`, payload, { timeout: 120_000 }).then((r) => r.data),
+    api.put<BotManagementItem>(`/bots/${id}`, payload, { timeout: 120_000 }).then(({ data }) => {
+      if (payload.token) refreshAvatar('bot', id)
+      return data
+    }),
   setBotActive: (id: number, isActive: boolean) =>
-    api.patch<OperationResult>(`/bots/${id}/active`, { isActive }, { timeout: 120_000 }).then((r) => r.data),
+    api.patch<OperationResult>(`/bots/${id}/active`, { isActive }, { timeout: 120_000 }).then(({ data }) => {
+      refreshAvatar('bot', id)
+      return data
+    }),
   deleteBot: (id: number) => api.delete<OperationResult>(`/bots/${id}`).then((r) => r.data),
 
   botChannelCategories: () => api.get<SimpleCategory[]>('/bot-channel-categories').then((r) => r.data),
@@ -570,13 +670,16 @@ export const panelApi = {
     categoryId?: number | null
     status?: number | null
     search?: string
-  }) => api.get<PagedResult<BotChannelListItem>>('/bot-channels', { params }).then((r) => r.data),
+  }, signal?: AbortSignal) => api.get<PagedResult<BotChannelListItem>>('/bot-channels', { params, signal }).then((r) => r.data),
   botChannelDetail: (id: number, botId: number) =>
     api.get<BotChannelDetail>(`/bot-channels/${id}`, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
   botChannelAdmins: (id: number, botId: number) =>
     api.get<ChatAdmin[]>(`/bot-channels/${id}/admins`, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
   updateBotChannel: (id: number, botId: number, form: FormData) =>
-    api.put<BotChannelListItem>(`/bot-channels/${id}`, form, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
+    api.put<BotChannelListItem>(`/bot-channels/${id}`, form, { params: { botId }, timeout: 120_000 }).then(({ data }) => {
+      if (form.has('avatar')) refreshAvatar('bot-channel', id)
+      return data
+    }),
   setBotChannelCategory: (id: number, categoryId: number | null) =>
     api.patch<OperationResult>(`/bot-channels/${id}/category`, { categoryId }).then((r) => r.data),
   batchSetBotChannelCategory: (ids: number[], categoryId: number | null) =>
@@ -622,19 +725,34 @@ export const panelApi = {
     api.get<BotAdminRightsPayload>('/bot-channels/admin-defaults/bot').then((r) => r.data),
   saveBotChannelAdminDefaults: (rights: BotAdminRightsPayload) =>
     api.post<OperationResult>('/bot-channels/admin-defaults/bot', rights).then((r) => r.data),
+  botChannelAdminPermissions: (payload: {
+    botId: number
+    ids: number[]
+    mode: 'bot' | 'account'
+    selectedAccountId: number
+    usernames?: string[]
+  }, signal: AbortSignal) => api.post<BotChannelAdminPreview>('/bot-channels/tasks/admin-permissions', payload, {
+    timeout: 180_000,
+    signal,
+  }).then((r) => r.data),
   createBotAdminsByAccountTask: (payload: {
     botId: number
     ids: number[]
     selectedAccountId: number
+    executors: Record<number, number>
     usernames: string[]
     rights: number
     adminTitle?: string | null
     delayMs?: number | null
-  }) => api.post<BatchTask>('/bot-channels/tasks/admins-by-account', payload).then((r) => r.data),
+  }) => api.post<BatchTask>('/bot-channels/tasks/admins-by-account', payload, { timeout: 180_000 }).then((r) => r.data),
   createBotAdminsByBotTask: (payload: { botId: number; ids: number[]; userIds: number[]; rights: BotAdminRightsPayload }) =>
-    api.post<BatchTask>('/bot-channels/tasks/admins-by-bot', payload).then((r) => r.data),
+    api.post<BatchTask>('/bot-channels/tasks/admins-by-bot', payload, { timeout: 180_000 }).then((r) => r.data),
   syncBotChannels: (botId: number) =>
-    api.post<OperationResult>('/bot-channels/sync', { botId }, { timeout: 120_000 }).then((r) => r.data),
+    api.post<OperationResult>('/bot-channels/sync', { botId }, { timeout: 120_000 }).then(({ data }) => {
+      refreshAvatar('bot', botId)
+      refreshAvatar('bot-channel')
+      return data
+    }),
   exportBotChannelLink: (id: number, botId: number) =>
     api.post<LinkResult>(`/bot-channels/${id}/export-link`, {}, { params: { botId }, timeout: 120_000 }).then((r) => r.data),
 }

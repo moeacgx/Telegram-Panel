@@ -32,7 +32,15 @@
                             <MudTh>最后同步</MudTh>
                         </HeaderContent>
                         <RowTemplate>
-                            <MudTd DataLabel="手机号">@FormatPhone(context.Account?.Phone)</MudTd>
+                            <MudTd DataLabel="手机号">
+                                <div class="d-flex align-center">
+                                    @if (context.Account != null)
+                                    {
+                                        <EntityAvatar Kind="account" Id="context.Account.Id" Name="@(string.IsNullOrWhiteSpace(context.Account.Nickname) ? (string.IsNullOrWhiteSpace(context.Account.Username) ? context.Account.DisplayPhone : context.Account.Username) : context.Account.Nickname)" Size="24" Version="context.Account.LastSyncAt" Class="mr-2" />
+                                    }
+                                    <span>@FormatPhone(context.Account?.Phone)</span>
+                                </div>
+                            </MudTd>
                             <MudTd DataLabel="昵称">@(string.IsNullOrWhiteSpace(context.Account?.Nickname) ? "-" : context.Account!.Nickname)</MudTd>
                             <MudTd DataLabel="用户名">@FormatUsername(context.Account?.Username)</MudTd>
                             <MudTd DataLabel="账号分类">@(context.Account?.Category?.Name ?? "未分类")</MudTd>

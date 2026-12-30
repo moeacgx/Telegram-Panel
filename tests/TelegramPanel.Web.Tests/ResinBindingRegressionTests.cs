@@ -342,8 +342,10 @@ public sealed class ResinBindingRegressionTests
                 proxyService,
                 new SessionPathResolver(new ConfigurationBuilder().Build()));
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                accountService.PurgeAccountAsync(account.Id));
+            var status = await WasteAccountFixture.ConfirmBannedAsync(db, account);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                accountService.TryPurgeWasteAccountAsync(account.Id, status));
+            Assert.Contains("Resin Lease", error.Message);
 
             Assert.True(File.Exists(sessionPath));
             Assert.Equal(proxy.Id, (await db.Accounts.AsNoTracking().SingleAsync()).ProxyId);

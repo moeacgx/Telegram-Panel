@@ -115,7 +115,7 @@
 
     <el-container>
       <el-main class="main">
-        <div v-if="!isEmbedMode" class="page-title">{{ pageTitle }}</div>
+        <div v-if="!isEmbedMode && !route.meta.customTitle" class="page-title">{{ pageTitle }}</div>
         <router-view />
       </el-main>
     </el-container>
@@ -277,26 +277,8 @@ const staticMenuItems: MenuItem[] = [
     ],
   },
   { index: '/proxies', label: '代理管理', icon: 'vpn_lock' },
-  {
-    index: 'channels-group',
-    label: '频道管理',
-    icon: 'campaign',
-    children: [
-      { index: '/channels', label: '频道列表', icon: 'list' },
-      { index: '/channels/create', label: '创建频道', icon: 'add' },
-      { index: '/channels/groups', label: '频道分类', icon: 'folder' },
-    ],
-  },
-  {
-    index: 'groups-group',
-    label: '群组管理',
-    icon: 'group',
-    children: [
-      { index: '/groups', label: '群组列表', icon: 'list' },
-      { index: '/groups/create', label: '创建群组', icon: 'add' },
-      { index: '/groups/categories', label: '群组分类', icon: 'folder' },
-    ],
-  },
+  { index: '/channels', label: '频道管理', icon: 'campaign' },
+  { index: '/groups', label: '群组管理', icon: 'group' },
   {
     index: 'bots-group',
     label: '机器人管理',

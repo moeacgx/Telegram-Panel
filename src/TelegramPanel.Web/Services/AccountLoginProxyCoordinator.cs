@@ -25,7 +25,10 @@ public sealed record AccountLoginProxyState(
     string? TemporaryResinKey,
     DateTimeOffset CreatedAtUtc,
     string? DeviceProfileKey = null,
-    ManagedWarpProxyLease? ManagedWarpLease = null);
+    ManagedWarpProxyLease? ManagedWarpLease = null)
+{
+    internal TelegramLoginParameters? Login { get; init; }
+}
 
 /// <summary>
 /// 临时独占一个仍在字典中的冻结路由，释放前过期清理和完成流程都不能取得它。
@@ -43,6 +46,9 @@ public sealed class AccountLoginProxyStateLease : IDisposable
     }
 
     public AccountLoginProxyState State { get; }
+
+    // 保存账号后将独占权直接交给正式绑定，中间不开放给取消和重复轮询。
+    internal bool TryTransfer() => Interlocked.Exchange(ref _release, null) != null;
 
     public void Dispose() =>
         Interlocked.Exchange(ref _release, null)?.Invoke();
@@ -317,13 +323,17 @@ public sealed class AccountLoginProxyStateStore : IWarpProxyUsageGuard
 
     public bool TryTakeForCompletion(
         int loginId,
-        out AccountLoginProxyState? state)
+        out AccountLoginProxyState? state) => TryTakeForCompletion(loginId, null, out state);
+
+    internal bool TryTakeForCompletion(
+        int loginId, AccountLoginProxyStateLease? lease, out AccountLoginProxyState? state)
     {
         lock (_stateGate)
         {
             if (loginId <= 0
-                || _claimedLoginIds.Contains(loginId)
-                || !_states.TryGetValue(loginId, out var current))
+                || !_states.TryGetValue(loginId, out var current)
+                || (lease == null ? _claimedLoginIds.Contains(loginId)
+                    : !ReferenceEquals(lease.State, current) || !lease.TryTransfer()))
             {
                 state = null;
                 return false;
@@ -479,6 +489,11 @@ public sealed class AccountLoginProxyCoordinator
     public string? GetDeviceProfileKey(int loginId) =>
         _store.TryGet(loginId, out var state) ? state?.DeviceProfileKey : null;
 
+    internal AccountLoginProxyStateLease? ClaimAuthorizedLogin(int loginId) =>
+        _store.TryClaimExisting(loginId, out var state) && state != null
+            ? new AccountLoginProxyStateLease(state, () => _store.ReleaseLoginClaim(loginId))
+            : null;
+
     /// <summary>
     /// 复用已经冻结的登录出口。客户端提交的选择必须与首次选择完全一致。
     /// </summary>
@@ -487,64 +502,82 @@ public sealed class AccountLoginProxyCoordinator
         string? strategy,
         int? proxyId)
     {
-        if (!_store.TryClaimExisting(loginId, out var state) || state == null)
-            throw new InvalidOperationException("登录代理会话正在处理或已失效，请稍后重试");
+        var lease = ClaimAuthorizedLogin(loginId)
+            ?? throw new InvalidOperationException("登录代理会话正在处理或已失效，请稍后重试");
 
         try
         {
-            ValidateFrozenSelection(state, strategy, proxyId);
-            return new AccountLoginProxyStateLease(
-                state,
-                () => _store.ReleaseLoginClaim(loginId));
+            ValidateFrozenSelection(lease.State, strategy, proxyId);
+            return lease;
         }
         catch
         {
-            _store.ReleaseLoginClaim(loginId);
+            lease.Dispose();
             throw;
         }
     }
 
-    /// <summary>
-    /// 手机号重新登录前停用并释放同手机号的正式客户端。
-    /// 必须在新登录客户端创建之前完成，避免旧出口并发访问 Telegram 或争用 Session 文件。
-    /// </summary>
-    public async Task<int?> QuiesceExistingAccountAsync(
-        int loginId,
-        string? phone,
-        CancellationToken cancellationToken = default)
+    internal async Task<int?> ClaimLoginTargetAsync(int loginId, string? phone, long? telegramUserId)
     {
         var phoneDigits = PhoneNumberFormatter.NormalizeToDigits(phone);
         if (string.IsNullOrWhiteSpace(phoneDigits))
-            throw new ArgumentException("请输入有效手机号（包含国家代码）", nameof(phone));
+            throw new ArgumentException("手机号无效，无法保存账号", nameof(phone));
+        if (telegramUserId is <= 0)
+            throw new InvalidOperationException("无法确认登录账号的用户编号");
 
         if (!_store.TryClaimPhone(loginId, phoneDigits))
         {
             throw new InvalidOperationException(
                 "该手机号已有登录会话正在使用 Session，请先取消原登录后再试");
         }
+        var existing = await _accountManagement.FindLoginTargetAsync(phoneDigits, telegramUserId);
+        // 扫码后才能确定真实身份。必须先校验，避免误停其他账号或覆盖旧 Session。
+        if (!_store.TryGet(loginId, out var state) || state == null)
+            throw new InvalidOperationException("登录会话已失效，请重新登录");
+        state.Login?.EnsureTarget(existing, phoneDigits);
+        return existing?.Id;
+    }
 
+    internal async Task<Account> SaveAuthorizedAccountAsync(
+        AccountLoginProxyStateLease lease, AccountInfo info, string? twoFactorPassword, CancellationToken cancellationToken)
+    {
+        var loginId = lease.State.LoginId;
+        var existingId = await ClaimLoginTargetAsync(loginId, info.Phone, info.TelegramUserId);
+        var login = lease.State.Login ?? throw new InvalidOperationException("登录参数已失效，请重新登录");
+        // 两种登录都在核对身份后替换正式文件。连接锁覆盖账号保存和文件回滚。
+        using var connection = await _accountManagement.PauseForSessionReplacementAsync(existingId, cancellationToken);
+        Task<Account> SaveAccount() => _accountManagement.SaveLoggedInAccountAsync(info, login, twoFactorPassword);
+        return login.Phone == null
+            ? await _accountService.SaveQrLoginAsync(loginId, SaveAccount)
+            : await _accountService.SavePhoneLoginAsync(loginId, SaveAccount);
+    }
 
-        var existing = await _accountManagement.GetAccountByPhoneAsync(phoneDigits);
-        if (existing == null)
+    /// <summary>手机号登录需要等待验证码，先停用原账号并严格释放旧客户端。</summary>
+    public async Task<int?> QuiesceExistingAccountAsync(
+        int loginId, string? phone, CancellationToken cancellationToken = default)
+    {
+        var existingId = await ClaimLoginTargetAsync(loginId, phone, null);
+        if (existingId == null)
             return null;
 
-        await _accountManagement.SetAccountActiveStatusAsync(existing.Id, false);
+        using var connection = await TelegramConnectionGate.EnterAsync(existingId.Value, cancellationToken);
+        await _accountManagement.SetAccountActiveStatusAsync(existingId.Value, false);
         try
         {
-            await _proxyManagement.ReleaseAccountClientStrictAsync(existing.Id);
+            await _proxyManagement.ReleaseAccountClientStrictAsync(existingId.Value);
         }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
                 "Failed to release existing account {AccountId} before phone relogin",
-                existing.Id);
+                existingId.Value);
             throw new InvalidOperationException(
                 "同手机号既有账号客户端无法安全停止，已阻止重新登录并保持账号停用",
                 ex);
         }
 
-        return existing.Id;
+        return existingId;
     }
 
     public static bool IsManagedWarpRequestId(string? requestId) =>
@@ -563,7 +596,8 @@ public sealed class AccountLoginProxyCoordinator
         CancellationToken cancellationToken = default,
         string? deviceProfileKey = null,
         bool acceptWarpTerms = false,
-        string? warpRequestId = null)
+        string? warpRequestId = null,
+        TelegramLoginParameters? login = null)
     {
         if (loginId <= 0)
             throw new ArgumentOutOfRangeException(nameof(loginId));
@@ -587,9 +621,11 @@ public sealed class AccountLoginProxyCoordinator
         ResinLeaseControlSnapshot? resinLease = null;
         string? temporaryResinKey = null;
         int? ownedWarpProxyId = null;
-        if (!TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(_configuration, deviceProfileKey, out var selectedDeviceProfileKey))
+        var normalizedDeviceProfileKey = login?.Device.Key;
+        if (login == null && !TelegramDeviceProfileCatalog.TryNormalizeSelectableKey(
+                _configuration, deviceProfileKey, out normalizedDeviceProfileKey))
             throw new ArgumentException("登录设备指纹不存在或已停用");
-        var normalizedDeviceProfileKey = selectedDeviceProfileKey ?? TelegramDeviceProfileCatalog.ResolveDefaultKey(_configuration);
+        normalizedDeviceProfileKey ??= TelegramDeviceProfileCatalog.ResolveDefaultKey(_configuration);
 
         if (!_store.TryBeginPreparation(loginId))
             throw new InvalidOperationException("该登录会话正在准备代理，请稍后重试");
@@ -767,7 +803,7 @@ public sealed class AccountLoginProxyCoordinator
                 temporaryResinKey,
                 DateTimeOffset.UtcNow,
                 normalizedDeviceProfileKey,
-                managedWarpLease);
+                managedWarpLease) { Login = login };
             if (!_store.TryAddPrepared(state, out var stateError))
             {
                 throw new InvalidOperationException(
@@ -820,13 +856,20 @@ public sealed class AccountLoginProxyCoordinator
     /// <summary>
     /// 将登录时使用的同一路由绑定到正式账号，完成前账号必须保持停用。
     /// </summary>
-    public async Task CompleteAsync(
+    public Task CompleteAsync(
         int loginId,
         int accountId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CompleteCoreAsync(loginId, null, accountId, cancellationToken);
+
+    internal Task CompleteAsync(AccountLoginProxyStateLease lease, int accountId, CancellationToken cancellationToken) =>
+        CompleteCoreAsync(lease.State.LoginId, lease, accountId, cancellationToken);
+
+    private async Task CompleteCoreAsync(
+        int loginId, AccountLoginProxyStateLease? lease, int accountId, CancellationToken cancellationToken)
     {
         // 原子取得会话所有权，避免过期清理或重复提交与正式绑定并发执行。
-        if (!_store.TryTakeForCompletion(loginId, out var state) || state == null)
+        if (!_store.TryTakeForCompletion(loginId, lease, out var state) || state == null)
             throw new InvalidOperationException("登录代理会话已失效，请重新登录");
 
         try

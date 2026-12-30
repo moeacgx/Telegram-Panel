@@ -25,7 +25,7 @@
             else
             {
                 <MudText Typo="Typo.subtitle2">
-                    执行账号：@account.DisplayPhone @(string.IsNullOrWhiteSpace(account.Nickname) ? "" : $"（{account.Nickname}）")
+                    执行账号：<AccountIdentity Account="account" /> @(string.IsNullOrWhiteSpace(account.Nickname) ? "" : $"（{account.Nickname}）")
                 </MudText>
             }
 

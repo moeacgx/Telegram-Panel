@@ -151,7 +151,11 @@ public sealed class AccountLoginEmailPersistenceTests
         await ConfirmAsync(fixture.Service);
         using var scope = fixture.Provider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.Equal("1001", (await db.Accounts.SingleAsync(x => x.Id == 1)).Phone);
+        var account = await db.Accounts.SingleAsync(x => x.Id == 1);
+        Assert.Equal("1001", account.Phone);
+        Assert.Null(account.TwoFactorResetUntilUtc);
+        Assert.False(account.TwoFactorResetReady);
+        Assert.Equal(Email, (await db.AccountLoginEmails.SingleAsync(x => x.AccountId == account.Id)).ConfirmedEmail);
         await db.Accounts.Where(x => x.Id == 1).ExecuteDeleteAsync();
         Assert.Empty(await db.AccountLoginEmails.ToListAsync());
     }
@@ -183,15 +187,25 @@ public sealed class AccountLoginEmailPersistenceTests
             using var scope = provider.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             if (migrateFromPrevious)
-                await db.Database.GetService<IMigrator>().MigrateAsync("20260826093000_AddBatchTaskNextEligibleAt");
-            else
-                await db.Database.EnsureCreatedAsync();
-            db.Accounts.AddRange(Enumerable.Range(1, 2).Select(id => new Account
             {
-                Id = id, Phone = (1000 + id).ToString(), ApiHash = "hash", SessionPath = $"{id}.session"
-            }));
-            await db.SaveChangesAsync();
-            if (migrateFromPrevious) await db.Database.MigrateAsync();
+                await db.Database.GetService<IMigrator>().MigrateAsync("20260826093000_AddBatchTaskNextEligibleAt");
+                // 旧表还没有二级密码重置列，必须按当时的结构写入升级前的账号。
+                await db.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO Accounts (Id, DisplayNumber, Phone, UserId, SessionPath, ApiId, ApiHash, IsActive, CreatedAt, LastSyncAt)
+                    VALUES (1, 1, '1001', 0, '1.session', 0, 'hash', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                           (2, 2, '1002', 0, '2.session', 0, 'hash', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+                    """);
+                await db.Database.MigrateAsync();
+            }
+            else
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Accounts.AddRange(Enumerable.Range(1, 2).Select(id => new Account
+                {
+                    Id = id, Phone = (1000 + id).ToString(), ApiHash = "hash", SessionPath = $"{id}.session"
+                }));
+                await db.SaveChangesAsync();
+            }
             return new(connection, provider);
         }
 

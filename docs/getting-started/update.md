@@ -2,7 +2,7 @@
 
 > 更新前建议先备份：`./docker-data/telegram-panel.db` 与 `./docker-data/`（尤其是重要账号的 sessions）。
 
-也可以在 **系统设置 → 存储桶备份** 配置对象存储上传 URL，更新前点击“立即备份”把数据库、配置、后台凭据和 sessions 上传到 S3/R2/OSS/COS 等存储桶。
+也可以在 **系统设置 → 系统维护 → 存储桶备份** 配置并保存对象存储上传 URL。更新前再次展开这一项，点击“立即备份”把数据库、配置、后台凭据和 sessions 上传到 S3/R2/OSS/COS 等存储桶。
 
 Cloudflare R2 预签名 `PUT` URL 若返回 `Missing x-amz-content-sha256`，升级到包含该修复的版本后重试；面板会对 R2 上传自动发送 `x-amz-content-sha256: UNSIGNED-PAYLOAD`。
 
@@ -80,11 +80,15 @@ v1.31.79 修复账号列表提交加群、订阅或启用 Bot 时出现
 备份 ZIP 包含账号 Session 和后台凭据。下载、解压和临时目录都应只允许管理员访问；恢复完成后按需删除服务器上的 ZIP 和 `/tmp/telegram-panel-restore-*` 临时目录。
 ## 设备指纹与 Telegram API 验收
 
-包含设备指纹功能的版本会执行 `20260818090000_AddAccountDeviceProfileKey`，只向 `Accounts` 增加可空的 `DeviceProfileKey` 文本列，不改写现有 Session。升级前备份 `docker-data/telegram-panel.db` 和 `docker-data/appsettings.local.json`。
+适用于包含 `20261230000000_AddAccountDeviceProfileSnapshot` 迁移的版本。升级前备份同一时间点的数据库、`appsettings.local.json` 和 Session 目录。首次启动时沿用原配置和原会话目录，待设备参数保存完成后再调整路径或默认模板。
 
-启动后验收：容器状态为 running；`/api/panel/auth/me` 返回 200；侧栏保留“设备指纹”入口，Telegram API 回到“系统设置”页；系统设置里的 Telegram API 池第一项是可启停的内置官方 API；新登录/导入会在启用项中按权重轮询；设备指纹页只显示画像目录，默认设备指纹下拉首项为“随机设备指纹”且能保存默认画像；手动登录页在发送验证码/生成二维码前可选择“本次登录设备指纹”；`GET /api/panel/settings` 返回 `telegram.officialApiEnabled=true` 与 `telegram.effectiveApiSource=built_in_official`；账号详情能保存和清空单账号画像；导入页能提交所选画像。若迁移失败，保留容器日志和数据库备份，不要手工删列或删除 `__EFMigrationsHistory`；先停止容器并恢复升级前快照，再回滚到旧镜像。
+启动时会在 `Accounts` 新增可空的 `DeviceProfileSnapshot` 列。系统在常驻连接启动前，按旧版连接规则为已有账号保存具体设备参数。旧版只记录了模板或 `random`，首次固化以升级时能还原的正式连接为准。历史上已经混用不同平台的账号也保留当时的设备值。
 
-官方 API 作为 API 池顶层项参与轮询；自定义 API 池按权重排在其后，已有账号保存的 ApiId/ApiHash 会优先用于该账号后续操作。关闭内置官方 API 且没有启用自定义项时，新账号登录和不带 API 的导入会提示 Telegram API 不可用。
+首次固化后，打开「系统设置 → Telegram API 池」，为显示「待补选」的自建 API 选择申请时的平台并保存。旧单 API 会一并带入。未标注的项目及 Web、其他平台暂停分配新账号。若原来指定了固定模板，需在「设备指纹」改选「跟随 API 申请平台」才能让不同平台一起参与分配。
+
+打开「账号详情」记录机型、系统、应用版本、系统语言和应用语言。重启后再次查看，五项值应一致。新账号选择桌面 API 时应获得桌面设备，选择 iOS API 时应获得 iOS 设备。已有账号重新扫码前先选对应账号，手机号登录会自动匹配。
+
+若日志提示旧会话路径无效，修复对应账号的路径后重启。若账号缺少原 API 且无法与旧单 API 匹配，请先恢复原单 API 配置再重启。面板会重新处理待固化的账号。若迁移失败或已有快照损坏，保留启动日志，停止服务，恢复升级前配套的数据库、配置和 Session 备份，再启动原版本。保留迁移历史。
 
 ## 更新策略
 
@@ -317,5 +321,11 @@ timeout 60s docker exec -i telegram-panel python3 - http://127.0.0.1:5000 < tool
 
 GitHub Release 会自动生成完整变更记录，并在 Release 正文保留“本次版本主要更新”“部署与更新”“应用内更新资产”等固定段落。面板左上角版本弹窗会读取最新 Release Notes 并展示；如果页面没有显示更新内容，先点击“立即检查”，再打开对应 GitHub Release 页面确认正文是否为空。
 
-成功判据是 Release 页面不为空，面板版本弹窗能看到“Release Notes”。若自动生成内容缺失，检查 `.github/workflows/release.yml` 中 `generate_release_notes: true` 是否仍启用，以及发布 tag 是否包含合并提交。回滚只需恢复旧 release workflow，不影响运行时数据。
+Release 标题只显示版本号，正文沿用 v1.31.90 的分类与 emoji 格式。成功判据是 Release 页面有实际更新内容、部署说明及资产列表，面板版本弹窗能看到“Release Notes”。
+
+包含围栏修复的生成流程会保留更新说明代码示例里的重复行、缩进和空行。例如展示 Markdown 写法时，四反引号包围的三反引号示例应完整显示。若示例缺行，先核对 GitHub Release 原文，并将版本号及缺失内容交维护者检查；维护者应使用修复后的生成器从原摘要重新生成、逐字核对，必要时恢复修订前的正文备份，无需重新安装面板或修改运行数据。
+
+统一生成流程合入后的版本由 `tools/release_notes.py` 生成正文，也支持读取发布合并提交中的更新摘要。如果内容缺失或格式不同，维护者应核对 Release 工作流的 `Generate Chinese release notes`、`Verify published release notes` 步骤与 `release-notes` 构建产物，并确认发布后是否另行编辑过正文。当前工作流不使用 `generate_release_notes: true` 或 `.github/release.yml` 生成正文。
+
+历史发布页可按[开发发布流程](../developer/release-process.md)单独整理；v1.31.90 的现有正文保持不变。修订说明前需保存原始标题与正文，失败时恢复该备份即可，不移动 tag、不替换安装包，也不影响运行时数据。
 

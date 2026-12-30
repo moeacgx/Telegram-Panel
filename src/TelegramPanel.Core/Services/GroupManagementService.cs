@@ -81,6 +81,8 @@ public class GroupManagementService
         return await _groupRepository.AddAsync(group);
     }
 
+    public Task SaveProfileChangesAsync(Group group) => _groupRepository.SaveProfileChangesAsync(group);
+
     public async Task UpdateGroupAsync(Group group)
     {
         group.SyncedAt = DateTime.UtcNow;

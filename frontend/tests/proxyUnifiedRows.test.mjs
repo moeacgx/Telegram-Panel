@@ -8,7 +8,7 @@ const utility = await readFile(new URL('../src/utils/proxyRows.ts', import.meta.
 const view = await readFile(new URL('../src/views/Proxies.vue', import.meta.url), 'utf8')
 const controller = await readFile(new URL('../src/components/WgcfWarpPanel.vue', import.meta.url), 'utf8')
 const js = ts.transpileModule(utility, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText
-const { mergeProxyRows, countAvailableWgcfPool, canShareProxy } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
+const { mergeProxyRows, countAvailableWgcfPool, canShareProxy, wgcfPhaseLabel } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
 
 const profile = (extra = {}) => ({ profile: 'web-one', name: '独立出口', phase: 'ready', registered: true,
   generated: true, desired: true, runtime: 'listening', proxyId: 12, accountCount: 0, poolEligible: true, shareEligible: true, usageCount: 0, isGlobal: false,
@@ -83,6 +83,22 @@ test('轻量池只计算可独占的健康空闲出口，拒绝旧容器与占�
     assert.equal(countAvailableWgcfPool([proxy()], { ...status, profiles: [profile(extra)] }), 0)
   }
   assert.equal(countAvailableWgcfPool([proxy()], { ...status, available: false }), 0)
+})
+
+test('出口验证中显示重试提示，档案编号与列表不一致时禁止领取', () => {
+  const checked = '2026-12-29T22:58:22Z'
+  const pending = profile({ phase: 'verifying', testStatus: 'fail', egressIp: null, lastTestedAtUtc: checked, lastLatencyMs: null })
+  assert.equal(wgcfPhaseLabel(pending), '出口重试中')
+  assert.equal(wgcfPhaseLabel(profile({ testStatus: 'fail' })), '出口不可用')
+  const row = mergeProxyRows([proxy({ lastTestedAtUtc: '2026-12-29T22:50:07Z', lastLatencyMs: 15 })], [pending])[0]
+  assert.equal(row.lastTestedAtUtc, checked)
+  assert.equal(row.lastLatencyMs, null)
+  assert.equal(row.egressIp, null)
+  const status = { available: true, profiles: [pending] }
+  assert.equal(countAvailableWgcfPool([proxy()], status), 0)
+  assert.equal(canShareProxy(proxy(), status), false)
+  status.profiles = [profile({ proxyId: 24 })]
+  assert.equal(countAvailableWgcfPool([proxy()], status), 0)
 })
 
 test('临时或已占用档案由运行器标记不可领取，健康快照也不计入空闲池', () => {

@@ -5,7 +5,6 @@
 @inject GroupManagementService GroupManagement
 @inject IChannelService ChannelService
 @inject IGroupService GroupService
-@inject ITelegramClientPool TelegramClientPool
 @inject TelegramPanel.Web.Services.DataSyncService DataSync
 @inject BatchTaskManagementService TaskManagement
 @inject ISnackbar Snackbar
@@ -30,10 +29,20 @@
                 <MudText Typo="Typo.h6">Telegram API 配置</MudText>
             </MudCardHeader>
             <MudCardContent>
-                <MudTextField @bind-Value="apiId" Label="旧版单 API ID" Variant="Variant.Outlined"
+                <MudTextField @bind-Value="apiId" @bind-Value:after="OnApiIdChanged" Label="旧版单 API ID" Variant="Variant.Outlined"
                               HelperText="兼容旧配置；Vue 系统设置会把它带入 API 池" />
                 <MudTextField @bind-Value="apiHash" Label="旧版单 API Hash" Variant="Variant.Outlined" Class="mt-3"
                               HelperText="32 位十六进制字符串；新界面建议使用系统设置里的 API 池" />
+                <MudSelect @bind-Value="apiPlatform" Label="申请平台" Variant="Variant.Outlined" Class="mt-3"
+                           Disabled="@IsKnownApi" HelperText="仅已标注且有匹配设备的 API 参与新账号分配">
+                    <MudSelectItem Value="@TelegramApiPlatform.Unknown">待补选</MudSelectItem>
+                    <MudSelectItem Value="@TelegramApiPlatform.Desktop">Desktop（桌面版）</MudSelectItem>
+                    <MudSelectItem Value="@TelegramApiPlatform.Android">Android</MudSelectItem>
+                    <MudSelectItem Value="@TelegramApiPlatform.Ios">iOS</MudSelectItem>
+                    <MudSelectItem Value="@TelegramApiPlatform.MacOs">macOS 专用</MudSelectItem>
+                    <MudSelectItem Value='@("web")'>Web（暂不支持）</MudSelectItem>
+                    <MudSelectItem Value='@("other")'>其他（暂不支持）</MudSelectItem>
+                </MudSelect>
                 <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
                     <MudText Typo="Typo.body2"><strong>写入位置：</strong>@LocalConfigPath</MudText>
                     <MudText Typo="Typo.body2" Class="mt-1"><strong>文件存在：</strong>@(LocalConfigExists ? "是" : "否")</MudText>
@@ -311,6 +320,11 @@
 @code {
     private string apiId = "";
     private string apiHash = "";
+    private string apiPlatform = TelegramApiPlatform.Unknown;
+    private bool IsKnownApi => int.TryParse(apiId, out var id) && TelegramApiPlatform.Known.ContainsKey(id);
+
+    private void OnApiIdChanged() =>
+        apiPlatform = TelegramApiPlatform.Normalize(int.TryParse(apiId, out var id) ? id : 0, null);
     private int defaultDelay = 2000;
     private int maxConcurrent = 1;
     private int historyRetentionLimit = 0;
@@ -367,13 +381,14 @@
         // 从配置文件加载默认设置
         apiId = Configuration["Telegram:ApiId"] ?? "";
         apiHash = Configuration["Telegram:ApiHash"] ?? "";
+        apiPlatform = TelegramApiPlatform.Normalize(int.TryParse(apiId, out var id) ? id : 0, Configuration["Telegram:ApiPlatform"]);
         defaultDelay = Configuration.GetValue("Telegram:DefaultDelayMs", 2000);
         maxConcurrent = Configuration.GetValue("BatchTasks:MaxConcurrent", 1);
         historyRetentionLimit = Configuration.GetValue("BatchTasks:HistoryRetentionLimit", 0);
         maxRetries = Configuration.GetValue("Telegram:MaxRetries", 0);
         autoRetry = maxRetries > 0;
         if (maxRetries <= 0) maxRetries = 3;
-        autoSync = Configuration.GetValue("Sync:AutoSyncEnabled", false);
+        autoSync = Configuration.GetValue("Sync:AutoSyncEnabled", true);
         syncInterval = Configuration.GetValue("Sync:IntervalHours", 6);
         botAutoSyncEnabled = Configuration.GetValue("Telegram:BotAutoSyncEnabled", false);
         botAutoSyncIntervalSeconds = Configuration.GetValue("Telegram:BotAutoSyncIntervalSeconds", 2);
@@ -414,14 +429,20 @@
         try
         {
             var localConfigPath = LocalConfigPath;
-            var root = await LoadOrCreateLocalConfigAsync();
-            var telegram = EnsureObject(root, "Telegram");
-            telegram["ApiId"] = parsedApiId;
-            telegram["ApiHash"] = normalizedApiHash;
-            await SaveLocalConfigAsync(root);
-
-            // 配置变更后清理客户端缓存，确保后续操作使用新 ApiId/ApiHash
-            await TelegramClientPool.RemoveAllClientsAsync();
+            var platform = TelegramApiPlatform.Normalize(parsedApiId, apiPlatform);
+            if (TelegramApiProfilePool.ReadConfiguredProfiles(Configuration).Any(p => p.ApiId == parsedApiId && p.Platform != platform))
+            {
+                Snackbar.Add("旧版单 API 和 API 池中同一 API 的申请平台不一致", Severity.Error);
+                return;
+            }
+            await LocalConfigFile.UpdateSectionAsync(localConfigPath, "Telegram", telegram =>
+            {
+                telegram["ApiId"] = parsedApiId;
+                telegram["ApiHash"] = normalizedApiHash;
+                telegram["ApiPlatform"] = platform;
+            }, CancellationToken.None);
+            if (Configuration is IConfigurationRoot configRoot)
+                configRoot.Reload();
 
             string sizeHint;
             try
@@ -434,7 +455,7 @@
                 sizeHint = "";
             }
 
-            Snackbar.Add($"API 配置已保存：{localConfigPath}{sizeHint}。已清理 Telegram 客户端缓存，后续操作将使用新配置。", Severity.Success);
+            Snackbar.Add($"API 配置已保存：{localConfigPath}{sizeHint}。已有账号沿用原 API 和设备参数。", Severity.Success);
             StateHasChanged();
         }
         catch (Exception ex)

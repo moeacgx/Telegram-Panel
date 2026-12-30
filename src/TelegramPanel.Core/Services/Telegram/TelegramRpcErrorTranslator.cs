@@ -2,6 +2,22 @@ namespace TelegramPanel.Core.Services.Telegram;
 
 internal static class TelegramRpcErrorTranslator
 {
+    public static bool IsFloodWait(Exception error) =>
+        error.GetBaseException() is TL.RpcException rpc && rpc.Message.StartsWith("FLOOD_WAIT", StringComparison.Ordinal);
+
+    public static int FloodWaitSeconds(TL.RpcException error)
+    {
+        if (error.X > 0) return error.X;
+        return TryGetRpcWaitSeconds(error.Message, "FLOOD_WAIT_", out var seconds) ? seconds : 0;
+    }
+
+    public static string FloodWaitMessage(string operation, TL.RpcException error)
+    {
+        var seconds = FloodWaitSeconds(error);
+        var wait = seconds > 0 ? $"请等待 {seconds} 秒后再试" : "请稍后再试";
+        return $"{operation}时触发 Telegram 限流（FLOOD_WAIT），{wait}";
+    }
+
     public static string? TranslateOwnershipTransferWaitError(string text)
     {
         if (TryGetRpcWaitSeconds(text, "FLOOD_WAIT_", out var floodWaitSeconds))

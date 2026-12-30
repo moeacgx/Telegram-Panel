@@ -136,6 +136,7 @@ public class AccountExportService
             first_name = account.Nickname,
             api_id = account.ApiId,
             api_hash = account.ApiHash,
+            device_profile = TelegramDeviceBinding.ForAccount(account, _configuration, _sessionPathResolver),
             session_mode = "independent",
             exported_at_utc = DateTime.UtcNow
         }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
@@ -388,25 +389,24 @@ public class AccountExportService
             var exportProxy = await ResolveIndependentExportProxyAsync(
                 account.Id,
                 linkedCts.Token);
-            var sourceClient = await _clientPool.GetOrCreateClientAsync(
-                account.Id,
-                account.ApiId,
-                apiHash,
-                sourceSessionPath,
-                sessionKey: apiHash,
-                phoneNumber: account.Phone,
-                userId: account.UserId > 0 ? account.UserId : null,
-                deviceProfileKey: account.DeviceProfileKey);
+            var sourceClient = await TelegramClientConnection.GetOrConnectAsync(_clientPool, account.Id, async () =>
+            {
+                var client = await _clientPool.GetOrCreateClientAsync(
+                    account.Id,
+                    account.ApiId,
+                    apiHash,
+                    sourceSessionPath,
+                    sessionKey: apiHash,
+                    phoneNumber: account.Phone,
+                    userId: account.UserId > 0 ? account.UserId : null,
+                    deviceProfileKey: account.DeviceProfileKey);
+                await EnsureSourceClientLoggedInAsync(client, account, cancellationToken);
+                return client;
+            }, cancellationToken);
 
-            var sourceUser = await EnsureSourceClientLoggedInAsync(sourceClient, account, cancellationToken);
+            var sourceUser = sourceClient.User;
             if (sourceUser == null)
                 return PreparedExportSession.Fail("当前账号 session 无法恢复登录状态，无法生成独立 session");
-
-            var exportDeviceProfile = await ResolveExportDeviceProfileAsync(
-                sourceClient,
-                account,
-                sourceSessionPath,
-                linkedCts.Token);
 
             await using var builder = CreateIndependentExportClient(
                 account,
@@ -414,8 +414,7 @@ public class AccountExportService
                 tempSessionPath,
                 twoFactorPassword,
                 exportProxy,
-                linkedCts.Token,
-                exportDeviceProfile);
+                linkedCts.Token);
 
             var user = await builder.LoginWithQRCode(
                 qrDisplay: loginUrl =>
@@ -488,57 +487,16 @@ public class AccountExportService
         // AccountProxyResolver 中完成，引用已有代理时禁止读取过期配置快照。
         return GlobalProxyResolver.ResolveLegacyManualRequired(_configuration);
     }
-    private async Task<TelegramClientDeviceProfile> ResolveExportDeviceProfileAsync(
-        Client sourceClient,
-        Account account,
-        string sourceSessionPath,
-        CancellationToken cancellationToken)
-    {
-        var stableKey = $"{account.ApiId}:{account.Phone}:{sourceSessionPath}";
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var authorizations = await sourceClient.Account_GetAuthorizations();
-            var current = authorizations.authorizations.FirstOrDefault(
-                authorization => authorization.flags.HasFlag(Authorization.Flags.current));
-            if (current != null)
-            {
-                _logger.LogInformation(
-                    "Using current Telegram authorization fingerprint for account {AccountId}: apiId={ApiId}, device={DeviceModel}, system={SystemVersion}, app={AppVersion}",
-                    account.Id,
-                    current.api_id,
-                    current.device_model,
-                    current.system_version,
-                    current.app_version);
-                return TelegramClientDeviceProfile.ForCurrentAuthorization(
-                    account.ApiId,
-                    stableKey,
-                    current.app_version,
-                    current.device_model,
-                    current.system_version);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to read current Telegram authorization fingerprint for account {AccountId}; using the account profile fallback", account.Id);
-        }
-
-        return TelegramClientDeviceProfile.ForStableKey(account.ApiId, stableKey);
-    }
-
     internal Client CreateIndependentExportClient(
         Account account,
         string apiHash,
         string sessionPath,
         string? twoFactorPassword,
         ProxyConnectionOptions? proxy,
-        CancellationToken cancellationToken = default,
-        TelegramClientDeviceProfile? deviceProfile = null)
+        CancellationToken cancellationToken = default)
     {
         var normalizedPhone = NormalizePhone(account.Phone);
-        var fingerprint = deviceProfile ?? TelegramClientDeviceProfile.ForStableKey(
-            account.ApiId,
-            $"{account.ApiId}:{account.Phone}:{sessionPath}");
+        var fingerprint = TelegramDeviceBinding.ForAccount(account, _configuration, _sessionPathResolver).Profile;
         string Config(string what) => what switch
         {
             "api_id" => account.ApiId.ToString(),
@@ -577,12 +535,12 @@ public class AccountExportService
         return string.IsNullOrWhiteSpace(message) ? ex.GetType().Name : message;
     }
 
-    private async Task<User?> EnsureSourceClientLoggedInAsync(Client sourceClient, Account account, CancellationToken cancellationToken)
+    private async Task EnsureSourceClientLoggedInAsync(Client sourceClient, Account account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (sourceClient.User != null)
-            return sourceClient.User;
+        if (sourceClient.User != null && !sourceClient.Disconnected)
+            return;
 
         try
         {
@@ -594,20 +552,16 @@ public class AccountExportService
             throw;
         }
 
-        if (sourceClient.User != null)
-            return sourceClient.User;
-
-        if (sourceClient.UserId == 0 && account.UserId <= 0)
-            return null;
+        if (sourceClient.User != null || (sourceClient.UserId == 0 && account.UserId <= 0))
+            return;
 
         try
         {
-            return await sourceClient.LoginUserIfNeeded(reloginOnFailedResume: false);
+            await sourceClient.LoginUserIfNeeded(reloginOnFailedResume: false);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to restore source session login state for account {AccountId}", account.Id);
-            return null;
         }
     }
 

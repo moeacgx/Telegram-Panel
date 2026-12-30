@@ -22,7 +22,12 @@
             <MudSelectItem Value="0">全部账号</MudSelectItem>
             @foreach (var account in accounts)
             {
-                <MudSelectItem Value="@account.Id">@FormatAccountLabel(account)</MudSelectItem>
+                <MudSelectItem Value="@account.Id">
+                    <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;">
+                        <EntityAvatar Kind="account" Id="account.Id" Name="@(string.IsNullOrWhiteSpace(account.Nickname) ? (string.IsNullOrWhiteSpace(account.Username) ? account.DisplayPhone : account.Username) : account.Nickname)" Size="24" Version="account.LastSyncAt" />
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@FormatAccountLabel(account)</span>
+                    </span>
+                </MudSelectItem>
             }
         </MudSelect>
         <MudSelect @bind-Value="filterType" @bind-Value:after="OnFiltersChanged" Label="频道类型" Variant="Variant.Outlined" Dense="true" 
@@ -113,7 +118,7 @@
             <RowTemplate>
                 <MudTd DataLabel="频道名称">
                     <div class="d-flex align-center">
-                        <MudAvatar Color="Color.Primary" Size="Size.Small" Class="mr-2">@(string.IsNullOrWhiteSpace(context.Title) ? "?" : context.Title[0])</MudAvatar>
+                        <EntityAvatar Kind="channel" Id="context.Id" Name="@context.Title" Size="38" Version="context.SyncedAt" Class="mr-2" />
                         <div>
                             <MudText Typo="Typo.body2"><strong>@context.Title</strong></MudText>
                             @if (!string.IsNullOrEmpty(context.About))
@@ -155,7 +160,10 @@
                 <MudTd DataLabel="创建账号">
                     @if (context.CreatorAccount != null)
                     {
-                        <span>@context.CreatorAccount.DisplayPhone</span>
+                        <span class="d-flex align-center">
+                            <EntityAvatar Kind="account" Id="context.CreatorAccount.Id" Name="@(string.IsNullOrWhiteSpace(context.CreatorAccount.Nickname) ? (string.IsNullOrWhiteSpace(context.CreatorAccount.Username) ? context.CreatorAccount.DisplayPhone : context.CreatorAccount.Username) : context.CreatorAccount.Nickname)" Size="24" Version="context.CreatorAccount.LastSyncAt" Class="mr-2" />
+                            <span>@context.CreatorAccount.DisplayPhone</span>
+                        </span>
                     }
                     else if (context.CreatorAccountId != null)
                     {

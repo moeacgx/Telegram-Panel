@@ -117,7 +117,7 @@ export interface ProxyImportRequest {
 export interface WgcfProfile {
   profile: string
   name: string
-  phase: 'creating' | 'ready' | 'failed' | 'stopped' | 'starting'
+  phase: 'creating' | 'verifying' | 'ready' | 'failed' | 'stopped' | 'starting'
   registered: boolean
   generated: boolean
   desired: boolean
@@ -129,6 +129,8 @@ export interface WgcfProfile {
   usageCount: number
   isGlobal: boolean
   testStatus: string
+  lastTestedAtUtc?: string | null
+  lastLatencyMs?: number | null
   egressIp: string | null
   error: string | null
 }
@@ -141,6 +143,12 @@ export interface WgcfRuntimeStatus {
 
 export interface CreateWgcfProfileRequest {
   requestId: string
+  name: string
+  acceptTerms: boolean
+}
+
+export interface CreateWgcfBatchRequest {
+  requestIds: string[]
   name: string
   acceptTerms: boolean
 }
@@ -194,16 +202,20 @@ export interface AccountProxyEgress extends NetworkEgress {
   proxyName?: string | null
 }
 
-export interface AccountProxySummary {
+export interface AccountProxyStatus {
   id: number
+  protocol: ProxyProtocol
+  isEnabled: boolean
+  testStatus: string
+  lastTestedAtUtc?: string | null
+}
+
+export interface AccountProxySummary extends AccountProxyStatus {
   name: string
   kind: ProxyKind
-  protocol: ProxyProtocol
   host: string
   port: number
   resinPlatform?: string | null
-  isEnabled: boolean
-  testStatus: string
   egressIp?: string | null
 }
 
@@ -242,12 +254,16 @@ export interface AccountListItem {
   groupCount: number
   estimatedRegistrationAt?: string | null
   lastSyncAt: string
+  lastLoginAt?: string | null
   telegramStatusSummary?: string | null
   telegramStatusDetails?: string | null
   telegramStatusOk?: boolean | null
   telegramStatusCheckedAtUtc?: string | null
+  twoFactorResetUntilUtc?: string | null
+  twoFactorResetReady?: boolean
   useGlobalProxy: boolean
   proxy?: AccountProxySummary | null
+  globalProxyStatus?: AccountProxyStatus | null
 }
 
 export interface AccountDetail {
@@ -263,6 +279,8 @@ export interface AccountDetail {
   twoFactorPassword?: string | null
   categoryId?: number | null
   deviceProfileKey?: string | null
+  deviceProfile?: Pick<TelegramDeviceProfile, 'deviceModel' | 'systemVersion' | 'appVersion' | 'systemLangCode' | 'langCode'> | null
+  deviceProfileError?: string | null
   isActive: boolean
   createdAt: string
   estimatedRegistrationAt?: string | null
@@ -306,6 +324,7 @@ export interface TelegramAuthorization {
 
 export interface AccountChatMembership {
   id: number
+  telegramId?: number
   title: string
   username?: string | null
   isCreator: boolean
@@ -360,6 +379,21 @@ export interface BotChannelStatusResult {
   failures: BotChannelStatusFailure[]
 }
 
+export interface BotChannelAdminPermission {
+  id: number
+  title: string
+  executorId: number | null
+  executorName: string | null
+  rights: number
+  canManageChat: boolean
+  error: string | null
+}
+
+export interface BotChannelAdminPreview {
+  items: BotChannelAdminPermission[]
+  hasBotTarget: boolean
+}
+
 export interface BotAdminRightsPayload {
   manageChat: boolean
   changeInfo: boolean
@@ -395,6 +429,7 @@ export interface SettingsPayload {
   ai: AiSettings
   batch: BatchSettings
   sync: SyncSettings
+  accountOnlineMode: AccountOnlineMode
   botAutoSync: BotAutoSyncSettings
   telegramStatus: TelegramStatusAutoRefreshSettings
   logging: LoggingSettings
@@ -402,9 +437,13 @@ export interface SettingsPayload {
   system: SystemInfoSettings
 }
 
+export type TelegramApiPlatform = 'unknown' | 'desktop' | 'android' | 'ios' | 'macos' | 'web' | 'other'
+
 export interface TelegramApiSettings {
   apiId: string
   apiHash: string
+  apiPlatform?: TelegramApiPlatform | null
+  knownApiPlatforms?: Record<string, TelegramApiPlatform>
   profiles?: TelegramApiProfile[] | null
   officialApiEnabled?: boolean | null
   deviceProfiles?: TelegramDeviceProfile[] | null
@@ -421,6 +460,7 @@ export interface TelegramApiProfile {
   name?: string | null
   apiId?: string | null
   apiHash?: string | null
+  platform?: TelegramApiPlatform | null
   enabled: boolean
   weight: number
   notes?: string | null
@@ -495,6 +535,8 @@ export interface BatchSettings {
   autoRetry: boolean
   maxRetries: number
 }
+
+export type AccountOnlineMode = 'onDemand' | 'resident'
 
 export interface SyncSettings {
   autoSyncEnabled: boolean
@@ -595,6 +637,7 @@ export interface UpdateModeResult {
 
 export interface ImportResult {
   success: boolean
+  accountId?: number | null
   phone?: string | null
   userId?: number | null
   username?: string | null
@@ -792,7 +835,7 @@ export interface DataDictionaryItem {
   createdAt: string
 }
 
-export interface DataDictionary {
+export interface DataDictionarySummary {
   id: number
   name: string
   displayName: string
@@ -804,6 +847,9 @@ export interface DataDictionary {
   enabledItemCount: number
   createdAt: string
   updatedAt: string
+}
+
+export interface DataDictionary extends DataDictionarySummary {
   items: DataDictionaryItem[]
 }
 
@@ -903,6 +949,97 @@ export interface SaveExternalApiRequest {
   config?: Record<string, unknown> | null
 }
 
+export interface AccessTokenScopeOption {
+  key: string
+  label: string
+}
+
+export interface AccessTokenAccountOption {
+  id: number
+  displayNumber: number
+  name: string
+}
+
+export type AccessTokenMessageTarget = { accountId: number } & (
+  | { groupId: number; userId?: null }
+  | { userId: string; groupId?: null }
+)
+
+export interface AccessTokenReplyPolicy {
+  maxLength: number
+  minIntervalSeconds: number
+  maxPerHour: number
+  humanPauseMinutes: number
+  mentionsOnly: boolean
+  paused: boolean
+}
+
+export interface AccessTokenItem {
+  id: string
+  name: string
+  prefix: string
+  accountIds: number[]
+  scopes: string[]
+  messageTargets?: AccessTokenMessageTarget[] | null
+  replyPolicy?: AccessTokenReplyPolicy | null
+  createdAtUtc: string
+  revokedAtUtc: string | null
+  lastUsedAtUtc: string | null
+}
+
+export interface AccessTokenLogEntry {
+  timeUtc: string
+  tokenId: string
+  operation: string
+  status: number
+}
+
+export interface OpenApiOperation {
+  name: string
+  method: 'GET' | 'POST'
+  path: string
+  scope: string
+  description: string
+  inputSchema: {
+    properties: Record<string, { type: string; description: string }>
+    required: string[]
+  }
+}
+
+export interface PanelAction {
+  action: string
+  title: string
+  tool: string
+  route: Record<string, string>
+  query: Record<string, string>
+  body: Record<string, string> | null
+  form: string | null
+  body_required: boolean
+}
+
+export interface AccessTokenOverview {
+  tokens: AccessTokenItem[]
+  replyPaused?: boolean
+  scopes: AccessTokenScopeOption[]
+  accounts: AccessTokenAccountOption[]
+  logs: AccessTokenLogEntry[]
+  operations: OpenApiOperation[]
+  panelActions?: PanelAction[]
+}
+
+export interface CreateAccessTokenRequest {
+  name: string
+  accountIds: number[]
+  scopes: string[]
+  panelAdmin?: boolean
+  messageTargets?: AccessTokenMessageTarget[]
+  replyPolicy?: AccessTokenReplyPolicy
+}
+
+export interface CreateAccessTokenResult {
+  token: string
+}
+
 export interface BotOption {
   id: number
   name: string
@@ -919,12 +1056,15 @@ export interface BotChatOption {
   memberCount: number
 }
 
-export interface OperationAccount {
+export interface AccountIdentity {
   id: number
   displayNumber: number
   displayPhone: string
   nickname?: string | null
   username?: string | null
+}
+
+export interface OperationAccount extends AccountIdentity {
   isActive: boolean
   categoryId?: number | null
   categoryName?: string | null
@@ -946,9 +1086,20 @@ export interface ChatMembershipAccount {
   syncedAt: string
 }
 
+export type ChannelProfileOperation = 'username' | 'private' | 'title' | 'about' | 'avatar'
+
+export interface ChannelProfilePatch {
+  operation: ChannelProfileOperation
+  original?: string | null
+  value?: string
+  dictionaryId?: number
+  itemId?: number
+}
+
 export interface ChannelListItem {
   id: number
   telegramId: number
+  botApiChatId: number | null
   title: string
   username?: string | null
   memberCount: number
@@ -964,9 +1115,13 @@ export interface ChannelListItem {
   warning?: string | null
 }
 
+export type ChatAssignmentOption = Pick<GroupListItem,
+  'id' | 'title' | 'username' | 'syncedAt' | 'creatorAccountId' | 'creatorDisplayPhone' | 'categoryId' | 'categoryName'>
+
 export interface GroupListItem {
   id: number
   telegramId: number
+  botApiChatId: number | null
   title: string
   username?: string | null
   memberCount: number
@@ -1017,6 +1172,7 @@ export interface SyncResult {
   totalChannelsSynced: number
   totalGroupsSynced: number
   failures: SyncFailure[]
+  skippedAccounts: number
   message: string
 }
 
@@ -1053,6 +1209,8 @@ export interface BotChannelListItem {
   channelStatusOk?: boolean | null
   channelStatusCheckedAtUtc?: string | null
   channelStatusError?: string | null
+  publicLinkLost: boolean
+  directLink?: string | null
   createdAt?: string | null
   syncedAt: string
   boundBots: BotBinding[]

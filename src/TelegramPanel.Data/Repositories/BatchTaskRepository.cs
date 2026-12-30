@@ -1,5 +1,5 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Data.Sqlite;
 using TelegramPanel.Data.Entities;
 
 namespace TelegramPanel.Data.Repositories;
@@ -51,7 +51,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             setters => setters
                 .SetProperty(t => t.Status, "paused")
                 .SetProperty(t => t.CompletedAt, (DateTime?)null)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 
@@ -62,7 +62,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             setters => setters
                 .SetProperty(t => t.Status, "pausing")
                 .SetProperty(t => t.CompletedAt, (DateTime?)null)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 
@@ -88,7 +88,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
                 .SetProperty(t => t.RuntimeMessage, (string?)null)
                 .SetProperty(t => t.HeartbeatAtUtc, (DateTime?)null)
                 .SetProperty(t => t.RequiresAttention, false)
-                .SetProperty(t => t.NextEligibleAtUtc, (DateTime?)null),
+                .SetProperty(t => t.NextEligibleAtUtc, t => t.ExecutionKind == "batch" ? t.NextEligibleAtUtc : null),
             cancellationToken);
     }
 
@@ -340,20 +340,34 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             .ToListAsync();
     }
 
+    public Task<bool> IsRunningAsync(int id, CancellationToken cancellationToken) =>
+        _dbSet.AnyAsync(t => t.Id == id && t.Status == "running", cancellationToken);
+
+    public Task<BatchTask?> FindActiveTaskAsync(string taskType, CancellationToken cancellationToken) =>
+        _dbSet.AsNoTracking()
+            .Where(t => (t.Status == "running" || t.Status == "pending" || t.Status == "pausing" || t.Status == "paused")
+                && EF.Functions.Collate(t.TaskType, "NOCASE") == taskType)
+            .OrderBy(t => t.Status == "running" ? 0 : t.Status == "pending" ? 1 : 2)
+            .ThenBy(t => t.CreatedAt).ThenBy(t => t.Id)
+            .Select(ListItem).FirstOrDefaultAsync(cancellationToken);
+
+    private IQueryable<BatchTask> EligibleTasks(DateTime eligibleAtUtc) =>
+        _dbSet.AsNoTracking().Where(t => t.Status == "pending"
+            && (t.NextEligibleAtUtc == null || t.NextEligibleAtUtc <= eligibleAtUtc));
+
+    public async Task<IReadOnlyList<BatchTask>> GetEligibleBatchTasksAsync(DateTime eligibleAtUtc, CancellationToken cancellationToken) =>
+        await EligibleTasks(eligibleAtUtc)
+            .Where(t => EF.Functions.Collate(t.ExecutionKind, "NOCASE") == "batch")
+            .OrderBy(t => t.CreatedAt).ThenBy(t => t.Id)
+            .Select(t => new BatchTask { Id = t.Id, TaskType = t.TaskType, OwnerModuleId = t.OwnerModuleId })
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<BatchTask>> GetEligiblePersistentTasksAsync(
         DateTime eligibleAtUtc,
-        CancellationToken cancellationToken = default)
-    {
-        return await _dbSet
-            .AsNoTracking()
-            .Where(t => t.ExecutionKind == "persistent"
-                && t.Status == "pending"
-                && (t.NextEligibleAtUtc == null || t.NextEligibleAtUtc <= eligibleAtUtc))
-            .OrderBy(t => t.CreatedAt)
-            .ThenBy(t => t.Id)
-            .Select(t => ToListItem(t))
-            .ToListAsync(cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        await EligibleTasks(eligibleAtUtc).Where(t => t.ExecutionKind == "persistent")
+            .OrderBy(t => t.CreatedAt).ThenBy(t => t.Id)
+            .Select(ListItem).ToListAsync(cancellationToken);
 
     public async Task<IEnumerable<BatchTask>> GetRunningTasksAsync()
     {
@@ -363,18 +377,17 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             .ToListAsync();
     }
 
-    public async Task<IReadOnlyList<BatchTask>> GetActiveTasksAsync(CancellationToken cancellationToken = default)
-    {
-        return await _dbSet
-            .AsNoTracking()
-            .Where(t => t.Status == "initializing" || t.Status == "updating"
-                || t.Status == "pending" || t.Status == "running"
-                || t.Status == "pausing" || t.Status == "paused")
-            .OrderBy(t => t.CreatedAt)
-            .ThenBy(t => t.Id)
-            .Select(t => ToListItem(t))
-            .ToListAsync(cancellationToken);
-    }
+    private IQueryable<BatchTask> ActiveTasks() =>
+        _dbSet.AsNoTracking().Where(t => t.Status == "initializing" || t.Status == "updating"
+            || t.Status == "pending" || t.Status == "running"
+            || t.Status == "pausing" || t.Status == "paused");
+
+    public Task<IReadOnlyList<BatchTask>> GetActiveTasksAsync(CancellationToken cancellationToken = default) =>
+        GetActiveTaskPreviewAsync(int.MaxValue, cancellationToken);
+
+    public async Task<IReadOnlyList<BatchTask>> GetActiveTaskPreviewAsync(int limit, CancellationToken cancellationToken) =>
+        await ActiveTasks().OrderBy(t => t.CreatedAt).ThenBy(t => t.Id)
+            .Take(limit).Select(ListItem).ToListAsync(cancellationToken);
 
     public async Task<IEnumerable<BatchTask>> GetRecentTasksAsync(int count = 20)
     {
@@ -383,7 +396,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             .Where(t => t.Status == "completed" || t.Status == "failed" || t.Status == "canceled")
             .OrderByDescending(t => t.CreatedAt)
             .Take(count)
-            .Select(t => ToListItem(t))
+            .Select(ListItem)
             .ToListAsync();
     }
 
@@ -394,13 +407,9 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
         if (historyCount > 500)
             historyCount = 500;
 
-        var activeTasks = await _dbSet
-            .AsNoTracking()
-            .Where(t => t.Status == "initializing" || t.Status == "updating"
-                || t.Status == "pending" || t.Status == "running"
-                || t.Status == "pausing" || t.Status == "paused")
+        var activeTasks = await ActiveTasks()
             .OrderByDescending(t => t.CreatedAt)
-            .Select(t => ToListItem(t))
+            .Select(ListItem)
             .ToListAsync(cancellationToken);
 
         var historyTasks = await _dbSet
@@ -409,7 +418,7 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
             .ThenByDescending(t => t.Id)
             .Take(historyCount)
-            .Select(t => ToListItem(t))
+            .Select(ListItem)
             .ToListAsync(cancellationToken);
 
         return activeTasks
@@ -420,7 +429,8 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             .ToList();
     }
 
-    private static BatchTask ToListItem(BatchTask task) => new()
+    // 表达式交给 EF 翻译，避免先读取整段 Config 再在内存中丢弃。
+    private static readonly Expression<Func<BatchTask, BatchTask>> ListItem = task => new BatchTask
     {
         Id = task.Id,
         Name = task.Name,
@@ -431,7 +441,6 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
         Total = task.Total,
         Completed = task.Completed,
         Failed = task.Failed,
-        Config = null,
         RuntimePhase = task.RuntimePhase,
         RuntimeMessage = task.RuntimeMessage,
         HeartbeatAtUtc = task.HeartbeatAtUtc,
@@ -442,14 +451,8 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
         CompletedAt = task.CompletedAt
     };
 
-    public async Task<int> CountActiveTasksAsync(CancellationToken cancellationToken = default)
-    {
-        return await _dbSet
-            .AsNoTracking()
-            .CountAsync(t => t.Status == "initializing" || t.Status == "updating"
-                || t.Status == "pending" || t.Status == "running"
-                || t.Status == "pausing" || t.Status == "paused", cancellationToken);
-    }
+    public Task<int> CountActiveTasksAsync(CancellationToken cancellationToken = default) =>
+        ActiveTasks().CountAsync(cancellationToken);
 
     public async Task<int> TrimHistoryTasksAsync(int keepCount, CancellationToken cancellationToken = default)
     {
@@ -489,38 +492,5 @@ public class BatchTaskRepository : Repository<BatchTask>, IBatchTaskRepository
             token => query.ExecuteUpdateAsync(setters, token),
             cancellationToken);
         return affected == 1;
-    }
-
-    private static async Task<int> ExecuteUpdateWithSqliteLockRetryAsync(
-        Func<CancellationToken, Task<int>> update,
-        CancellationToken cancellationToken)
-    {
-        const int maxAttempts = 5;
-        var delayMs = 200;
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await update(cancellationToken);
-            }
-            catch (Exception ex) when (attempt < maxAttempts && IsSqliteLock(ex))
-            {
-                await Task.Delay(delayMs, cancellationToken);
-                delayMs = Math.Min(delayMs * 2, 2000);
-            }
-        }
-    }
-
-    private static bool IsSqliteLock(Exception exception)
-    {
-        for (var current = exception; current != null; current = current.InnerException)
-        {
-            if (current is SqliteException sqliteException
-                && (sqliteException.SqliteErrorCode == 5 || sqliteException.SqliteErrorCode == 6))
-                return true;
-        }
-
-        return exception.Message.Contains("database is locked", StringComparison.OrdinalIgnoreCase)
-            || exception.Message.Contains("database is busy", StringComparison.OrdinalIgnoreCase);
     }
 }

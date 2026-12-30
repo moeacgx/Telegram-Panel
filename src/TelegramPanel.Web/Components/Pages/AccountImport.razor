@@ -4,10 +4,8 @@
 @inject AccountCategoryManagementService CategoryManagement
 @inject AccountTelegramToolsService AccountTelegramTools
 @inject TelegramPanel.Core.Services.AccountRiskService RiskService
-@inject TelegramPanel.Core.Services.Proxy.ProxyManagementService ProxyManagement
-@inject TelegramPanel.Web.Services.WgcfWarpService WgcfWarp
+@inject IServiceScopeFactory Scopes
 @inject IConfiguration Configuration
-@inject TelegramApiProfilePool ApiProfilePool
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @using TelegramPanel.Core.Models
@@ -17,7 +15,7 @@
 @using TelegramPanel.Core.Utils
 @using TelegramPanel.Data.Entities
 @using TelegramPanel.Web.Components.Dialogs
-@implements IDisposable
+@implements IAsyncDisposable
 
 <PageTitle>导入账号 - Telegram Panel</PageTitle>
 
@@ -43,6 +41,13 @@
             <MudRadio T="string" Value="@("global")" Color="Color.Warning" Disabled="@Busy">全局设置</MudRadio>
             <MudRadio T="string" Value="@("direct")" Color="Color.Error" Disabled="@Busy">直连（确认风险）</MudRadio>
         </MudRadioGroup>
+
+        @if (!Busy)
+        {
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                @(warpEnvironment == null ? "正在刷新代理状态…" : warpEnvironment.Reason ?? $"可自动分配 {WarpPoolCount} 个空闲 WARP。")
+            </MudText>
+        }
 
         @if (proxyStrategy == "existing")
         {
@@ -91,15 +96,19 @@
         else if (proxyStrategy == "warp_pool")
         {
             <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                将独占分配一个已就绪的空闲轻量 WARP。当前有 @WarpPoolCount 个空闲出口。
+                将独占分配一个已通过检测的空闲轻量 WARP。
             </MudAlert>
         }
         else if (proxyStrategy == "warp_per_account")
         {
             <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                将为每个成功导入账号创建并绑定一个新的受管 WARP；单次最多 @AccountImportService.MaxWarpPerAccountImportCount 个账号，失败会在首次连接前停止。
+                将为每个成功导入账号创建并绑定一个新的受管 WARP，单次最多 @AccountImportService.MaxWarpPerAccountImportCount 个账号。出口验证失败会自动重连。
             </MudAlert>
             <MudCheckBox T="bool" @bind-Value="acceptWarpTerms" Disabled="@Busy" Label="我已阅读并接受 Cloudflare WARP 条款" />
+            @if (_activeImport != null)
+            {
+                <MudButton Color="Color.Error" OnClick="@(() => _activeImport?.Cancel())">取消后续导入</MudButton>
+            }
         }
     </MudCardContent>
 </MudCard>
@@ -120,7 +129,7 @@
                             <li><strong>tdata 协议包</strong>：支持 Zip 内包含 <strong>tdata</strong> 目录（含 key_datas / D877F783D5D3EF8C*）；首次导入会自动安装解析依赖</li>
                             <li><strong>二级密码</strong>：自动解析账号目录下的 <strong>2fa.txt</strong> 文件作为二级密码保存到数据库</li>
                         </ul>
-                        <div style="margin-top: 6px;">提示：导入 tdata 需要先在【系统设置】配置全局 Telegram API（ApiId/ApiHash）。</div>
+                        <div style="margin-top: 6px;">已识别账号沿用原 API 和设备。新账号按申请平台分配设备，自带的自建 API 需先在 API 池中标注申请平台。</div>
                         <div style="margin-top: 6px;">批量结构示例：</div>
                         <pre style="margin: 4px 0 0; white-space: pre; overflow: auto;">xx.zip
   ├─ 8613111111111
@@ -151,8 +160,8 @@
                               HelperText="统一密码，用于没有 2fa.txt 的账号；若账号目录有 2fa.txt 则优先使用文件内容" />
 
                 <MudButton Variant="Variant.Filled" Color="Color.Success" FullWidth="true"
-                           Disabled="@(zipFile == null || importingZip || ProxySelectionInvalid)" Class="mt-4"
-                           OnClick="@(async (MouseEventArgs _) => await ImportZip())">
+                           Disabled="@(zipFile == null || Busy || ProxySelectionInvalid)" Class="mt-4"
+                           OnClick="@(() => RunImportAsync(ImportZip))">
                     @if (importingZip)
                     {
                         <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
@@ -193,8 +202,8 @@
                 }
 
                 <MudButton Variant="Variant.Filled" Color="Color.Success" FullWidth="true"
-                           Disabled="@(!selectedFiles.Any() || importing || ProxySelectionInvalid)" Class="mt-4"
-                           OnClick="@(async (MouseEventArgs _) => await ImportSessionFiles())">
+                           Disabled="@(!selectedFiles.Any() || Busy || ProxySelectionInvalid)" Class="mt-4"
+                           OnClick="@(() => RunImportAsync(ImportSessionFiles))">
                     @if (importing)
                     {
                         <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
@@ -219,8 +228,8 @@
                               Lines="5" Required="true" Class="mt-3" />
 
                 <MudButton Variant="Variant.Filled" Color="Color.Success" FullWidth="true"
-                           Disabled="@(string.IsNullOrEmpty(sessionString) || importingString || ProxySelectionInvalid)" Class="mt-4"
-                           OnClick="@(async (MouseEventArgs _) => await ImportStringSession())">
+                           Disabled="@(string.IsNullOrEmpty(sessionString) || Busy || ProxySelectionInvalid)" Class="mt-4"
+                           OnClick="@(() => RunImportAsync(ImportStringSession))">
                     @if (importingString)
                     {
                         <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
@@ -323,7 +332,12 @@
                     <MudTh>分类</MudTh>
                 </HeaderContent>
                 <RowTemplate>
-                    <MudTd DataLabel="手机号">@context.DisplayPhone</MudTd>
+                    <MudTd DataLabel="手机号">
+                        <div class="d-flex align-center">
+                            <EntityAvatar Kind="account" Id="context.Id" Name="@(string.IsNullOrWhiteSpace(context.Nickname) ? (string.IsNullOrWhiteSpace(context.Username) ? context.DisplayPhone : context.Username) : context.Nickname)" Size="38" Version="context.LastSyncAt" Class="mr-2" />
+                            <span>@context.DisplayPhone</span>
+                        </div>
+                    </MudTd>
                     <MudTd DataLabel="用户ID">@context.UserId</MudTd>
                     <MudTd DataLabel="用户名">@(context.Username ?? "-")</MudTd>
                     <MudTd DataLabel="分类">
@@ -357,15 +371,15 @@
 
     private string proxyStrategy = "";
     private int? selectedProxyId;
-    private List<OutboundProxy> proxyOptions = new();
-    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Where(x =>
-        LegacyWarpPoolSelection.CanSelectExisting(x, warpEnvironment));
+    private IReadOnlyList<ProxyManagementService.ProxyListItem> proxyOptions = [];
+    private IEnumerable<OutboundProxy> ExistingProxyOptions => proxyOptions.Select(item => item.Proxy)
+        .Where(proxy => LegacyWarpPoolSelection.CanSelectExisting(proxy, warpEnvironment));
     private WgcfEnvironmentDto? warpEnvironment;
     private int WarpPoolCount => LegacyWarpPoolSelection.Count(
         proxyOptions, warpEnvironment, GlobalTelegramProxyConfiguration.GetSelectedProxyId(Configuration));
 
 
-    private bool WarpCreateAvailable { get; set; }
+    private bool WarpCreateAvailable => warpEnvironment?.Available == true;
     private bool acceptWarpTerms;
     private bool GlobalProxyConfigured
     {
@@ -402,69 +416,26 @@
     private List<AccountCategory> categories = new();
     private readonly Dictionary<int, TelegramAccountStatusResult> telegramStatus = new();
     private readonly CancellationTokenSource _pageCts = new();
+    private CancellationTokenSource? _activeImport;
 
-    protected override async Task OnInitializedAsync()
+    private Task _proxyRefresh = Task.CompletedTask;
+
+    protected override void OnAfterRender(bool firstRender)
     {
-        var proxiesTask = ProxyManagement.ListAsync(_pageCts.Token);
-        try
+        if (!firstRender) return;
+        _proxyRefresh = LegacyWarpPoolSelection.WatchAsync(Scopes, () => Busy, (proxies, environment) =>
         {
-            proxyOptions = (await proxiesTask)
-                .Where(x => x.IsEnabled && x.Kind != OutboundProxyKinds.Warp)
-                .OrderByDescending(x => x.Id)
-                .ToList();
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载代理列表失败：{ex.Message}", Severity.Warning);
-        }
-
-        try
-        {
-            warpEnvironment = await WgcfWarp.ListAsync(_pageCts.Token);
-            WarpCreateAvailable = warpEnvironment.Available;
-        }
-        catch (OperationCanceledException) when (_pageCts.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"加载 WARP 运行环境失败：{ex.Message}", Severity.Warning);
-        }
+            proxyOptions = proxies;
+            warpEnvironment = environment;
+            StateHasChanged();
+        }, _pageCts.Token);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        try
-        {
-            _pageCts.Cancel();
-        }
-        catch
-        {
-            // ignore
-        }
-        finally
-        {
-            _pageCts.Dispose();
-        }
-    }
-
-    private bool TryGetTelegramApi(out int apiId, out string apiHash)
-    {
-        if (!TelegramApiProfilePool.TrySelectDefault(Configuration, out var credentials, out _))
-        {
-            apiId = 0;
-            apiHash = string.Empty;
-            return false;
-        }
-
-        apiId = credentials.ApiId;
-        apiHash = credentials.ApiHash;
-        return true;
+        _pageCts.Cancel();
+        await _proxyRefresh;
+        _pageCts.Dispose();
     }
 
     private static string FormatProxyOption(OutboundProxy proxy)
@@ -538,7 +509,24 @@
         zipFile = files.FirstOrDefault();
     }
 
-    private async Task ImportZip()
+    private async Task RunImportAsync(Func<CancellationToken, Task> import)
+    {
+        if (Busy) return;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(_pageCts.Token);
+        _activeImport = operation;
+        try
+        {
+            await import(operation.Token);
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"导入失败：{ex.Message}", Severity.Error);
+        }
+        finally { _activeImport = null; }
+    }
+
+    private async Task ImportZip(CancellationToken ct)
     {
         if (!TryBuildProxyBinding(out var proxyBinding))
             return;
@@ -559,7 +547,8 @@
                 zipFile,
                 twoFactorPassword: twoFactorPwd,
                 proxyBinding: proxyBinding,
-                cancellationToken: _pageCts.Token);
+                cancellationToken: ct);
+            ct.ThrowIfCancellationRequested();
             importResults.AddRange(results);
             await MergeImportedFromResultsAsync(results);
 
@@ -574,17 +563,13 @@
             zipFile = null;
             zipTwoFactorPassword = "";
         }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"导入失败：{ex.Message}", Severity.Error);
-        }
         finally
         {
             importingZip = false;
         }
     }
 
-    private async Task ImportSessionFiles()
+    private async Task ImportSessionFiles(CancellationToken ct)
     {
         if (!TryBuildProxyBinding(out var proxyBinding))
             return;
@@ -601,7 +586,8 @@
                 results = await AccountImportService.ImportFromSessionFileStreamsBalancedAsync(
                     files,
                     proxyBinding: proxyBinding,
-                    cancellationToken: _pageCts.Token);
+                    cancellationToken: ct);
+                ct.ThrowIfCancellationRequested();
             }
             finally
             {
@@ -623,17 +609,13 @@
 
             selectedFiles.Clear();
         }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"导入失败：{ex.Message}", Severity.Error);
-        }
         finally
         {
             importing = false;
         }
     }
 
-    private async Task ImportStringSession()
+    private async Task ImportStringSession(CancellationToken ct)
     {
         if (!TryBuildProxyBinding(out var proxyBinding))
             return;
@@ -647,9 +629,9 @@
             var result = await AccountImportService.ImportFromStringSessionBalancedAsync(
                 sessionString,
                 proxyBinding: proxyBinding,
-                cancellationToken: _pageCts.Token
+                cancellationToken: ct
             );
-
+            ct.ThrowIfCancellationRequested();
             importResults.Add(result);
             await MergeImportedFromResultsAsync(new[] { result });
 
@@ -662,10 +644,6 @@
             {
                 Snackbar.Add($"导入失败：{result.Error ?? "未知错误"}", Severity.Error);
             }
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"导入失败：{ex.Message}", Severity.Error);
         }
         finally
         {

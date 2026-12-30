@@ -40,42 +40,9 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
         if (channels.Count == 0 || usernames.Count == 0)
             throw new InvalidOperationException("任务缺少有效的频道或用户名");
 
-        var allAccounts = (await accountManagement.GetAllAccountsAsync())
-            .Where(x => x.IsActive && x.Category?.ExcludeFromOperations != true && x.UserId > 0)
-            .ToList();
-
-        var accountsById = allAccounts.ToDictionary(x => x.Id);
-        var accountsByUserId = new Dictionary<long, Account>();
-        foreach (var account in allAccounts)
-        {
-            if (!accountsByUserId.ContainsKey(account.UserId))
-                accountsByUserId[account.UserId] = account;
-        }
-
-        var channelAdmins = new Dictionary<long, List<BotTelegramService.BotChatAdminInfo>>();
-        foreach (var channel in channels)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!await host.IsStillRunningAsync(cancellationToken))
-            {
-                config.Canceled = true;
-                await taskManagement.UpdateTaskConfigAsync(host.TaskId, SerializeIndented(config));
-                return;
-            }
-
-            try
-            {
-                channelAdmins[channel.TelegramId] = await botTelegram.GetChatAdminsAsync(
-                    config.BotId,
-                    channel.TelegramId,
-                    cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "GetChatAdmins failed for bot {BotId} chat {ChatId}", config.BotId, channel.TelegramId);
-                channelAdmins[channel.TelegramId] = new List<BotTelegramService.BotChatAdminInfo>();
-            }
-        }
+        var accounts = new BotChannelAdminAccounts(await accountManagement.GetActiveAccountsAsync());
+        var botManagement = host.Services.GetRequiredService<BotManagementService>();
+        var boundIds = (await botManagement.GetChannelsAsync(config.BotId)).Select(x => x.TelegramId).ToHashSet();
 
         var completed = 0;
         var failed = 0;
@@ -93,20 +60,11 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
                     break;
                 }
 
-                var (executorId, reason) = ResolveExecutorAccountId(
-                    channel,
-                    config.SelectedAccountId,
-                    channelAdmins,
-                    accountsById,
-                    accountsByUserId);
-
+                var (executorId, reason) = await ResolveExecutorAsync(channel);
                 if (!executorId.HasValue)
                 {
-                    foreach (var _ in usernames)
-                    {
-                        completed++;
-                        failed++;
-                    }
+                    completed += usernames.Count;
+                    failed += usernames.Count;
 
                     failures.Add(new BotAdminTaskFailureItem
                     {
@@ -130,24 +88,7 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
 
                     try
                     {
-                        var ok = await channelService.SetAdminAsync(
-                            executorId.Value,
-                            channel.TelegramId,
-                            username,
-                            (AdminRights)config.Rights,
-                            config.AdminTitle);
-
-                        if (!ok)
-                        {
-                            failed++;
-                            failures.Add(new BotAdminTaskFailureItem
-                            {
-                                ChannelTelegramId = channel.TelegramId,
-                                ChannelTitle = NormalizeChannelTitle(channel),
-                                Username = username,
-                                Reason = "失败"
-                            });
-                        }
+                        await SetAdminAsync(channel, executorId.Value, username);
                     }
                     catch (Exception ex)
                         when (!joinTried.Contains($"{executorId.Value}:{channel.TelegramId}")
@@ -199,23 +140,7 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
                         {
                             try
                             {
-                                var ok = await channelService.SetAdminAsync(
-                                    executorId.Value,
-                                    channel.TelegramId,
-                                    username,
-                                    (AdminRights)config.Rights,
-                                    config.AdminTitle);
-                                if (!ok)
-                                {
-                                    failed++;
-                                    failures.Add(new BotAdminTaskFailureItem
-                                    {
-                                        ChannelTelegramId = channel.TelegramId,
-                                        ChannelTitle = NormalizeChannelTitle(channel),
-                                        Username = username,
-                                        Reason = "失败"
-                                    });
-                                }
+                                await SetAdminAsync(channel, executorId.Value, username);
                             }
                             catch (Exception ex2)
                             {
@@ -268,6 +193,42 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
         config.Failures = failures;
         config.FailureLines = BotAdminTaskFailureFormatter.BuildLines(failures);
         await taskManagement.UpdateTaskConfigAsync(host.TaskId, SerializeIndented(config));
+
+        async Task<(int? ExecutorId, string? Reason)> ResolveExecutorAsync(BotTaskChannelItem channel)
+        {
+            if (!boundIds.Contains(channel.TelegramId)) return (null, "频道已解除机器人绑定");
+            try
+            {
+                var admins = await botTelegram.GetChatAdminsAsync(config.BotId, channel.TelegramId, cancellationToken);
+                var (account, grant) = accounts.Resolve(admins, channel.ExecutorAccountId ?? config.SelectedAccountId);
+                if (account == null) return (null, grant.Error);
+                if (channel.ExecutorAccountId.HasValue && grant.Validate((AdminRights)config.Rights) is { } error)
+                    return (null, error);
+                return (account.Id, null);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("复核频道 {ChannelId} 的管理员权限失败：{ErrorType}", channel.TelegramId, ex.GetType().Name);
+                return (null, "无法复核管理员权限，请检查机器人和执行账号后重试");
+            }
+        }
+
+        async Task SetAdminAsync(BotTaskChannelItem channel, int executorId, string username)
+        {
+            var requested = (AdminRights)config.Rights;
+            // 旧任务没有逐频道确认的执行账号，继续使用创建时的授权规则。
+            if (!channel.ExecutorAccountId.HasValue)
+            {
+                if (!await channelService.SetAdminAsync(executorId, channel.TelegramId, username, requested, config.AdminTitle))
+                    throw new InvalidOperationException("设置管理员失败");
+                return;
+            }
+
+            var grant = await channelService.SetAdminAndVerifyAsync(
+                executorId, channel.TelegramId, username, requested, config.AdminTitle);
+            if (grant.Rights is { } actual && (requested & ~actual) != 0)
+                throw new InvalidOperationException("部分管理员权限未生效，请核对频道管理员列表");
+        }
     }
 
     private static BotChannelSetAdminsByAccountTaskConfig DeserializeConfig(string? rawConfig)
@@ -298,47 +259,6 @@ public sealed class BotChannelSetAdminsByAccountTaskHandler : IModuleTaskHandler
             throw new InvalidOperationException("任务缺少用户名列表");
         if (config.Channels.Count == 0)
             throw new InvalidOperationException("任务缺少频道列表");
-    }
-
-    private static (int? ExecutorId, string? Reason) ResolveExecutorAccountId(
-        BotTaskChannelItem channel,
-        int selectedAccountId,
-        IReadOnlyDictionary<long, List<BotTelegramService.BotChatAdminInfo>> channelAdmins,
-        IReadOnlyDictionary<int, Account> accountsById,
-        IReadOnlyDictionary<long, Account> accountsByUserId)
-    {
-        if (!channelAdmins.TryGetValue(channel.TelegramId, out var admins) || admins.Count == 0)
-            return (null, "无法获取频道管理员列表（请确认 Bot 已加入且为管理员）");
-
-        if (selectedAccountId > 0)
-        {
-            if (!accountsById.TryGetValue(selectedAccountId, out var selected) || selected.UserId <= 0)
-                return (null, "所选执行账号无效");
-
-            var admin = admins.FirstOrDefault(x => x.UserId == selected.UserId);
-            if (admin == null)
-                return (null, "所选执行账号不是该频道管理员");
-
-            if (!admin.IsCreator && !admin.CanPromoteMembers)
-                return (null, "所选执行账号缺少“添加管理员”权限");
-
-            return (selected.Id, null);
-        }
-
-        var creator = admins.FirstOrDefault(x => x.IsCreator);
-        if (creator != null && accountsByUserId.TryGetValue(creator.UserId, out var creatorAcc))
-            return (creatorAcc.Id, null);
-
-        foreach (var admin in admins)
-        {
-            if (!admin.IsCreator && !admin.CanPromoteMembers)
-                continue;
-
-            if (accountsByUserId.TryGetValue(admin.UserId, out var acc))
-                return (acc.Id, null);
-        }
-
-        return (null, "无可用执行账号（需要该频道管理员且拥有“添加管理员”权限，并且在系统中存在）");
     }
 
     private static string NormalizeReason(string? reason)

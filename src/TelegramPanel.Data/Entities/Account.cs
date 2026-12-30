@@ -2,6 +2,13 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace TelegramPanel.Data.Entities;
 
+/// <summary>只有本次账号检测得到 Telegram 明确答复时才写入这些摘要。</summary>
+public static class ConfirmedAccountStatus
+{
+    public const string Banned = "账号被封禁（Telegram 已确认）";
+    public const string Deleted = "账号已注销（Telegram 已确认）";
+}
+
 /// <summary>
 /// 账号实体
 /// </summary>
@@ -40,9 +47,12 @@ public class Account
     public int ApiId { get; set; }
     public string ApiHash { get; set; } = null!;
     /// <summary>
-    /// 账号使用的设备画像键；为空时跟随系统默认兜底画像。
+    /// 首次绑定时的画像来源。实际连接使用已经保存的参数快照。
     /// </summary>
     public string? DeviceProfileKey { get; set; }
+
+    /// <summary>首次绑定的机型、系统、应用版本和语言。旧数据在启动时补齐。</summary>
+    public string? DeviceProfileSnapshot { get; set; }
     public bool IsActive { get; set; } = true;
     public int? CategoryId { get; set; }
     public int? ProxyId { get; set; }
@@ -89,6 +99,12 @@ public class Account
     /// 二级密码（两步验证密码），用于系统保存以便后续修改
     /// </summary>
     public string? TwoFactorPassword { get; set; }
+
+    /// <summary>Telegram 已受理的二级密码重置申请截止时间，到期后仍需确认重置。</summary>
+    public DateTimeOffset? TwoFactorResetUntilUtc { get; set; }
+
+    /// <summary>Telegram 已完成重置，等待用户设置新二级密码。</summary>
+    public bool TwoFactorResetReady { get; set; }
 
     /// <summary>
     /// 账号当前已同步的频道数量（用于列表展示，不持久化）

@@ -20,7 +20,7 @@
           </template>
           <div class="quick-actions">
             <el-button type="primary" :icon="Upload" @click="router.push('/accounts/import')">导入账号</el-button>
-            <el-button type="primary" :icon="Plus" @click="router.push('/channels/create')">创建频道</el-button>
+            <el-button type="primary" :icon="Plus" @click="router.push('/channels?panel=create')">创建频道</el-button>
             <el-button type="primary" :icon="Refresh" :loading="syncing" @click="syncAll">同步频道/群组数据</el-button>
           </div>
         </el-card>
@@ -108,20 +108,20 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Upload } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
+import { useLatestRequest, type RequestMode } from '@/utils/useLatestRequest'
 import type { BatchTask, DashboardSummary, NetworkEgress } from '@/api/types'
 import StatusTag from '@/components/StatusTag.vue'
 import { taskProgress } from '@/utils/format'
 import { ipVersionLabel, isWarpConnected, warpStatusLabel } from '@/utils/networkEgress'
 
 const router = useRouter()
-const loading = ref(false)
+const { loading, run: loadSummary } = useLatestRequest()
 const syncing = ref(false)
 const summary = ref<DashboardSummary | null>(null)
 const egress = ref<NetworkEgress | null>(null)
 const egressLoading = ref(false)
 const egressError = ref('')
 let timer: number | undefined
-let loadPromise: Promise<void> | null = null
 
 const stats = computed(() => [
   { label: '正常账号', value: summary.value?.normalAccountCount ?? '-', icon: 'verified_user', iconClass: 'primary' },
@@ -131,7 +131,7 @@ const stats = computed(() => [
 ])
 
 const recentTaskRows = computed(() =>
-  (summary.value?.recentTasks || [])
+  [...(summary.value?.recentTasks || [])]
     .sort((a, b) => new Date(b.completedAt || b.createdAt).getTime() - new Date(a.completedAt || a.createdAt).getTime()),
 )
 const needsAutoRefresh = computed(() =>
@@ -153,21 +153,8 @@ const panelWarpStatusHelp = computed(() => {
   return '“未使用 WARP”只表示面板服务自身直连，不代表代理管理中的独立 WARP 失效。'
 })
 
-async function load(options: { silent?: boolean } = {}) {
-  const showLoading = !options.silent
-  if (showLoading) loading.value = true
-  if (!loadPromise) {
-    loadPromise = (async () => {
-      summary.value = await panelApi.summary()
-    })().finally(() => {
-      loadPromise = null
-    })
-  }
-  try {
-    await loadPromise
-  } finally {
-    if (showLoading) loading.value = false
-  }
+function load(mode?: RequestMode) {
+  return loadSummary(panelApi.summary, data => { summary.value = data }, mode)
 }
 
 async function syncAll() {
@@ -235,7 +222,7 @@ onMounted(() => {
   void loadEgress()
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible' && needsAutoRefresh.value) {
-      void load({ silent: true }).catch(() => undefined)
+      void load('poll').catch(() => undefined)
     }
   }, 12000)
 })
