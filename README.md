@@ -12,6 +12,11 @@ backend, and a **Vue 3** management UI.
   <a href="https://t.me/vpsbbq"><img src="https://img.shields.io/badge/Telegram-NexHub_AI社区-blue?logo=telegram" alt="Telegram NexHub AI社区"></a>
 </p>
 
+<p align="center">
+  📚 <b><a href="https://moeacgx.github.io/Telegram-Panel/">Documentation</a></b> |
+  🖼️ <b><a href="#screenshots">Screenshots</a></b>
+</p>
+
 > **Prefer the command line?** Try [telegram-agentcli](https://github.com/moeacgx/telegram-agentcli/),
 > a standalone Telegram CLI. After signing in, run `tg chats -u` to list unread chats.
 > You can also connect an AI agent via MCP or a Skill to manage multiple accounts.
@@ -104,11 +109,76 @@ Open <http://localhost:5000>.
 
 ## Screenshots
 
-More screenshots: `screenshot/`
+These screenshots show Telegram Panel v1.32.0 running locally with demo data for a fictional travel magazine. Click any image to view it at full size.
 
-| | | |
-|---|---|---|
-| <img src="screenshot/Dashboard.png" width="300" /> | <img src="screenshot/account.png" width="300" /> | <img src="screenshot/Import account.png" width="300" /> |
+[![Dashboard showing account health, channel count, network status and recent task progress](screenshot/Dashboard.png)](screenshot/Dashboard.png)
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/account.png"><img src="screenshot/account.png" alt="Account categories, assigned proxies and status"><br>Accounts</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/proxies.png"><img src="screenshot/proxies.png" alt="Egress IPs, latency and usage for WARP and other proxies"><br>Proxies</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/channels.png"><img src="screenshot/channels.png" alt="Channels with categories, member counts and owners"><br>Channels</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/tasks.png"><img src="screenshot/tasks.png" alt="Scheduled tasks, active jobs and task history in dark mode"><br>Task center</a></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Account import, sign-in and security</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Import%20account.png"><img src="screenshot/Import%20account.png" alt="Proxy, category and device settings for a ZIP import" loading="lazy"><br>ZIP import</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Login%20with%20mobile%20phone%20number.png"><img src="screenshot/Login%20with%20mobile%20phone%20number.png" alt="Phone sign-in with a dedicated WARP proxy" loading="lazy"><br>Phone sign-in</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/qr-login.png"><img src="screenshot/qr-login.png" alt="QR sign-in with automatic selection of an idle WARP proxy" loading="lazy"><br>QR code sign-in</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/account-details.png"><img src="screenshot/account-details.png" alt="Account notes, login email and saved device parameters" loading="lazy"><br>Account details</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/equipment.png"><img src="screenshot/equipment.png" alt="Desktop, Android and iOS sessions for one account" loading="lazy"><br>Active sessions</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/System%20notification.png"><img src="screenshot/System%20notification.png" alt="Sign-in alerts and account security notifications" loading="lazy"><br>Security alerts</a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><b>Device profiles, WARP and API settings</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/api-platforms.png"><img src="screenshot/api-platforms.png" alt="Platform selector for a custom Telegram API entry" loading="lazy"><br>API platform</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/device-profiles.png"><img src="screenshot/device-profiles.png" alt="Built-in and custom device profiles matched to the registered API platform" loading="lazy"><br>Device profiles</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/warp-batch.png"><img src="screenshot/warp-batch.png" alt="Quantity and name fields for a batch of WARP proxies" loading="lazy"><br>Bulk WARP creation</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/api-center.png"><img src="screenshot/api-center.png" alt="Dark mode preview of the MCP configuration for Codex" loading="lazy"><br>MCP setup</a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><b>Channels, groups and bots</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Create%20channel.png"><img src="screenshot/Create%20channel.png" alt="Channel owner, category, name and description" loading="lazy"><br>Create a channel</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/groups.png"><img src="screenshot/groups.png" alt="Group categories, member counts and last sync times in dark mode" loading="lazy"><br>Groups</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/bots.png"><img src="screenshot/bots.png" alt="Bot setup and the number of chats managed by each bot" loading="lazy"><br>Bots</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/BOT%20management%20channel.png"><img src="screenshot/BOT%20management%20channel.png" alt="Channel status, linked bots and last sync times" loading="lazy"><br>Bot channels</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Invite%20users%20in%20batches.png"><img src="screenshot/Invite%20users%20in%20batches.png" alt="Invite members to selected channels with a saved list of usernames" loading="lazy"><br>Bulk invitations</a></td>
+    <td width="50%" align="center" valign="top"><a href="screenshot/Set%20up%20administrators%20in%20batches.png"><img src="screenshot/Set%20up%20administrators%20in%20batches.png" alt="Admin titles and permissions for multiple channels" loading="lazy"><br>Admin permissions</a></td>
+  </tr>
+</table>
+
+</details>
 
 ## Star History
 
