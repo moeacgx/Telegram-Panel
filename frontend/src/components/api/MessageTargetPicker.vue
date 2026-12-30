@@ -1,5 +1,5 @@
 <template>
-  <section v-if="current" class="targets">
+  <section v-if="current && (readGroups || readDirect)" class="targets">
     <el-form-item label="消息目标所属账号">
       <el-select-v2
         v-if="accounts.length > 1"
@@ -52,9 +52,14 @@ const props = defineProps<{
   accounts: { id: number; label: string }[]
   readGroups: boolean
   readDirect: boolean
+  initialSelections?: { id: number; groupIds: number[]; userIds: string[] }[]
 }>()
 const accountId = ref(props.accounts[0]?.id)
 const drafts = ref<Record<number, TargetDraft>>({})
+// 只在打开编辑框时回填一次，移除账号或取消读取权限后不可恢复旧授权。
+for (const { id, groupIds, userIds } of props.initialSelections ?? []) {
+  drafts.value[id] = { groupIds: [...groupIds], userIds: userIds.join('\n') }
+}
 const current = computed(() => drafts.value[accountId.value])
 const accountOptions = computed(() => props.accounts.map(({ id, label }) => {
   const draft = drafts.value[id]

@@ -41,7 +41,9 @@ internal sealed class OpenCreationHandler : IModuleTaskHandler
             request = request with { Started = true };
             await tasks.UpdateTaskConfigAsync(host.TaskId, JsonSerializer.Serialize(request));
             cancellationToken.ThrowIfCancellationRequested();
-            if (store.Active(request.TokenId) == null)
+            var current = store.Active(request.TokenId);
+            if (current == null || !current.Scopes.Contains(request.Scope)
+                || current.Bindings?.GetValueOrDefault(request.Account) != telegramUserId)
             {
                 await tasks.CancelTaskAsync(host.TaskId);
                 return;

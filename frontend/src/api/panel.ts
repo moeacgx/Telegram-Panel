@@ -481,6 +481,8 @@ export const panelApi = {
   accessTokens: (signal?: AbortSignal) => api.get<AccessTokenOverview>('/access-tokens', { signal }).then((r) => r.data),
   createAccessToken: (payload: CreateAccessTokenRequest) =>
     api.post<CreateAccessTokenResult>('/access-tokens', payload).then((r) => r.data),
+  updateAccessToken: (id: string, payload: CreateAccessTokenRequest & { revision: number }) =>
+    api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/edit`, payload).then((r) => r.data),
   setAccessTokenReplyPaused: (id: string, paused: boolean) =>
     api.post<OperationResult>(`/access-tokens/${encodeURIComponent(id)}/reply-pause`, { paused }).then((r) => r.data),
   setGlobalReplyPaused: (paused: boolean) =>

@@ -18,6 +18,15 @@
 选择 **全部账号** 时提交概览中所有可选账号的 ID。面板业务管理和下列四项消息助手权限均需单独授权。
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
 
+自 v1.32.1 起，创建时可附加 `expiresAtUtc`，例如 `"2030-01-01T00:00:00Z"`。指定时必须为未来的 UTC 时间，省略或 `null` 表示长期有效。
+概览内每枚令牌返回 `revision`、`expiresAtUtc` 和 `revocationReason`。先看 `revokedAtUtc` 判断是否撤销，再比较到期时间。旧撤销记录可能缺少原因。
+
+管理员通过 `POST /api/panel/access-tokens/{id}/edit` 提交概览中的 `revision` 和完整的创建参数，携带登录 Cookie 和 `X-TelegramPanel-CSRF`。
+省略 `expiresAtUtc` 保留原期限，显式传 `null` 恢复长期有效。账号、操作权限、管理权限、消息目标及回复策略按本次表单整体替换。
+成功返回 `{"success":true}`，原密钥继续生效。已过期令牌可续期，已撤销令牌须重新创建。
+无效权限或日期返回 400，令牌不存在或已撤销返回 404，编辑冲突或原账号身份变化返回 409。刷新概览后核对授权再保存。
+到期后 HTTP 和 MCP 均返回 401。授权版本变化后重查旧写回执会返回 409 `authorization_changed`，请在面板核对原操作的结果。
+
 `GET /api/v1/context`、MCP 的 `telegram_context` 和 `telegrampanel context` 返回同一份授权摘要。
 支持账号昵称的开发版在 `account_ids`、`scopes`、`tools` 和 `operations` 之外增加 `accounts`，
 例如 `[{"id":128,"nickname":"运营助手"}]`。具备 `accounts:read` 时按 `account_ids` 的顺序返回授权账号。

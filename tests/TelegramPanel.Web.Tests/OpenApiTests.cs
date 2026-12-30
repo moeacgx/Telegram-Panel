@@ -39,6 +39,76 @@ public sealed partial class OpenApiTests
     }
 
     [Fact]
+    public async Task EditingKeepsTheSecretAndEnforcesNewPermissionsAndExpiration()
+    {
+        await using var panel = new TestPanel();
+        const string route = "/api/panel/access-tokens";
+        const string edit = route + "/{id}/edit";
+        var expires = DateTime.UtcNow.AddDays(1);
+        var create = new { name = "测试", accountIds = new[] { 7 }, scopes = new[] { "accounts:read", "channels:create" }, expiresAtUtc = expires };
+        var created = await panel.Call("POST", route, "", create, admin: true, csrf: true);
+        var secret = created.Body.GetProperty("token").GetString()!;
+        var original = panel.Store.Authenticate(secret)!;
+        Assert.Equal(expires, original.ExpiresAtUtc);
+        var change = new { name = "只读", accountIds = new[] { 7 }, scopes = new[] { "accounts:read" }, revision = 0, expiresAtUtc = expires.AddDays(1) };
+        Assert.Equal(403, (await panel.Call("POST", edit, secret, change, id: original.Id)).Status);
+        Assert.Equal(400, (await panel.Call("POST", edit, "", change, id: original.Id, admin: true)).Status);
+        var saved = await panel.Call("POST", edit, "", change, id: original.Id, admin: true, csrf: true);
+        Assert.Equal(200, saved.Status);
+        Assert.False(saved.Body.TryGetProperty("token", out _));
+        var updated = panel.ReloadStore().Authenticate(secret)!;
+        Assert.Equal(original.Id, updated.Id);
+        Assert.Equal(original.CreatedAtUtc, updated.CreatedAtUtc);
+        Assert.Equal(change.expiresAtUtc, updated.ExpiresAtUtc);
+        Assert.Equal(change.scopes, updated.Scopes);
+        Assert.False(await panel.Store.ValidateAsync(original, panel.Db, default));
+        Assert.Equal(409, (await panel.Call("POST", edit, "", change, id: original.Id, admin: true, csrf: true)).Status);
+        var mcp = await panel.Call("POST", "/mcp", secret, new { jsonrpc = "2.0", id = 1, method = "tools/list" });
+        Assert.Contains("telegram_accounts", mcp.Body.ToString());
+        Assert.DoesNotContain("telegram_new_channel", mcp.Body.ToString());
+        Assert.Equal(403, (await panel.Call("POST", "/api/v1/accounts/{account}/channels", secret,
+            new { title = "已移除权限", request_id = "test" }, "7")).Status);
+    }
+
+    [Fact]
+    public async Task ExpiredTokensCanBeRenewedButRevokedTokensCannotBeRestored()
+    {
+        await using var panel = new TestPanel();
+        var secret = panel.Store.Create("过期", new() { [7] = 1007 }, ["accounts:read"], expiresAtUtc: DateTime.UtcNow.AddDays(-1));
+        var list = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
+        var row = list.Body.GetProperty("tokens")[0];
+        var id = row.GetProperty("id").GetString();
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("revokedAtUtc").ValueKind);
+        Assert.Null(panel.Store.Active(id!));
+        Assert.Empty(panel.Store.ActiveTokens());
+        Assert.Equal(401, (await panel.Call("GET", "/api/v1/context", secret)).Status);
+        Assert.Equal(401, (await panel.Call("POST", "/mcp", secret, new { })).Status);
+        Task<(int Status, JsonElement Body)> Edit(string? expiresAtUtc, long revision = 0) =>
+            panel.Call("POST", "/api/panel/access-tokens/{id}/edit", "",
+                new { name = "续期", accountIds = new[] { 7 }, scopes = new[] { "accounts:read" }, expiresAtUtc, revision },
+                id: id, admin: true, csrf: true);
+        Assert.Equal(400, (await Edit("2020-01-01T00:00:00Z")).Status);
+        Assert.Equal(400, (await Edit("无效时间")).Status);
+        Assert.Equal(200, (await Edit(null)).Status);
+        Assert.Null(panel.ReloadStore().Authenticate(secret)!.ExpiresAtUtc);
+        Assert.True(panel.Store.Revoke(id!));
+        Assert.Equal(404, (await Edit(null, 1)).Status);
+        Assert.Null(panel.Store.Authenticate(secret));
+    }
+
+    [Fact]
+    public async Task MissingAccountRevocationIdentifiesTheAffectedAccountAndSurvivesReload()
+    {
+        await using var panel = new TestPanel();
+        var secret = panel.Store.Create("多个账号", new() { [7] = 1007, [720] = 1720 }, ["accounts:read"]);
+        var list = await panel.Call("GET", "/api/panel/access-tokens", "", admin: true);
+        var row = list.Body.GetProperty("tokens")[0];
+        Assert.Contains("ID 720", row.GetProperty("revocationReason").GetString());
+        Assert.DoesNotContain("1720", row.GetProperty("revocationReason").GetString());
+        Assert.Null(panel.ReloadStore().Authenticate(secret));
+    }
+
+    [Fact]
     public async Task AuthorizedCatalogMatchesOpenApiAndMcp()
     {
         await using var panel = new TestPanel();
