@@ -13,7 +13,7 @@
           <el-button :icon="Refresh" :loading="loading" :disabled="busy" @click="emit('refresh')">刷新</el-button>
         </div>
       </div>
-      <p class="api-lead">为每个外部程序单独授权，方便按需撤销。当前有 {{ tokens.filter(token => !token.revokedAtUtc).length }} 枚有效令牌。</p>
+      <p class="api-lead">为每个外部程序单独授权，方便按需撤销。当前有 {{ activeCount }} 枚有效令牌。</p>
       <el-alert
         v-if="overview.replyPaused" class="mt-3" type="warning" show-icon :closable="false"
         title="全部受限回复已暂停。恢复全局回复后，单独暂停的令牌仍会保持暂停。"
@@ -49,35 +49,42 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="106">
           <template #default="{ row }">
-            <el-tag :type="row.revokedAtUtc ? 'info' : 'success'" size="small">{{ row.revokedAtUtc ? '已撤销' : '有效' }}</el-tag>
-            <div v-if="!row.revokedAtUtc && row.replyPolicy" class="cell-sub">
+            <el-tag v-if="row.revokedAtUtc" type="info" size="small">已撤销</el-tag>
+            <el-tag v-else-if="expired(row)" type="warning" size="small">已过期</el-tag>
+            <el-tag v-else type="success" size="small">有效</el-tag>
+            <div v-if="!row.revokedAtUtc && !expired(row) && row.replyPolicy" class="cell-sub">
               {{ row.replyPolicy.paused ? '单独暂停' : overview.replyPaused ? '全局暂停' : '回复启用' }}
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" min-width="170">
+        <el-table-column label="创建时间与有效期" min-width="206">
           <template #default="{ row }">
             <div>{{ formatTime(row.createdAtUtc) }}</div>
-            <div v-if="row.revokedAtUtc" class="cell-sub">撤销于 {{ formatTime(row.revokedAtUtc) }}</div>
+            <div v-if="row.revokedAtUtc" class="cell-sub">
+              撤销于 {{ formatTime(row.revokedAtUtc) }}<br>
+              {{ row.revocationReason || '旧记录未保存撤销原因' }}
+            </div>
+            <div v-else class="cell-sub">{{ row.expiresAtUtc ? '到期于 ' + formatTime(row.expiresAtUtc) : '长期有效' }}</div>
           </template>
         </el-table-column>
         <el-table-column label="最近调用" min-width="170">
           <template #default="{ row }">{{ formatTime(row.lastUsedAtUtc) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="操作" width="126" fixed="right">
           <template #default="{ row }">
             <div v-if="!row.revokedAtUtc" class="token-actions">
+              <el-button link type="primary" :disabled="busy" @click="openCreate(row)">{{ expired(row) ? '编辑并续期' : '编辑' }}</el-button>
               <el-button
-                v-if="row.replyPolicy" link type="primary" :disabled="busy"
+                v-if="row.replyPolicy && !expired(row)" link type="primary" :disabled="busy"
                 :loading="pausingId === row.id" @click="setReplyPaused(!row.replyPolicy.paused, row)"
               >{{ row.replyPolicy.paused ? '解除单独暂停' : '单独暂停回复' }}</el-button>
               <el-button link type="danger" :loading="revokingId === row.id" :disabled="busy" @click="revoke(row)">
                 撤销
               </el-button>
             </div>
-            <span v-else class="cell-sub">-</span>
+            <el-button v-else link type="primary" :disabled="busy" @click="openCreate(row)">重新授权</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -86,7 +93,7 @@
     <el-dialog
       append-to-body
       v-model="createDialog.visible"
-      title="创建访问令牌"
+      :title="editing ? '编辑访问令牌' : createDialog.source ? '重新授权' : '创建访问令牌'"
       width="min(820px, 94vw)"
       top="6vh"
       destroy-on-close
@@ -95,6 +102,9 @@
       :close-on-click-modal="false"
     >
       <el-form label-position="top" class="token-form" :disabled="createDialog.saving">
+        <el-alert v-if="createDialog.source" class="mb-3" type="info" :closable="false" show-icon
+          :title="editing ? '保存后原令牌继续使用，新权限和有效期立即生效。' : '请重新选择授权账号和消息目标。保存后生成新令牌，原令牌保持撤销。'"
+        />
         <el-form-item label="令牌名称" required>
           <el-input
             v-model="createDialog.form.name"
@@ -103,6 +113,18 @@
             placeholder="用于区分不同外部程序，例如：运营助手"
             @keyup.enter="submitCreate"
           />
+        </el-form-item>
+
+        <el-form-item label="有效期">
+          <el-radio-group v-model="createDialog.permanent">
+            <el-radio :value="true">长期有效</el-radio>
+            <el-radio :value="false">指定到期时间</el-radio>
+          </el-radio-group>
+          <div v-if="!createDialog.permanent" class="full">
+            <el-date-picker v-model="createDialog.expires" type="datetime" :clearable="false"
+              placeholder="选择到期日期和时间" aria-label="到期时间" />
+            <div class="field-hint">按浏览器本地时间选择。到期后停止访问，可编辑续期。</div>
+          </div>
         </el-form-item>
 
         <el-form-item label="允许使用的账号" required>
@@ -129,7 +151,7 @@
               :value="account.id"
             />
           </el-select>
-          <div class="field-hint">外部程序使用账号 ID。显示编号在账号删除后可以复用。</div>
+          <div class="field-hint">授权账号被删除或 Telegram 身份变化时，整枚令牌会自动撤销。删除账号前可先将它移出授权范围。</div>
         </el-form-item>
 
         <el-form-item v-if="availableMessages.length" label="消息助手权限" for="">
@@ -149,10 +171,10 @@
         </el-form-item>
 
         <MessageTargetPicker
-          v-if="createDialog.visible && messageScopes.length && selectedAccounts.length"
+          v-if="createDialog.visible" :initial-selections="initialSelections"
           ref="targetPicker" :accounts="selectedAccounts" :read-groups="readGroups" :read-direct="readDirect"
         />
-        <div v-else-if="messageScopes.length" class="mb-3 cell-sub">请先选择允许使用的账号，再为账号指定消息目标。</div>
+        <div v-if="messageScopes.length && !selectedAccounts.length" class="mb-3 cell-sub">请先选择允许使用的账号，再为账号指定消息目标。</div>
 
         <section v-if="createDialog.replyPolicy" class="reply-policy">
           <h4>受限自动回复策略</h4>
@@ -167,7 +189,7 @@
           <el-checkbox v-if="readGroups" v-model="createDialog.replyPolicy.mentionsOnly">
             群内仅回复提及我或回复我的消息
           </el-checkbox>
-          <el-checkbox v-model="createDialog.replyPolicy.paused">创建后暂停此令牌的回复</el-checkbox>
+          <el-checkbox v-model="createDialog.replyPolicy.paused">暂停此令牌的回复</el-checkbox>
           <div v-if="overview.replyPaused" class="field-hint">全局回复已暂停，恢复前所有令牌都无法自动回复。</div>
         </section>
 
@@ -213,7 +235,7 @@
 
       <template #footer>
         <el-button :disabled="createDialog.saving" @click="createDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="createDialog.saving" @click="submitCreate">创建令牌</el-button>
+        <el-button type="primary" :loading="createDialog.saving" @click="submitCreate">{{ editing ? '保存修改' : '创建令牌' }}</el-button>
       </template>
     </el-dialog>
 
@@ -252,7 +274,8 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElDatePicker, ElMessage, ElMessageBox } from 'element-plus'
+import 'element-plus/es/components/date-picker/style/css'
 import { CopyDocument, Refresh } from '@element-plus/icons-vue'
 import { panelApi } from '@/api/panel'
 import { writeClipboardText } from '@/utils/clipboard'
@@ -275,7 +298,22 @@ const REQUIRED_SCOPE = 'accounts:read'
 
 const props = defineProps<{ overview: AccessTokenOverview; loading: boolean }>()
 const emit = defineEmits<{ refresh: [] }>()
-const tokens = computed(() => props.overview.tokens)
+const tokens = computed(() => props.overview.tokens ?? [])
+const now = ref(Date.now())
+function expired(token: AccessTokenItem) {
+  return !!token.expiresAtUtc && Date.parse(token.expiresAtUtc) <= now.value
+}
+const activeCount = computed(() => tokens.value.filter(t => !t.revokedAtUtc && !expired(t)).length)
+// 只在下一个到期时间更新列表，切换页面或刷新概览时取消旧定时器。
+watch([tokens, now], ([rows], _, onCleanup) => {
+  const current = Date.now()
+  const upcoming = rows.filter(t => !t.revokedAtUtc && t.expiresAtUtc).map(t => Date.parse(t.expiresAtUtc!))
+    .filter(time => time > now.value)
+  if (!upcoming.length) return
+  const delay = Math.min(...upcoming) - current
+  const timer = setTimeout(() => { now.value = Date.now() }, Math.min(Math.max(delay, 1), 2_147_483_647))
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
 const PANEL_ADMIN = 'panel:admin'
 const scopes = computed(() => props.overview.scopes.filter(scope => scope.key !== PANEL_ADMIN && !isMessageScope(scope.key)))
 const availableMessages = computed(() => messageOptions.filter(option => props.overview.scopes.some(scope => scope.key === option.key)))
@@ -306,6 +344,9 @@ const scopeGroups = computed(() => {
 const createDialog = reactive({
   visible: false,
   saving: false,
+  source: undefined as AccessTokenItem | undefined,
+  permanent: true,
+  expires: null as Date | null,
   panelAdmin: false,
   messageScopes: [] as string[],
   replyPolicy: undefined as AccessTokenReplyPolicy | undefined,
@@ -316,6 +357,8 @@ const createDialog = reactive({
   },
 })
 
+const editing = computed(() => !!createDialog.source && !createDialog.source.revokedAtUtc)
+const initialSelections = computed(() => editing.value && createDialog.source ? tokenAccounts(createDialog.source) : [])
 const selectedAccounts = computed(() => createDialog.form.accountIds.map(id => ({ id, label: accountLabel(id) })))
 watch(accountLabels, labels => {
   if (createDialog.visible) createDialog.form.accountIds = createDialog.form.accountIds.filter(id => labels.has(id))
@@ -373,15 +416,20 @@ function accountOptionLabel(account: AccessTokenAccountOption): string {
 }
 
 function accountLabel(id: number): string {
-  return accountLabels.value.get(id) ?? `ID ${id}`
+  return accountLabels.value.get(id) ?? `ID ${id}（已移除或缺少用户 ID）`
 }
 
-function openCreate() {
-  createDialog.panelAdmin = false
-  messageScopes.value = []
-  createDialog.form.name = ''
-  createDialog.form.accountIds = []
-  createDialog.form.scopes = [REQUIRED_SCOPE]
+function openCreate(row?: AccessTokenItem) {
+  createDialog.source = row
+  createDialog.form.name = row?.name ?? ''
+  createDialog.form.accountIds = row && editing.value ? [...row.accountIds] : []
+  const keys = row?.scopes ?? [REQUIRED_SCOPE]
+  createDialog.form.scopes = keys.filter(key => key !== PANEL_ADMIN && !isMessageScope(key))
+  createDialog.panelAdmin = editing.value && allAccounts.value && keys.includes(PANEL_ADMIN)
+  createDialog.replyPolicy = row?.replyPolicy ? { ...row.replyPolicy } : undefined
+  messageScopes.value = keys.filter(isMessageScope)
+  createDialog.permanent = !row?.expiresAtUtc
+  createDialog.expires = row?.expiresAtUtc ? new Date(row.expiresAtUtc) : null
   createDialog.visible = true
 }
 
@@ -401,6 +449,16 @@ async function submitCreate() {
   const panelAdmin = createDialog.panelAdmin && allAccounts.value && !messageScopes.value.length
   if (panelAdmin) selectedScopes.add(PANEL_ADMIN)
   const payload: CreateAccessTokenRequest = { name, accountIds, scopes: Array.from(selectedScopes), panelAdmin }
+  if (!createDialog.permanent) {
+    const expires = createDialog.expires
+    if (!expires || !(expires.getTime() > Date.now())) {
+      ElMessage.warning('请选择未来的到期时间')
+      return
+    }
+    payload.expiresAtUtc = expires.toISOString()
+  } else if (editing.value) {
+    payload.expiresAtUtc = null
+  }
   if (messageScopes.value.length) {
     const targets = targetPicker.value?.collect()
     if (!targets || typeof targets === 'string') {
@@ -422,12 +480,18 @@ async function submitCreate() {
 
   createDialog.saving = true
   try {
-    const result = await panelApi.createAccessToken(payload)
+    const source = createDialog.source
+    if (editing.value && source) {
+      await panelApi.updateAccessToken(source.id, { ...payload, revision: source.revision })
+      ElMessage.success('已更新访问令牌')
+    } else {
+      const result = await panelApi.createAccessToken(payload)
+      createdDialog.name = name
+      createdDialog.token = result.token
+      createdDialog.visible = true
+      ElMessage.success('访问令牌已创建')
+    }
     createDialog.visible = false
-    createdDialog.name = name
-    createdDialog.token = result.token
-    createdDialog.visible = true
-    ElMessage.success('访问令牌已创建')
     emit('refresh')
   } catch {
     // 全局响应拦截器已显示服务端返回的 message，保留对话框以便修改后重试。

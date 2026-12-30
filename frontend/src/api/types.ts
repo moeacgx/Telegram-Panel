@@ -984,6 +984,9 @@ export interface AccessTokenItem {
   replyPolicy?: AccessTokenReplyPolicy | null
   createdAtUtc: string
   revokedAtUtc: string | null
+  revocationReason?: string | null
+  expiresAtUtc?: string | null
+  revision: number
   lastUsedAtUtc: string | null
 }
 
@@ -1031,6 +1034,7 @@ export interface CreateAccessTokenRequest {
   name: string
   accountIds: number[]
   scopes: string[]
+  expiresAtUtc?: string | null
   panelAdmin?: boolean
   messageTargets?: AccessTokenMessageTarget[]
   replyPolicy?: AccessTokenReplyPolicy

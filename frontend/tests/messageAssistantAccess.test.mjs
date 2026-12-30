@@ -79,6 +79,47 @@ test('常规全选保留原有管理授权，切换消息权限会清除冲突�
   assert.equal(createDialog.replyPolicy, undefined)
 })
 
+test('编辑保留令牌与消息目标，续期使用 UTC，撤销后重新授权须重新选择账号', async () => {
+  const row = {
+    id: 'token-id', name: '助手', accountIds: [7], scopes: ['accounts:read', groups, direct, reply],
+    revision: 3, expiresAtUtc: '2020-01-01T00:00:00Z',
+    replyPolicy: { ...access.defaultReplyPolicy(), paused: true },
+    messageTargets: [{ accountId: 7, groupId: 36 }, { accountId: 7, userId: '9007199254740993' }],
+  }
+  const overview = { accounts: [{ id: 7 }], scopes: row.scopes.map(key => ({ key })), tokens: [row] }
+  const requests = []
+  const manager = await script('components/AccessTokenManager.vue', {
+    ...access, defineProps: () => ({ overview }), defineEmits: () => () => {},
+    ElMessage: { success() {}, warning() {} },
+    panelApi: { async updateAccessToken(id, input) { requests.push({ id, input }) } },
+  }, 'openCreate, submitCreate, createDialog, editing, activeCount, initialSelections, targetPicker, createdDialog')
+  assert.equal(manager.activeCount.value, 0)
+  manager.openCreate(row)
+  const form = manager.createDialog
+  assert.equal(form.permanent, false)
+  const picker = await script('components/api/MessageTargetPicker.vue', {
+    ...access, defineProps: () => ({ accounts: overview.accounts, readGroups: true, readDirect: true,
+      initialSelections: manager.initialSelections.value }),
+  }, 'collect')
+  manager.targetPicker.value = picker
+  assert.deepEqual(picker.collect(), row.messageTargets)
+  await manager.submitCreate()
+  assert.equal(requests.length, 0)
+  form.expires = new Date('2099-01-01T08:00:00+08:00')
+  await manager.submitCreate()
+  assert.equal(requests[0].id, row.id)
+  assert.equal(requests[0].input.revision, 3)
+  assert.equal(requests[0].input.expiresAtUtc, '2099-01-01T00:00:00.000Z')
+  assert.deepEqual(requests[0].input.messageTargets, row.messageTargets)
+  assert.deepEqual(requests[0].input.replyPolicy, row.replyPolicy)
+  assert.equal(manager.createdDialog.visible, false)
+  manager.openCreate({ ...row, revokedAtUtc: '2020-01-01T00:00:00Z' })
+  assert.equal(manager.editing.value, false)
+  assert.deepEqual(form.form.accountIds, [])
+  assert.deepEqual(manager.initialSelections.value, [])
+  assert.deepEqual(row.accountIds, [7])
+})
+
 test('按账号打开群选择器才加载，旧响应不会串号或恢复已移除账号的授权', async () => {
   const props = reactive({ accounts: [{ id: 128 }, { id: 205 }], readGroups: true, readDirect: true })
   const calls = []
