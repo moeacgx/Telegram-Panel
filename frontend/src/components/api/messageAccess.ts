@@ -18,16 +18,9 @@ export function isMessageScope(key: string) {
   return messageOptions.some(option => option.key === key)
 }
 
-export function messageDisabled(key: string, selected: string[]) {
-  if (key !== messageScope.send && key !== messageScope.reply) return false
-  if (!selected.includes(messageScope.groups) && !selected.includes(messageScope.direct)) return true
-  return selected.includes(key === messageScope.send ? messageScope.reply : messageScope.send)
-}
-
-export function conflictsWithMessages(key: string, selected: string[]) {
-  if (!selected.length) return false
+export function conflictsWithMessages(key: string, readDirect: boolean) {
   if (['panel:admin', 'messages:send', 'groups:send', 'channels:post'].includes(key)) return true
-  return selected.includes(messageScope.direct) && ['messages:read', 'chats:read'].includes(key)
+  return readDirect && ['messages:read', 'chats:read'].includes(key)
 }
 
 export const replyFields = [

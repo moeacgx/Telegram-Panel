@@ -24,64 +24,195 @@ const { examples, requestCode } = await script('components/api/guides.ts', {
   window: { location: { origin: 'https://panel.example' } },
 })
 
-test('常规全选保留原有管理授权，切换消息权限会清除冲突范围并按需初始化策略', async () => {
-  const regular = ['accounts:read', 'groups:read', 'messages:send', 'groups:send', 'channels:post', 'chats:read', 'messages:read']
-  const overview = {
-    accounts: [{ id: 128 }],
-    scopes: [...regular, 'panel:admin', groups, direct, send, reply].map(key => ({ key })),
-  }
+const regular = ['accounts:read', 'groups:read', 'messages:send', 'groups:send', 'channels:post', 'chats:read', 'messages:read']
+const catalog = [...regular, 'panel:admin', groups, direct, send, reply]
+
+async function tokenManager(ids = [128, 205], keys = catalog) {
+  const overview = { accounts: ids.map(id => ({ id })), scopes: keys.map(key => ({ key })) }
   const requests = []
   const warnings = []
   const manager = await script('components/AccessTokenManager.vue', {
     ...access, defineProps: () => ({ overview }), defineEmits: () => () => {},
     ElMessage: { success() {}, warning: message => warnings.push(message) },
-    panelApi: { async createAccessToken(payload) { requests.push(payload); return { token: 'test' } } },
-  }, 'openCreate, submitCreate, createDialog, allAccounts, allScopes, messageScopes, targetPicker')
-  const { createDialog, allAccounts, allScopes, messageScopes, targetPicker } = manager
-  function open() {
+    panelApi: {
+      async createAccessToken(payload) { requests.push(payload); return { token: 'test' } },
+      async updateAccessToken(id, input) { requests.push({ id, input }) },
+    },
+  }, `openCreate, submitCreate, createDialog, allAccounts, allScopes, listenScopes, extraOptions,
+      fullUnavailable, targetPicker, initialSelections, previousSelections, reselectPrevious, canReselect,
+      selectedAccounts, readGroups, readDirect`)
+  return { ...manager, requests, warnings }
+}
+
+test('切换三种用途保留名称和期限，完整管理一键提交全部账号和常规权限，排除消息助手', async () => {
+  const manager = await tokenManager()
+  const { createDialog, listenScopes, requests } = manager
+  manager.openCreate()
+  assert.equal(createDialog.mode, 'custom')
+  assert.deepEqual(createDialog.form.scopes, ['accounts:read'])
+  createDialog.form.name = '自用'
+  createDialog.permanent = false
+  createDialog.expires = new Date('2099-01-01T08:00:00+08:00')
+  createDialog.mode = 'assistant'
+  listenScopes.value = [groups]
+  createDialog.delivery = reply
+  createDialog.mode = 'full'
+  await manager.submitCreate()
+  assert.deepEqual(requests, [{
+    name: '自用', accountIds: [128, 205], scopes: [...regular, 'panel:admin'], panelAdmin: true,
+    expiresAtUtc: '2099-01-01T00:00:00.000Z',
+  }])
+})
+
+test('缺少管理权限或可选账号时，完整管理给出原因并阻止提交', async () => {
+  for (const [ids, keys, reason] of [[[], catalog, /暂无可选账号/], [[128], regular, /业务管理权限/]]) {
+    const manager = await tokenManager(ids, keys)
+    manager.openCreate()
+    assert.match(manager.fullUnavailable.value, reason)
+    manager.createDialog.form.name = '自用'
+    manager.createDialog.mode = 'full'
+    await manager.submitCreate()
+    assert.match(manager.warnings[0], reason)
+    assert.equal(manager.requests.length, 0)
+  }
+})
+
+test('自定义全选与管理授权独立，切回自定义不会带上助手目标或策略', async () => {
+  const manager = await tokenManager()
+  const { createDialog, allAccounts, allScopes } = manager
+  manager.openCreate()
+  createDialog.form.name = '常规'
+  allAccounts.value = true
+  allScopes.value = true
+  assert.equal(createDialog.panelAdmin, false)
+  assert.deepEqual(createDialog.form.scopes, regular)
+  createDialog.panelAdmin = true
+  allScopes.value = false
+  assert.deepEqual(createDialog.form.scopes, ['accounts:read'])
+  allScopes.value = true
+  createDialog.mode = 'assistant'
+  manager.listenScopes.value = [direct]
+  createDialog.delivery = reply
+  createDialog.mode = 'custom'
+  await manager.submitCreate()
+  assert.deepEqual(manager.requests, [{ name: '常规', accountIds: [128, 205], scopes: [...regular, 'panel:admin'], panelAdmin: true }])
+  allAccounts.value = false
+  assert.equal(createDialog.panelAdmin, false)
+})
+
+test('消息助手必须选择监听范围和目标，取消最后一项监听会退回仅读取', async () => {
+  const manager = await tokenManager()
+  const { createDialog, listenScopes, extraOptions, warnings } = manager
+  manager.openCreate()
+  createDialog.mode = 'assistant'
+  createDialog.form.name = '值守'
+  await manager.submitCreate()
+  assert.match(warnings[0], /账号/)
+  manager.allAccounts.value = true
+  await manager.submitCreate()
+  assert.match(warnings[1], /监听范围/)
+  listenScopes.value = [groups]
+  assert.deepEqual(extraOptions.value.map(option => option.key), ['groups:read', 'chats:read', 'messages:read'])
+  createDialog.extraScopes = ['groups:read', 'chats:read', 'messages:read']
+  listenScopes.value = [groups, direct]
+  assert.deepEqual(extraOptions.value.map(option => option.key), ['groups:read'])
+  assert.deepEqual(createDialog.extraScopes, ['groups:read'])
+  createDialog.delivery = send
+  await manager.submitCreate()
+  assert.match(warnings[2], /目标/)
+  listenScopes.value = []
+  assert.equal(createDialog.delivery, 'read')
+  assert.equal(manager.requests.length, 0)
+})
+
+test('助手三种发送方式互斥，仅受限自动回复校验并提交策略，隔离常规发送与管理授权', async () => {
+  const targets = [{ accountId: 128, userId: '12345' }]
+  const policy = { maxLength: 500, minIntervalSeconds: 60, maxPerHour: 20, humanPauseMinutes: 30, mentionsOnly: true, paused: false }
+  for (const delivery of ['read', send, reply]) {
+    const manager = await tokenManager([128])
+    const { createDialog, requests } = manager
     manager.openCreate()
     createDialog.form.name = '助手'
-    allAccounts.value = true
-    allScopes.value = true
+    manager.allAccounts.value = true
+    manager.allScopes.value = true
     createDialog.panelAdmin = true
+    createDialog.mode = 'assistant'
+    manager.listenScopes.value = [direct]
+    createDialog.extraScopes = ['groups:read']
+    manager.targetPicker.value = { collect: () => targets }
+    assert.equal(createDialog.delivery, 'read')
+    createDialog.delivery = reply
+    assert.deepEqual(createDialog.replyPolicy, policy)
+    createDialog.replyPolicy.maxLength = null
+    createDialog.delivery = delivery
+    if (delivery === reply) {
+      await manager.submitCreate()
+      assert.equal(requests.length, 0)
+      assert.match(manager.warnings[0], /4096/)
+      createDialog.replyPolicy.maxLength = 4096
+    }
+    await manager.submitCreate()
+    const expected = {
+      name: '助手', accountIds: [128], scopes: ['accounts:read', 'groups:read', direct], panelAdmin: false,
+      messageTargets: targets,
+    }
+    if (delivery !== 'read') expected.scopes.push(delivery)
+    if (delivery === reply) expected.replyPolicy = { ...policy, maxLength: 4096 }
+    assert.deepEqual(requests, [expected])
   }
-  open()
-  await manager.submitCreate()
-  assert.deepEqual(requests[0], { name: '助手', accountIds: [128], scopes: [...regular, 'panel:admin'], panelAdmin: true })
+})
 
-  open()
-  messageScopes.value = [groups]
-  assert.equal(createDialog.panelAdmin, false)
-  assert.deepEqual(createDialog.form.scopes, ['accounts:read', 'groups:read', 'chats:read', 'messages:read'])
-  assert.equal(access.messageDisabled(send, [groups, reply]), true)
-  assert.equal(access.messageDisabled(reply, [direct, send]), true)
-  messageScopes.value = [direct, reply]
-  allScopes.value = true
-  assert.deepEqual(createDialog.form.scopes, ['accounts:read', 'groups:read'])
-  allScopes.value = false
-  assert.deepEqual(messageScopes.value, [direct, reply])
-  const policy = { maxLength: 500, minIntervalSeconds: 60, maxPerHour: 20, humanPauseMinutes: 30, mentionsOnly: true, paused: false }
-  assert.deepEqual(createDialog.replyPolicy, policy)
-  const targets = [{ accountId: 128, userId: '12345' }]
-  targetPicker.value = { collect: () => targets }
-  createDialog.replyPolicy.maxLength = null
+test('编辑和重新授权按账号集合与全部常规权限识别完整管理，部分权限的管理令牌原样提交', async () => {
+  const row = { id: 'id', revision: 4, accountIds: [205, 128], name: '管理', scopes: [...regular, 'panel:admin'] }
+  const manager = await tokenManager()
+  const { createDialog, requests } = manager
+  manager.openCreate(row)
+  assert.equal(createDialog.mode, 'full')
+  const revokedAtUtc = '2025-01-01T00:00:00Z'
+  manager.openCreate({ ...row, revokedAtUtc })
+  assert.equal(createDialog.mode, 'full')
   await manager.submitCreate()
-  assert.equal(requests.length, 1)
-  assert.match(warnings[0], /4096/)
-  createDialog.replyPolicy.maxLength = 4096
+  assert.equal(requests.length, 0)
+  manager.allAccounts.value = true
   await manager.submitCreate()
-  assert.deepEqual(requests[1], {
-    name: '助手', accountIds: [128], scopes: ['accounts:read', direct, reply], panelAdmin: false,
-    messageTargets: targets, replyPolicy: { ...policy, maxLength: 4096 },
-  })
-  messageScopes.value = [reply]
-  assert.deepEqual(messageScopes.value, [])
-  assert.equal(createDialog.replyPolicy, undefined)
+  assert.deepEqual(requests[0], { name: row.name, accountIds: [128, 205], scopes: row.scopes, panelAdmin: true })
+
+  const scopes = ['accounts:read', 'groups:read', 'panel:admin']
+  manager.openCreate({ ...row, scopes })
+  assert.equal(createDialog.mode, 'custom')
+  assert.equal(createDialog.panelAdmin, true)
+  await manager.submitCreate()
+  assert.deepEqual(requests[1], { id: row.id, input: {
+    revision: 4, name: row.name, accountIds: row.accountIds, scopes, panelAdmin: true, expiresAtUtc: null,
+  } })
+  manager.openCreate({ ...row, scopes, revokedAtUtc })
+  assert.equal(createDialog.mode, 'custom')
+  manager.reselectPrevious()
+  await manager.submitCreate()
+  assert.deepEqual(requests[2], { name: row.name, accountIds: row.accountIds, scopes, panelAdmin: true })
+  manager.openCreate({ ...row, scopes: regular, accountIds: [128] })
+  assert.equal(createDialog.mode, 'custom')
+  await manager.submitCreate()
+  assert.deepEqual(requests[3].input.accountIds, [128])
+  assert.equal(requests[3].input.panelAdmin, false)
+})
+
+test('原管理令牌缺少部分账号时不静默降权，也不凭账号数量误判全选', async () => {
+  const manager = await tokenManager()
+  for (const accountIds of [[128], [128, 999]]) {
+    manager.openCreate({ accountIds, name: '管理', scopes: [...regular, 'panel:admin'] })
+    assert.equal(manager.createDialog.mode, 'custom')
+    assert.equal(manager.createDialog.panelAdmin, true)
+    assert.equal(manager.allAccounts.value, false)
+    await manager.submitCreate()
+    assert.match(manager.warnings.at(-1), /全部账号/)
+  }
+  assert.equal(manager.requests.length, 0)
 })
 
 test('编辑保留令牌与消息目标，续期使用 UTC，撤销后重新授权须重新选择账号', async () => {
   const row = {
-    id: 'token-id', name: '助手', accountIds: [7], scopes: ['accounts:read', groups, direct, reply],
+    id: 'token-id', name: '助手', accountIds: [7], scopes: ['accounts:read', 'groups:read', groups, direct, reply],
     revision: 3, expiresAtUtc: '2020-01-01T00:00:00Z',
     replyPolicy: { ...access.defaultReplyPolicy(), paused: true },
     messageTargets: [{ accountId: 7, groupId: 36 }, { accountId: 7, userId: '9007199254740993' }],
@@ -96,6 +227,10 @@ test('编辑保留令牌与消息目标，续期使用 UTC，撤销后重新授�
   assert.equal(manager.activeCount.value, 0)
   manager.openCreate(row)
   const form = manager.createDialog
+  assert.equal(form.mode, 'assistant')
+  assert.deepEqual(form.listenScopes, [groups, direct])
+  assert.equal(form.delivery, reply)
+  assert.deepEqual(form.extraScopes, ['groups:read'])
   assert.equal(form.permanent, false)
   const picker = await script('components/api/MessageTargetPicker.vue', {
     ...access, defineProps: () => ({ accounts: overview.accounts, readGroups: true, readDirect: true,
@@ -109,15 +244,77 @@ test('编辑保留令牌与消息目标，续期使用 UTC，撤销后重新授�
   await manager.submitCreate()
   assert.equal(requests[0].id, row.id)
   assert.equal(requests[0].input.revision, 3)
+  assert.deepEqual(requests[0].input.scopes, row.scopes)
   assert.equal(requests[0].input.expiresAtUtc, '2099-01-01T00:00:00.000Z')
   assert.deepEqual(requests[0].input.messageTargets, row.messageTargets)
   assert.deepEqual(requests[0].input.replyPolicy, row.replyPolicy)
   assert.equal(manager.createdDialog.visible, false)
   manager.openCreate({ ...row, revokedAtUtc: '2020-01-01T00:00:00Z' })
   assert.equal(manager.editing.value, false)
+  assert.equal(form.mode, 'assistant')
+  assert.equal(form.delivery, reply)
+  assert.deepEqual(form.replyPolicy, row.replyPolicy)
   assert.deepEqual(form.form.accountIds, [])
   assert.deepEqual(manager.initialSelections.value, [])
   assert.deepEqual(row.accountIds, [7])
+})
+
+test('重新授权显示原目标，明确重选后以新令牌提交，账号失效时禁止沿用', async () => {
+  const row = {
+    id: 'old', name: '助手', accountIds: [128], revokedAtUtc: '2025-01-01T00:00:00Z',
+    scopes: ['accounts:read', 'chats:read', groups, send], messageTargets: [{ accountId: 128, groupId: 36 }],
+  }
+  const manager = await tokenManager()
+  manager.openCreate(row)
+  assert.equal(manager.createDialog.mode, 'assistant')
+  assert.equal(manager.createDialog.delivery, send)
+  assert.deepEqual(manager.previousSelections.value, [{ id: 128, groupIds: [36], userIds: [] }])
+  assert.equal(manager.canReselect.value, true)
+  await manager.submitCreate()
+  assert.equal(manager.requests.length, 0)
+  manager.reselectPrevious()
+  manager.targetPicker.value = await script('components/api/MessageTargetPicker.vue', {
+    ...access, defineProps: () => ({ accounts: [{ id: 128 }], readGroups: true, readDirect: false,
+      initialSelections: manager.initialSelections.value }),
+  }, 'collect')
+  await manager.submitCreate()
+  assert.deepEqual(manager.requests, [{
+    name: row.name, accountIds: row.accountIds, scopes: row.scopes, panelAdmin: false, messageTargets: row.messageTargets,
+  }])
+  manager.openCreate({ ...row, accountIds: [999] })
+  assert.equal(manager.canReselect.value, false)
+})
+
+test('切换用途保留助手草稿，隐藏期间移除账号或取消全部监听后不恢复原目标', async () => {
+  const manager = await tokenManager()
+  const { createDialog, listenScopes, initialSelections } = manager
+  manager.openCreate({
+    name: '值守', accountIds: [128, 205], scopes: ['accounts:read', groups, direct],
+    messageTargets: [{ accountId: 128, groupId: 36 }, { accountId: 205, userId: '12345' }],
+  })
+  assert.equal(createDialog.delivery, 'read')
+  const picker = await script('components/api/MessageTargetPicker.vue', {
+    ...access, defineProps: () => ({
+      get accounts() { return manager.selectedAccounts.value },
+      get readGroups() { return manager.readGroups.value },
+      get readDirect() { return manager.readDirect.value },
+      initialSelections: initialSelections.value,
+    }),
+  }, 'current, collect')
+  picker.current.value.groupIds = [42]
+  createDialog.mode = 'custom'
+  createDialog.form.accountIds = [128]
+  await nextTick()
+  createDialog.mode = 'assistant'
+  manager.allAccounts.value = true
+  await nextTick()
+  assert.match(picker.collect(), /私聊/)
+  listenScopes.value = [groups]
+  await nextTick()
+  assert.deepEqual(picker.collect(), [{ accountId: 128, groupId: 42 }])
+  listenScopes.value = []
+  await nextTick()
+  assert.deepEqual(initialSelections.value, [])
 })
 
 test('按账号打开群选择器才加载，旧响应不会串号或恢复已移除账号的授权', async () => {

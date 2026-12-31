@@ -15,8 +15,12 @@
 若返回 403，检查后台认证和登录状态。前后端需配套升级或回滚。
 
 管理员通过 `POST /api/panel/access-tokens` 创建令牌，提交 `name`、`accountIds` 和 `scopes`。
-选择 **全部账号** 时提交概览中所有可选账号的 ID。面板业务管理和下列四项消息助手权限均需单独授权。
 至少选择一个账号，`scopes` 必须包含 `accounts:read`。后续新增账号和权限需要重新授权。
+基于 v1.32.2 的三用途弹窗沿用原有创建和编辑接口，令牌用途只在前端选择。
+
+- **完整管理权限** 提交当前全部可选账号 ID、全部常规权限、`panel:admin` 和 `panelAdmin=true`，排除消息助手权限。
+- **自定义常规权限** 提交选定的账号和常规权限。全选常规权限包含机器人和字典。选中全部账号后可单独启用面板业务管理，同时提交管理权限码和布尔标记。
+- **消息助手（白名单值守）** 提交监听权限、对应的 `messageTargets` 和兼容的附加权限，`panelAdmin=false`。仅读取时省略发送权限，另外两种方式分别追加 `messages:target:send` 或 `messages:reply`。仅受限自动回复提交 `replyPolicy`。
 
 自 v1.32.1 起，创建时可附加 `expiresAtUtc`，例如 `"2030-01-01T00:00:00Z"`。指定时必须为未来的 UTC 时间，省略或 `null` 表示长期有效。
 概览内每枚令牌返回 `revision`、`expiresAtUtc` 和 `revocationReason`。`lastBindingChange` 为最近一次自动移除部分账号的原因，未发生时为空。先看 `revokedAtUtc` 判断是否撤销，再比较到期时间。旧撤销记录可能缺少原因。
