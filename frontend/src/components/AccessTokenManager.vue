@@ -128,7 +128,42 @@
           </div>
         </el-form-item>
 
-        <el-form-item label="允许使用的账号" required>
+        <el-form-item label="令牌用途" required>
+          <el-radio-group v-model="createDialog.mode" class="purpose-options" aria-label="令牌用途">
+            <el-radio value="full" border :disabled="!!fullUnavailable">完整管理权限（自用推荐）</el-radio>
+            <el-radio value="custom" border>自定义常规权限</el-radio>
+            <el-radio value="assistant" border :disabled="!listenOptions.length">消息助手（白名单值守）</el-radio>
+          </el-radio-group>
+          <div v-if="fullUnavailable" class="field-hint">完整管理权限不可用，{{ fullUnavailable }}。</div>
+          <div v-if="!listenOptions.length" class="field-hint">当前面板未提供消息监听权限。</div>
+        </el-form-item>
+
+        <template v-if="createDialog.mode === 'full'">
+          <el-alert type="warning" :closable="false" show-icon
+            :title="`包含全部账号（${accounts.length} 个）、全部常规读写权限及面板业务管理（含删除账号、转让频道等）。`"
+          />
+          <el-checkbox v-if="createDialog.source?.revokedAtUtc" v-model="allAccounts">重新选择当前全部账号</el-checkbox>
+          <el-collapse class="mt-3">
+            <el-collapse-item title="查看包含的权限" name="permissions">
+              <div class="scope-tags">
+                <el-tag v-for="scope in scopes" :key="scope.key" :title="scope.key" type="info">{{ scope.label }}</el-tag>
+                <el-tag :title="PANEL_ADMIN" type="warning">面板业务管理</el-tag>
+              </div>
+            </el-collapse-item>
+          </el-collapse>
+        </template>
+
+        <el-form-item v-else :label="assistant ? '1. 允许使用的账号' : '允许使用的账号'" required>
+          <div v-if="previousSelections.length && !createDialog.form.accountIds.length" class="previous-grants full">
+            <div v-for="account in previousSelections" :key="account.id">
+              {{ accountLabel(account.id) }}
+              <span v-if="assistant && account.groupIds.length"> · 群 ID {{ account.groupIds.join('、') }}</span>
+              <span v-if="assistant && account.userIds.length"> · 私聊用户 ID {{ account.userIds.join('、') }}</span>
+            </div>
+            <el-button link type="primary" :disabled="!canReselect" @click="reselectPrevious">
+              {{ assistant ? '重新选择以上账号和目标' : '重新选择以上账号' }}
+            </el-button>
+          </div>
           <el-select
             v-model="createDialog.form.accountIds"
             multiple
@@ -155,83 +190,98 @@
           <div class="field-hint">账号被删除、缺少 Telegram 用户 ID 或身份变化时，自动移除该账号的授权。全部账号失效后才自动撤销令牌。</div>
         </el-form-item>
 
-        <el-form-item v-if="availableMessages.length" label="消息助手权限" for="">
-          <el-checkbox-group v-model="messageScopes" class="scope-grid">
-            <el-checkbox
-              v-for="scope in availableMessages" :key="scope.key" :value="scope.key"
-              :disabled="messageDisabled(scope.key, messageScopes)" class="scope-option"
-            >
-              <div class="scope-option-title">{{ scope.label }}</div>
-              <code class="cell-sub">{{ scope.key }}</code>
+        <template v-if="assistant">
+          <el-form-item label="2. 监听范围" required>
+            <el-checkbox-group v-model="listenScopes">
+              <el-checkbox v-for="scope in listenOptions" :key="scope.key" :value="scope.key" :title="scope.key">
+                {{ scope.label }}
+              </el-checkbox>
+            </el-checkbox-group>
+            <div class="field-hint full">
+              每种监听范围至少指定一个目标。发送和回复仅限指定目标。
+              <span v-if="readDirect">监听指定私聊会取消查看全部私聊列表和历史的权限。</span>
+            </div>
+          </el-form-item>
+        </template>
+        <!-- 切换用途时仅隐藏目标草稿，账号移除和监听取消仍由选择器同步处理。 -->
+        <div v-show="assistant">
+          <MessageTargetPicker
+            v-if="createDialog.visible && listenScopes.length && selectedAccounts.length" :initial-selections="initialSelections"
+            ref="targetPicker" :accounts="selectedAccounts" :read-groups="readGroups" :read-direct="readDirect"
+          />
+        </div>
+        <template v-if="assistant">
+          <el-form-item label="3. 发送 / 回复方式" required>
+            <el-radio-group v-model="createDialog.delivery" aria-label="发送或回复方式">
+              <el-radio value="read">仅读取，不发送</el-radio>
+              <el-radio v-for="scope in deliveryOptions" :key="scope.key" :value="scope.key" :title="scope.key"
+                :disabled="!listenScopes.length">{{ scope.label }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <section v-if="createDialog.delivery === messageScope.reply" class="reply-policy">
+            <h4>受限自动回复策略</h4>
+            <div class="policy-fields">
+              <el-form-item v-for="field in replyFields" :key="field.key" :label="field.label" required>
+                <el-input-number
+                  v-model="createDialog.replyPolicy[field.key]" class="full" controls-position="right"
+                  :min="1" :max="field.max" :precision="0" :placeholder="`1 至 ${field.max}`"
+                />
+              </el-form-item>
+            </div>
+            <el-checkbox v-if="readGroups" v-model="createDialog.replyPolicy.mentionsOnly">
+              群内仅回复提及我或回复我的消息
             </el-checkbox>
-          </el-checkbox-group>
-          <div class="field-hint">
-            先选读取权限，每种至少指定一个目标。发送和受限回复只能选一项，均限于所选目标。<br>
-            开启后会取消面板业务管理和通用发送权限。指定私聊还会取消私聊列表和通用历史读取权限。
-          </div>
-        </el-form-item>
+            <el-checkbox v-model="createDialog.replyPolicy.paused">暂停此令牌的回复</el-checkbox>
+            <div v-if="overview.replyPaused" class="field-hint">全局回复已暂停，恢复前所有令牌都无法自动回复。</div>
+          </section>
 
-        <MessageTargetPicker
-          v-if="createDialog.visible" :initial-selections="initialSelections"
-          ref="targetPicker" :accounts="selectedAccounts" :read-groups="readGroups" :read-direct="readDirect"
-        />
-        <div v-if="messageScopes.length && !selectedAccounts.length" class="mb-3 cell-sub">请先选择允许使用的账号，再为账号指定消息目标。</div>
+          <el-collapse>
+            <el-collapse-item name="extra">
+              <template #title>
+                附加常规权限（可选）
+                <el-tag v-if="createDialog.extraScopes.length" class="ml-2" size="small">已选 {{ createDialog.extraScopes.length }} 项</el-tag>
+              </template>
+              <div class="field-hint">默认包含查看账号。机器人和字典权限适用于整个面板。</div>
+              <el-checkbox-group v-model="createDialog.extraScopes" class="scope-grid">
+                <el-checkbox v-for="scope in extraOptions" :key="scope.key" :value="scope.key" :title="scope.key" class="scope-option">
+                  {{ scope.label }}
+                </el-checkbox>
+              </el-checkbox-group>
+            </el-collapse-item>
+          </el-collapse>
+        </template>
 
-        <section v-if="createDialog.replyPolicy" class="reply-policy">
-          <h4>受限自动回复策略</h4>
-          <div class="policy-fields">
-            <el-form-item v-for="field in replyFields" :key="field.key" :label="field.label" required>
-              <el-input-number
-                v-model="createDialog.replyPolicy[field.key]" class="full" controls-position="right"
-                :min="1" :max="field.max" :precision="0" :placeholder="`1 至 ${field.max}`"
-              />
-            </el-form-item>
-          </div>
-          <el-checkbox v-if="readGroups" v-model="createDialog.replyPolicy.mentionsOnly">
-            群内仅回复提及我或回复我的消息
-          </el-checkbox>
-          <el-checkbox v-model="createDialog.replyPolicy.paused">暂停此令牌的回复</el-checkbox>
-          <div v-if="overview.replyPaused" class="field-hint">全局回复已暂停，恢复前所有令牌都无法自动回复。</div>
-        </section>
-
-        <el-form-item label="常规操作权限" for="" required>
+        <el-form-item v-if="createDialog.mode === 'custom'" label="常规操作权限" for="" required>
           <template #label="{ label }">
             {{ label }}
-            <el-checkbox
-              v-model="allScopes"
-              class="scope-all"
+            <el-checkbox v-model="allScopes" class="scope-all"
               :indeterminate="createDialog.form.scopes.length > 1 && !allScopes"
-              :disabled="selectableScopes.length <= 1"
-            >全选常规权限（含机器人和字典）</el-checkbox>
+              :disabled="scopes.length <= 1"
+            >全选常规权限</el-checkbox>
           </template>
           <el-checkbox-group v-model="createDialog.form.scopes" class="scope-list">
             <section v-for="group in scopeGroups" :key="group.title">
               <h4>{{ group.title }}</h4>
               <div class="scope-grid">
-                <el-checkbox
-                  v-for="scope in group.items"
-                  :key="scope.key"
-                  :value="scope.key"
-                  :disabled="scope.key === REQUIRED_SCOPE || conflictsWithMessages(scope.key, messageScopes)"
-                  class="scope-option"
-                >
-                  <div class="scope-option-title">
-                    {{ scope.label }}
-                    <el-tag v-if="scope.key === REQUIRED_SCOPE" size="small" type="info">必选</el-tag>
-                  </div>
-                  <code class="cell-sub">{{ scope.key }}</code>
+                <el-checkbox v-for="scope in group.items" :key="scope.key" :value="scope.key" :title="scope.key"
+                  :disabled="scope.key === REQUIRED_SCOPE" class="scope-option">
+                  {{ scope.label }}
+                  <el-tag v-if="scope.key === REQUIRED_SCOPE" size="small" type="info">必选</el-tag>
                 </el-checkbox>
               </div>
             </section>
           </el-checkbox-group>
-          <div class="field-hint">全选只勾选可用的常规权限，取消后保留查看账号。消息助手和面板业务管理单独授权。机器人和字典权限适用于整个面板。</div>
         </el-form-item>
-        <el-form-item v-if="hasPanelAdmin" label="面板业务管理">
-          <el-checkbox v-model="createDialog.panelAdmin" :disabled="!allAccounts || !!messageScopes.length">
-            允许调用面板业务操作（需选中全部账号）
-          </el-checkbox>
-          <div class="field-hint">单独授权后可管理全部账号、频道、群组、机器人和字典，包括删除账号和转让频道。</div>
-        </el-form-item>
+        <template v-if="createDialog.mode === 'custom'">
+          <el-form-item v-if="hasPanelAdmin && allAccounts">
+            <el-checkbox v-model="createDialog.panelAdmin" :title="PANEL_ADMIN">同时允许面板业务管理</el-checkbox>
+            <div class="field-hint full">可管理全部账号、频道、群组、机器人和字典，包括删除账号和转让频道。</div>
+          </el-form-item>
+          <div v-else-if="createDialog.panelAdmin" class="field-hint">
+            {{ adminWarning }}
+            <el-button link type="primary" @click="createDialog.panelAdmin = false">取消原管理授权</el-button>
+          </div>
+        </template>
       </el-form>
 
       <template #footer>
@@ -283,14 +333,13 @@ import { writeClipboardText } from '@/utils/clipboard'
 import { formatTime } from '@/utils/format'
 import MessageTargetPicker from './api/MessageTargetPicker.vue'
 import {
-  conflictsWithMessages, defaultReplyPolicy, isMessageScope, messageDisabled,
+  conflictsWithMessages, defaultReplyPolicy, isMessageScope,
   messageOptions, messageScope, replyFields, tokenAccounts,
 } from './api/messageAccess'
 import type {
   AccessTokenAccountOption,
   AccessTokenItem,
   AccessTokenOverview,
-  AccessTokenReplyPolicy,
   AccessTokenScopeOption,
   CreateAccessTokenRequest,
 } from '@/api/types'
@@ -318,8 +367,15 @@ watch([tokens, now], ([rows], _, onCleanup) => {
 const PANEL_ADMIN = 'panel:admin'
 const scopes = computed(() => props.overview.scopes.filter(scope => scope.key !== PANEL_ADMIN && !isMessageScope(scope.key)))
 const availableMessages = computed(() => messageOptions.filter(option => props.overview.scopes.some(scope => scope.key === option.key)))
+const listenOptions = computed(() => availableMessages.value.filter(({ key }) => isListenScope(key)))
+const deliveryOptions = computed(() => availableMessages.value.filter(({ key }) => !isListenScope(key)))
 const hasPanelAdmin = computed(() => props.overview.scopes.some(scope => scope.key === PANEL_ADMIN))
 const accounts = computed(() => props.overview.accounts)
+const fullUnavailable = computed(() => {
+  if (!hasPanelAdmin.value) return '当前面板未提供业务管理权限'
+  if (!accounts.value.length) return '暂无可选账号，请先登录并同步账号'
+  return ''
+})
 const accountLabels = computed(() => new Map(accounts.value.map(account => [account.id, accountOptionLabel(account)])))
 const revokingId = ref('')
 const pausingId = ref('')
@@ -348,9 +404,12 @@ const createDialog = reactive({
   source: undefined as AccessTokenItem | undefined,
   permanent: true,
   expires: null as Date | null,
+  mode: 'custom' as 'full' | 'custom' | 'assistant',
   panelAdmin: false,
-  messageScopes: [] as string[],
-  replyPolicy: undefined as AccessTokenReplyPolicy | undefined,
+  listenScopes: [] as string[],
+  delivery: 'read',
+  extraScopes: [] as string[],
+  replyPolicy: defaultReplyPolicy(),
   form: {
     name: '',
     accountIds: [] as number[],
@@ -359,46 +418,66 @@ const createDialog = reactive({
 })
 
 const editing = computed(() => !!createDialog.source && !createDialog.source.revokedAtUtc)
-const initialSelections = computed(() => editing.value && createDialog.source ? tokenAccounts(createDialog.source) : [])
+const assistant = computed(() => createDialog.mode === 'assistant')
+const initialSelections = ref<ReturnType<typeof tokenAccounts>>([])
+const previousSelections = computed(() => createDialog.source?.revokedAtUtc ? tokenAccounts(createDialog.source) : [])
+const canReselect = computed(() => previousSelections.value.every(account => accountLabels.value.has(account.id)))
+function reselectPrevious() {
+  createDialog.form.accountIds = previousSelections.value.map(account => account.id)
+  if (assistant.value) initialSelections.value = previousSelections.value
+}
+
 const selectedAccounts = computed(() => createDialog.form.accountIds.map(id => ({ id, label: accountLabel(id) })))
 watch(accountLabels, labels => {
   if (createDialog.visible) createDialog.form.accountIds = createDialog.form.accountIds.filter(id => labels.has(id))
 })
 
+function coversAllAccounts(ids: number[]) {
+  const selected = new Set(ids)
+  return selected.size > 0 && selected.size === accounts.value.length
+    && accounts.value.every(account => selected.has(account.id))
+}
+
 const allAccounts = computed({
-  get: () => accounts.value.length > 0 && createDialog.form.accountIds.length === accounts.value.length,
+  get: () => coversAllAccounts(createDialog.form.accountIds),
   set(checked: boolean) {
     createDialog.form.accountIds = checked ? accounts.value.map(account => account.id) : []
   },
 })
 
 watch(allAccounts, checked => {
-  if (!checked) createDialog.panelAdmin = false
+  // 已有管理授权必须明确取消，避免重新选择账号的中间状态导致降权。
+  if (!checked && !createDialog.source?.scopes.includes(PANEL_ADMIN)) createDialog.panelAdmin = false
+}, { flush: 'sync' })
+
+const adminWarning = computed(() => fullUnavailable.value || '原令牌包含面板业务管理，请选中全部账号或取消原管理授权。')
+const allScopes = computed({
+  get: () => scopes.value.every(scope => createDialog.form.scopes.includes(scope.key)),
+  set(checked: boolean) {
+    createDialog.form.scopes = checked ? scopes.value.map(scope => scope.key) : [REQUIRED_SCOPE]
+  },
 })
 
-const messageScopes = computed({
-  get: () => createDialog.messageScopes,
+function isListenScope(key: string) {
+  return key === messageScope.groups || key === messageScope.direct
+}
+
+const listenScopes = computed({
+  get: () => createDialog.listenScopes,
   set(keys: string[]) {
-    // 取消最后一项读取权限时，同时撤掉依赖目标的发送或回复权限。
-    const selected = keys.filter(key => !messageDisabled(key, keys))
-    createDialog.messageScopes = selected
-    if (selected.length) {
-      createDialog.panelAdmin = false
-      createDialog.form.scopes = createDialog.form.scopes.filter(key => !conflictsWithMessages(key, selected))
-    }
-    createDialog.replyPolicy = selected.includes(messageScope.reply)
-      ? createDialog.replyPolicy ?? defaultReplyPolicy()
-      : undefined
+    createDialog.listenScopes = keys
+    if (!keys.length) createDialog.delivery = 'read'
+    createDialog.extraScopes = createDialog.extraScopes.filter(key => !conflictsWithMessages(key, readDirect.value))
   },
 })
-const readGroups = computed(() => messageScopes.value.includes(messageScope.groups))
-const readDirect = computed(() => messageScopes.value.includes(messageScope.direct))
-const selectableScopes = computed(() => scopes.value.filter(scope => !conflictsWithMessages(scope.key, messageScopes.value)))
-const allScopes = computed({
-  get: () => selectableScopes.value.length > 1 && selectableScopes.value.every(scope => createDialog.form.scopes.includes(scope.key)),
-  set(checked: boolean) {
-    createDialog.form.scopes = checked ? selectableScopes.value.map(scope => scope.key) : [REQUIRED_SCOPE]
-  },
+const readGroups = computed(() => createDialog.listenScopes.includes(messageScope.groups))
+const readDirect = computed(() => createDialog.listenScopes.includes(messageScope.direct))
+const extraOptions = computed(() => scopes.value.filter(({ key }) =>
+  key !== REQUIRED_SCOPE && !conflictsWithMessages(key, readDirect.value)))
+
+// 选择器卸载后丢弃初始快照，重新勾选账号或监听范围时从空白开始。
+watch([selectedAccounts, listenScopes], ([selected, listening]) => {
+  if (!selected.length || !listening.length) initialSelections.value = []
 })
 
 const createdDialog = reactive({
@@ -423,12 +502,23 @@ function accountLabel(id: number): string {
 function openCreate(row?: AccessTokenItem) {
   createDialog.source = row
   createDialog.form.name = row?.name ?? ''
-  createDialog.form.accountIds = row && editing.value ? [...row.accountIds] : []
   const keys = row?.scopes ?? [REQUIRED_SCOPE]
-  createDialog.form.scopes = keys.filter(key => key !== PANEL_ADMIN && !isMessageScope(key))
-  createDialog.panelAdmin = editing.value && allAccounts.value && keys.includes(PANEL_ADMIN)
-  createDialog.replyPolicy = row?.replyPolicy ? { ...row.replyPolicy } : undefined
-  messageScopes.value = keys.filter(isMessageScope)
+  const regular = keys.filter(key => key !== PANEL_ADMIN && !isMessageScope(key))
+  createDialog.form.accountIds = row && editing.value ? [...row.accountIds] : []
+  createDialog.form.scopes = regular
+  createDialog.panelAdmin = keys.includes(PANEL_ADMIN)
+  if (keys.some(isMessageScope)) {
+    createDialog.mode = 'assistant'
+  } else if (row && createDialog.panelAdmin && !fullUnavailable.value && coversAllAccounts(row.accountIds) && allScopes.value) {
+    createDialog.mode = 'full'
+  } else {
+    createDialog.mode = 'custom'
+  }
+  initialSelections.value = row && editing.value && assistant.value ? tokenAccounts(row) : []
+  createDialog.extraScopes = assistant.value ? regular.filter(key => key !== REQUIRED_SCOPE) : []
+  listenScopes.value = keys.filter(isListenScope)
+  createDialog.delivery = keys.find(key => key === messageScope.send || key === messageScope.reply) ?? 'read'
+  createDialog.replyPolicy = row?.replyPolicy ? { ...row.replyPolicy } : defaultReplyPolicy()
   createDialog.permanent = !row?.expiresAtUtc
   createDialog.expires = row?.expiresAtUtc ? new Date(row.expiresAtUtc) : null
   createDialog.visible = true
@@ -441,14 +531,40 @@ async function submitCreate() {
     ElMessage.warning('请输入令牌名称')
     return
   }
-  const accountIds = Array.from(new Set(createDialog.form.accountIds))
+  const full = createDialog.mode === 'full'
+  if (full && fullUnavailable.value) {
+    ElMessage.warning(fullUnavailable.value)
+    return
+  }
+  if (full && createDialog.source?.revokedAtUtc && !allAccounts.value) {
+    ElMessage.warning('请重新选择当前全部账号')
+    return
+  }
+  const accountIds = full ? accounts.value.map(account => account.id) : Array.from(new Set(createDialog.form.accountIds))
   if (accountIds.length === 0) {
     ElMessage.warning('请至少选择一个允许使用的账号')
     return
   }
-  const selectedScopes = new Set([REQUIRED_SCOPE, ...createDialog.form.scopes, ...messageScopes.value])
-  const panelAdmin = createDialog.panelAdmin && allAccounts.value && !messageScopes.value.length
-  if (panelAdmin) selectedScopes.add(PANEL_ADMIN)
+  // 完整管理直接按概览生成授权，其他用途只提交当前表单中可见的选择。
+  const selectedScopes = new Set([REQUIRED_SCOPE])
+  const panelAdmin = full || (createDialog.mode === 'custom' && createDialog.panelAdmin)
+  if (assistant.value) {
+    if (!listenScopes.value.length) {
+      ElMessage.warning('请至少选择一项监听范围')
+      return
+    }
+    for (const key of createDialog.extraScopes) selectedScopes.add(key)
+    for (const key of listenScopes.value) selectedScopes.add(key)
+    if (createDialog.delivery !== 'read') selectedScopes.add(createDialog.delivery)
+  } else {
+    const regular = full ? scopes.value.map(scope => scope.key) : createDialog.form.scopes
+    for (const key of regular) selectedScopes.add(key)
+    if (panelAdmin && !full && (!hasPanelAdmin.value || !allAccounts.value)) {
+      ElMessage.warning(adminWarning.value)
+      return
+    }
+    if (panelAdmin) selectedScopes.add(PANEL_ADMIN)
+  }
   const payload: CreateAccessTokenRequest = { name, accountIds, scopes: Array.from(selectedScopes), panelAdmin }
   if (!createDialog.permanent) {
     const expires = createDialog.expires
@@ -460,7 +576,7 @@ async function submitCreate() {
   } else if (editing.value) {
     payload.expiresAtUtc = null
   }
-  if (messageScopes.value.length) {
+  if (assistant.value) {
     const targets = targetPicker.value?.collect()
     if (!targets || typeof targets === 'string') {
       ElMessage.warning(targets || '请先指定消息目标')
@@ -468,8 +584,8 @@ async function submitCreate() {
     }
     payload.messageTargets = targets
   }
-  const policy = createDialog.replyPolicy
-  if (policy) {
+  if (assistant.value && createDialog.delivery === messageScope.reply) {
+    const policy = createDialog.replyPolicy
     for (const { key, label, max } of replyFields) {
       if (!Number.isInteger(policy[key]) || policy[key] < 1 || policy[key] > max) {
         ElMessage.warning(`${label}需为 1 至 ${max} 的整数`)
@@ -641,11 +757,28 @@ defineExpose({ openCreate })
   line-height: 1.5;
 }
 
-.scope-option-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.purpose-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  gap: 8px;
+}
+
+.purpose-options .el-radio {
+  margin: 0;
+  height: auto;
+  padding: 12px;
+}
+
+.purpose-options :deep(.el-radio__label) {
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.previous-grants {
+  margin-bottom: 8px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .created-name {
@@ -670,7 +803,7 @@ defineExpose({ openCreate })
 }
 
 @media (max-width: 640px) {
-  .scope-grid {
+  .scope-grid, .purpose-options {
     grid-template-columns: minmax(0, 1fr);
   }
 
